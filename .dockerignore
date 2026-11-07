@@ -1,0 +1,10 @@
+*
+!Dockerfile
+!pyproject.toml
+!uv.lock
+!README.md
+!main.py
+!pricing.py
+!fixtures.py
+!data/
+!data/plan.parquet

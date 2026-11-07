@@ -1,0 +1,14 @@
+[project]
+name = "gcp-hosted-streamlit-dashboard"
+version = "0.1.0"
+description = "Synthetic insurance pricing dashboard for Cloud Run"
+readme = "README.md"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "duckdb",
+    "google-cloud-bigquery",
+    "pandas",
+    "plotly",
+    "pyarrow",
+    "streamlit",
+]
