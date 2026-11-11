@@ -214,7 +214,7 @@ class DuckDBEngine:
         where, params = self._where(spec.filters)
         groups = [self._column(c) for c in spec.group_by]
         if spec.grain == "overall":
-            if spec.rolling_days:
+            if spec.rolling_days or spec.rolling_periods:
                 raise ValueError("Rolling metrics require a time grain")
             if spec.start or spec.end:
                 t = self._column(self.dataset.time_column)
@@ -262,14 +262,16 @@ class DuckDBEngine:
         outputs = []
         for name in spec.metrics:
             metric = self.metrics[name]
-            if spec.rolling_days:
+            if spec.rolling_periods:
+                lo = "greatest(grid.__de_period, grid.__de_start)" if spec.rolling_periods == 1 else f"grid.__de_period - INTERVAL '{spec.rolling_periods - 1} {unit}'"
+            elif spec.rolling_days:
                 lo = f"grid.__de_endpoint - INTERVAL '{spec.rolling_days - 1} days'"
             else:
                 lo = "greatest(grid.__de_period, grid.__de_start)"
             expr = f"(SELECT {self._metric(name)} FROM raw r WHERE {match} AND r.__de_date BETWEEN {lo} AND grid.__de_endpoint)"
             if self.dataset.missing_dates == "unknown":
                 days = spec.rolling_days
-                expected = str(days) if days else "date_diff('day', greatest(grid.__de_period, grid.__de_start), grid.__de_endpoint) + 1"
+                expected = str(days) if days else f"date_diff('day', {lo}, grid.__de_endpoint) + 1"
                 coverage = f"(SELECT count(DISTINCT r.__de_date) FROM raw r WHERE {match} AND r.__de_date BETWEEN {lo} AND grid.__de_endpoint)"
                 expr = f"CASE WHEN {coverage} = {expected} THEN {expr} END"
             replacement = metric.null_value
@@ -294,11 +296,21 @@ class DuckDBEngine:
         return sql, params
 
     def query(self, spec: QuerySpec):
-        def compute():
-            sql, params = self._compile(spec)
-            sql, params = self._bind(sql, params)
-            return self._connection.sql(sql, params=params).pl()
-        return self._cached(("query", repr(spec), repr(self.metrics)), compute)
+        if not spec.metrics or len(set(spec.metrics)) != len(spec.metrics):
+            raise ValueError("Request at least one metric, without duplicates")
+        key = ("query", repr(replace(spec, metrics=())), repr(self.metrics), spec.metrics)
+        with self._lock:
+            self._refresh()
+            for cached_key, frame in list(self._cache.items()):
+                if cached_key[:3] == key[:3] and set(spec.metrics).issubset(cached_key[3]):
+                    self._cache.move_to_end(cached_key)
+                    dimensions = [c for c in frame.columns if c not in cached_key[3]]
+                    return frame.select(dimensions + list(spec.metrics)).clone()
+            def compute():
+                sql, params = self._compile(spec)
+                sql, params = self._bind(sql, params)
+                return self._connection.sql(sql, params=params).pl()
+            return self._cached(key, compute)
 
     def explain(self, spec):
         with self._lock:
@@ -330,6 +342,18 @@ class DuckDBEngine:
             return tuple([float('-inf')] + [low + (high-low)*i/spec.n for i in range(spec.n+1)] + [float('inf')])
         return self._cached(("bins", column, spec), compute)
 
+    def _bin_label(self, factor, low, high, final):
+        from math import ceil, floor, isinf
+        integer = "INT" in self._columns[factor] and "INTERVAL" not in self._columns[factor]
+        if isinf(low):
+            return f"Under {ceil(high) if integer else f'{high:g}'}"
+        if isinf(high):
+            return f"{ceil(low) if integer else f'{low:g}'}+"
+        if integer:
+            start, end = ceil(low), floor(high) if final else ceil(high) - 1
+            return str(start) if start == end else f"{start}-{end}" if start < end else f"Empty ({low:g}-{high:g})"
+        return f"{low:g}–{'' if final else '<'}{high:g}"
+
     def one_way(self, factor, bar, lines=(), *, filters=(), bins=None,
                 levels=None, max_categories=20, show_other=True):
         if max_categories < 1:
@@ -351,7 +375,7 @@ class DuckDBEngine:
                     labels = [str(edges[0])]
                     cases = [f"WHEN {c} IS NOT NULL THEN ?"]
                 for i, (lo, hi) in enumerate(zip(edges, edges[1:])):
-                    label = bins.labels[i] if bins.labels else f"[{lo:g}, {hi:g}{']' if i == len(edges)-2 else ')'}"
+                    label = bins.labels[i] if bins.labels else self._bin_label(factor, lo, hi, i == len(edges)-2)
                     labels.append(label)
                     op = "<=" if i == len(edges)-2 else "<"
                     cases.append(f"WHEN {c} >= {lo} AND {c} {op} {hi} THEN ?".replace("-inf", "'-Infinity'::DOUBLE").replace(" inf", " 'Infinity'::DOUBLE"))

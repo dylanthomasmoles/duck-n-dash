@@ -18,15 +18,19 @@ def build_dashboard():
         Metric("nipq", "SUM(net_income) / NULLIF(SUM(quotes), 0)", "Net income / quote", ".2f"),
         Metric("planned_nipq", "SUM(planned_income) / NULLIF(SUM(quotes), 0)", "Planned income / quote", ".2f"),
     )
+
+    customer_filters = FilterGroup(name="Customer", filters=(Filter("age", label="Age", widget='numeric_range'),), title='Customer Filters')
+
     return Dashboard(
         "Pricing dashboard engine", dataset, metrics,
         filters=(
-            FilterGroup("products", (Filter("product"), Filter("channel")), title="Product features"),
+            FilterGroup("products", (Filter("product", alias="Product line"), Filter("channel", alias="Sales channel")), title="Product features"),
             FilterGroup("reporting", (Filter("date", "date_range"),), title="Reporting period"),
+            customer_filters,
         ),
         plots=(
-            XYPlot("Income per quote", QuerySpec(("nipq", "planned_nipq"), grain="weekly"), controls=True),
-            XYPlot("Rolling NIPQ by product", QuerySpec(("nipq",), grain="daily", group_by=("product",), rolling_days=28)),
+            XYPlot("Income per quote", QuerySpec(("nipq", "planned_nipq"), grain="weekly"), controls=False),
+            XYPlot("Rolling NIPQ by product", QuerySpec(("nipq",), grain="daily", group_by=("product",), rolling_periods=28)),
             OneWayPlot("Product one-way", "product", "quotes", ("nipq",), other_control=True),
             OneWayPlot("Age one-way", "age", "quotes", ("nipq", "planned_nipq"), bins=BinSpec(n=10)),
         ),

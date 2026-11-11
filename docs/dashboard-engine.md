@@ -93,7 +93,7 @@ with DuckDBEngine(source, metrics) as engine:
 
 A rolling metric aggregates the underlying source rows in an absolute window, not the period-level displayed metrics. For NIPQ, this is rolling income divided by rolling quote count.
 
-At date D, `rolling_days=7` includes D−6 through D. A missing date never extends the window backward. Each group is independent. Weekly/monthly/annual plot points evaluate at period end, capped at the reporting end; x labels identify period starts. Rolling duration is specified in calendar days in v1, not calendar months.
+At date D, `rolling_days=7` includes D−6 through D. A missing date never extends the window backward. Each group is independent. Weekly/monthly/annual plot points evaluate at period end, capped at the reporting end; x labels identify period starts. Use `rolling_periods=N` for N calendar periods in the selected grain. The lower-level `rolling_days` option remains available for explicit calendar-day windows; do not set both.
 
 `start`/`end` and `range` predicates on the time x column control reporting bounds. Historical rows before the reporting start remain available to rolling calculations, while all non-time filters still apply. Nonrolling buckets aggregate only within the reporting bounds. Other predicate operators on the time column are ordinary source filters and can truncate history.
 
@@ -124,7 +124,7 @@ filters = (
     FilterGroup("features", (
         Filter("product", "multiselect", default=("Home", "Motor")),
         Filter("channel", "selectbox"),  # starts unrestricted
-        Filter("age", "numeric_range", default=(25, 65)),
+        Filter("age", "slider", default=(25, 65)),
     ), title="Product features", apply_button=True),
     FilterGroup("dates", (
         Filter("date", "date_range"),
@@ -132,9 +132,9 @@ filters = (
 )
 ```
 
-Widgets are `multiselect`, `selectbox`, `numeric_range`, `date_range`, and `boolean`. Supply `label` to rename a widget and `options` to override categorical choices. Multiselect defaults to all options; an empty selection matches nothing. A selectbox with no default starts unrestricted; boolean offers All/True/False. Range widgets default to source min/max. An incomplete date selection does not commit its group.
+Widgets are `multiselect`, `selectbox`, `slider`, `numeric_range`, `date_range`, and `boolean`. `slider` is the draggable range control. `numeric_range` is paired minimum/maximum text inputs; blank endpoints are unrestricted and invalid input prevents the group from committing. Supply `alias` (or the existing `label`) to rename a widget and `options` to override categorical choices. Multiselect starts empty; an empty selection is unrestricted. Explicit defaults are supported. A selectbox with no default starts unrestricted; boolean offers All/True/False. Slider and date-range widgets default to source min/max; numeric text ranges also default to source min/max unless author defaults are supplied, and show an available-range hint. An incomplete date selection does not commit its group.
 
-`FilterGroup.render(engine, key=...)` returns applied predicates. Each group has its own Streamlit form and Apply button. Draft changes do not affect queries; submitting one group preserves all others. Set `apply_button=False` for immediate application. Names and keys must be stable and unique. Changing source data refreshes cached metadata; existing applied selections are retained until changed by the viewer.
+`FilterGroup.render(engine, key=...)` returns applied predicates. Each group has its own Streamlit form and Apply button. Draft changes do not affect queries; submitting one group preserves all others. Set `apply_button=False` for immediate application. Clear filters immediately clears both draft and applied values for that group, without changing other groups. It clears categorical/boolean selections and restores ranges to their full source bounds, rather than restoring author defaults. Names and keys must be stable and unique. Changing source data refreshes cached metadata; existing applied selections are retained until changed by the viewer.
 
 ## XYPlot: shared-x multi-series template
 
@@ -148,7 +148,7 @@ trend = XYPlot(
 )
 ```
 
-Every metric/group combination becomes a separate trace. The x grain is shared; traces can contain different missing values. All metrics use a shared y axis, so select compatible units or customise the figure. `controls=True` exposes grain and rolling-day controls for time plots. Use `figure(engine, filters=...)` outside Streamlit or `render(...)` inside it. `customise(fig)` runs after the template builds the figure; mutate the figure in the callback.
+Every metric/group combination becomes a separate trace. The x grain is shared; traces can contain different missing values. All metrics use a shared y axis, so select compatible units or customise the figure. `controls=True` exposes grain and moving-average period controls for time plots. Use `figure(engine, filters=...)` outside Streamlit or `render(...)` inside it. `customise(fig)` runs after the template builds the figure; mutate the figure in the callback.
 
 ## OneWayPlot: bars with line overlays
 
@@ -244,7 +244,7 @@ filters = (
 
 `Metric.scope` and `Filter.scope` default to `None`, meaning ordinary shared behaviour. Shared filters constrain every metric. A scoped filter constrains only base metrics with exactly the same scope; multiple filters in that scope intersect. A scoped metric with no active matching filter uses all rows permitted by shared filters. Scope names must match a registered base metric scope; misspellings raise an error.
 
-For Home selected, quote counts include Home-converted, other-converted and unconverted quotes. Sales count only Home sales. Date/channel filters still apply to both. Choosing no sold products gives zero sales with the COALESCE formula above and leaves quotes unchanged. Automatic widget options exclude nulls, so the initial all-products selection restricts sales to known products; this is appropriate when sales only exist on converted rows.
+For Home selected, quote counts include Home-converted, other-converted and unconverted quotes. Sales count only Home sales. Date/channel filters still apply to both. An empty widget selection does not restrict sales. Automatic widget options exclude nulls; selecting specific products limits sales to those known products. A programmatic Predicate with an empty tuple still explicitly matches no rows.
 
 `DerivedMetric` accepts scalar SQL expressions of registered metric names, including other derived metrics. It expands dependencies automatically; they need not be separately requested in `QuerySpec.metrics`. Unknown references and cycles raise errors. It inherits the alias, format, null replacement and additive options from `Metric`, but cannot declare its own scope. Its dependencies determine scopes. Aggregate functions, subqueries and window expressions belong in base metrics, not derived metrics.
 
@@ -262,3 +262,40 @@ Scopes are implemented as aggregate FILTER predicates with bound values; no sour
 One-way category ranking follows its bar metric's scope, but categories are drawn from the shared-filter population. Other still combines source rows before calculating each scoped aggregate. Use a universally defined factor such as quote channel for a sales-versus-all-quotes comparison; grouping by sold product itself necessarily separates unconverted quotes into Missing.
 
 The implementation uses sqlglot to compose expressions rather than editing SQL strings. Scope selections participate in result-cache keys. Cache metadata and widget options remain based on the unfiltered prepared source.
+
+
+## Plot reuse and presentation controls
+
+Use `Filter("product", alias="Product line")` for display names; `label` remains supported. Without either, underscores are replaced with spaces and the column name is title-cased. Multiselect widgets default to empty/unrestricted, including scoped widgets. This differs from a programmatically constructed empty `in` Predicate, which remains an explicit no-match condition.
+
+Numeric bin labels preserve actual membership: integer factors show labels such as `21-26`, `27-31` and `75+`. Continuous factors use labels such as `21–<26.4` so the text does not imply incorrect rounded boundaries. Explicit author labels take precedence. Plot legends sit beneath the x-axis title with reserved bottom margin.
+
+Rolling controls now count periods of the selected grain. 0 disables rolling, 1 uses the displayed period, and N combines the current period with the preceding N−1 calendar periods. Metrics are recalculated from underlying totals. Weeks are Monday-start, and months/years use calendar boundaries rather than fixed day counts. Missing rows never extend a window. A single-period window matches nonrolling aggregation, including a partial first reporting period.
+
+`XYPlot.query` is a declarative data request, not plot-specific SQL. The engine owns all analytical execution. `Dashboard` resolves visible XY settings, combines metric requests with identical filters, x, grain, grouping, reporting bounds and rolling duration, and executes one combined request per compatible group. Individual plots reuse projections of cached results. Different grouping dimensions or windows require separate queries even at the same grain. Hidden plots are excluded. One-way queries remain separate because their binning/top-N/Other transformations have different semantics.
+
+You can also render already prepared Polars data without executing a query:
+
+```python
+query = QuerySpec(("nipq",), x="date", grain="weekly")
+plot = XYPlot("Prepared results", query)
+frame = engine.query(query)
+figure = plot.figure_from_data(frame, engine.metrics)
+# Streamlit: st.plotly_chart(figure)
+```
+
+The QuerySpec still supplies metric and grouping metadata for this convenience method. The `x` argument can override its x column. Both frame-based plotting and engine-backed plotting use the same figure builder.
+
+
+### Period-based controls and one-way grouping
+
+```python
+QuerySpec(("nipq",), grain="weekly", rolling_periods=4)  # current week plus preceding three
+QuerySpec(("nipq",), grain="monthly", rolling_periods=3) # current month plus preceding two
+Filter("age", "slider", alias="Age")
+Filter("premium", "numeric_range", alias="Premium")  # paired text inputs
+```
+
+Changing the grain preserves the number of periods. For example, 4 weekly periods becomes 4 monthly periods when the viewer changes to monthly. The last period ends at the reporting endpoint if it is incomplete. `rolling_days` remains supported for explicit programmatic requests, but interactive controls always use `rolling_periods` and override any day window. Clear resets numeric text endpoints to blank; source min/max remain visible as hints.
+
+`OneWayPlot` currently groups by its `factor` (or bins) only. It does **not** yet support additional `group_by` dimensions that split bar/line traces. `XYPlot` supports these through `QuerySpec.group_by`. Separate one-way plots with appropriate shared filters are possible, but extra grouped traces require an extension to the one-way template.

@@ -81,10 +81,15 @@ class QuerySpec:
     group_by: tuple[str, ...] = ()
     filters: tuple[Predicate, ...] = ()
     rolling_days: int | None = None
+    rolling_periods: int | None = None
     start: date | None = None
     end: date | None = None
 
     def __post_init__(self):
+        if self.rolling_periods is not None and self.rolling_periods < 1:
+            raise ValueError("rolling_periods must be positive")
+        if self.rolling_days is not None and self.rolling_periods is not None:
+            raise ValueError("Choose rolling_periods or rolling_days, not both")
         if self.rolling_days is not None and self.rolling_days < 1:
             raise ValueError("rolling_days must be positive")
         if self.grain not in {"daily", "weekly", "monthly", "annually", "overall"}:

@@ -143,6 +143,45 @@ class EngineTests(unittest.TestCase):
             frame = engine.query(QuerySpec(('total',), filters=(Predicate('quote count', 'range', (2, 4)),)))
             self.assertEqual(frame['total'][0], 6)
 
+    def test_rolling_periods_use_calendar_months(self):
+        self.rows = [dict(day=date(2024, 1, 31), species='A', quotes=10, income=100., age=1.),
+                     dict(day=date(2024, 2, 29), species='A', quotes=2, income=60., age=1.),
+                     dict(day=date(2024, 3, 1), species='A', quotes=3, income=15., age=1.)]
+        self.write()
+        frame = self.engine.query(QuerySpec(('quotes', 'nipq'), grain='monthly', rolling_periods=2))
+        self.assertEqual(frame['quotes'][-1], 5)
+        self.assertEqual(frame['nipq'][-1], 15)
+        for grain in ('daily', 'weekly', 'monthly', 'annually'):
+            normal = self.engine.query(QuerySpec(('nipq',), grain=grain, start=date(2024, 2, 29)))
+            one = self.engine.query(QuerySpec(('nipq',), grain=grain, rolling_periods=1, start=date(2024, 2, 29)))
+            self.assertTrue(normal.equals(one))
+
+    def test_superset_query_is_reused(self):
+        from unittest.mock import patch
+        self.engine.query(QuerySpec(('quotes', 'nipq'), grain='weekly'))
+        with patch.object(self.engine, '_compile', side_effect=AssertionError('Duplicate query')):
+            result = self.engine.query(QuerySpec(('nipq',), grain='weekly'))
+        self.assertEqual(result.columns, ['day', 'nipq'])
+
+    def test_one_day_rolling_equals_daily_but_not_monthly(self):
+        daily = self.engine.query(QuerySpec(('nipq',), grain='daily'))
+        rolling = self.engine.query(QuerySpec(('nipq',), grain='daily', rolling_days=1))
+        self.assertTrue(daily.equals(rolling))
+        month = self.engine.query(QuerySpec(('nipq',), grain='monthly'))
+        last_day = self.engine.query(QuerySpec(('nipq',), grain='monthly', rolling_days=1))
+        self.assertNotEqual(month['nipq'][0], last_day['nipq'][0])
+
+    def test_integer_bin_labels_and_precomputed_figure(self):
+        self.assertEqual(self.engine._bin_label('quotes', 21, 26.4, False), '21-26')
+        self.assertEqual(self.engine._bin_label('quotes', 26.4, 31.8, False), '27-31')
+        self.assertEqual(self.engine._bin_label('quotes', 75, float('inf'), True), '75+')
+        query = QuerySpec(('quotes',), x='species')
+        frame = self.engine.query(query)
+        plot = XYPlot('Prepared', query)
+        fig = plot.figure_from_data(frame, self.engine.metrics)
+        self.assertEqual(len(fig.data), 1)
+        self.assertLess(fig.layout.legend.y, -.2)
+
     def test_figures_and_validation(self):
         self.assertEqual(len(XYPlot('x', QuerySpec(('nipq',), grain='daily', group_by=('species',))).figure(self.engine).data), 4)
         fig = OneWayPlot('one', 'species', 'quotes', ('nipq',)).figure(self.engine)

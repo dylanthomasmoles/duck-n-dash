@@ -70,8 +70,68 @@ class StreamlitTests(unittest.TestCase):
         app.button[1].click().run()
         self.assertFalse(app.exception)
         # Submitting the reporting group must preserve the product group's empty selection.
+        app.button[3].click().run()
+        self.assertEqual(app.session_state["Pricing dashboard engine:filter:products:applied"][0].value, None)
+        self.assertFalse(app.exception)
+
+    def test_clear_group_resets_widgets_and_applied_state(self):
+        app = AppTest.from_file(str(APP_PATH)).run()
+        self.assertEqual(app.multiselect[0].label, 'Product line')
+        self.assertEqual(app.multiselect[0].value, [])
+        before = self.chart_values(app)
+        app.multiselect[0].set_value(['Home'])
+        app.button[1].click().run()
+        self.assertNotEqual(self.chart_values(app), before)
         app.button[2].click().run()
-        self.assertEqual(app.session_state["Pricing dashboard engine:filter:products:applied"][0].value, ())
+        self.assertEqual(app.multiselect[0].value, [])
+        self.assertEqual(app.session_state['Pricing dashboard engine:filter:products:applied'], ())
+        self.assertEqual(self.chart_values(app), before)
+        self.assertFalse(app.exception)
+
+    def test_compatible_plots_share_aggregation(self):
+        from dashboard_engine import DuckDBEngine
+        original = DuckDBEngine._compile
+        calls = []
+        def compile_query(engine, query):
+            calls.append(query)
+            return original(engine, query)
+        script = """
+from dashboard_engine import *
+Dashboard('Batching', Dataset('data/quotes.parquet', time_column='date', missing_dates='no_activity'),
+    (Metric('quotes', 'SUM(quotes)'), Metric('income', 'SUM(net_income)')),
+    plots=(XYPlot('Quotes', QuerySpec(('quotes',), grain='monthly')),
+           XYPlot('Income', QuerySpec(('income',), grain='monthly')))).render()
+"""
+        with patch.object(DuckDBEngine, '_compile', compile_query):
+            app = AppTest.from_string(script).run()
+        self.assertFalse(app.exception)
+        self.assertEqual(len(app.get('plotly_chart')), 2)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0].metrics, ('quotes', 'income'))
+
+    def test_numeric_inputs_and_slider(self):
+        script = """
+from dashboard_engine import *
+Dashboard('Ranges', Dataset('data/quotes.parquet'), (Metric('quotes','SUM(quotes)'),),
+ filters=(FilterGroup('age', (Filter('age','numeric_range'), Filter('age','slider', alias='Age slider'))),),
+ plots=()).render()
+"""
+        app = AppTest.from_string(script).run()
+        self.assertEqual(len(app.text_input), 2)
+        self.assertEqual([t.value for t in app.text_input], ['21', '75'])
+        self.assertTrue(any('Available range: 21 to 75' in c.value for c in app.caption))
+        self.assertEqual(len(app.slider), 1)
+        app.text_input[0].set_value('30')
+        app.text_input[1].set_value('60')
+        app.button[1].click().run()
+        self.assertEqual(app.session_state['Ranges:filter:age:applied'][0].value, (30, 60))
+        app.text_input[0].set_value('bad')
+        app.button[1].click().run()
+        self.assertTrue(app.warning)
+        self.assertEqual(app.session_state['Ranges:filter:age:applied'][0].value, (30, 60))
+        app.button[2].click().run()
+        self.assertEqual([t.value for t in app.text_input], ['', ''])
+        self.assertEqual(app.session_state['Ranges:filter:age:applied'], ())
         self.assertFalse(app.exception)
 
     @staticmethod
