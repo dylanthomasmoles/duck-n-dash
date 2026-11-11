@@ -16,7 +16,7 @@ See **[the v1 class and usage guide](docs/dashboard-engine.md)** for complete ex
 
 ```python
 from dashboard_engine import (
-    Dashboard, Dataset, Metric, Filter, FilterGroup, XYPlot,
+    Dashboard, Dataset, Metric, Filter, FilterGroup, XYPlot, RollingMetric, CalendarWindow,
 )
 
 Dashboard(
@@ -25,15 +25,18 @@ Dashboard(
     metrics=(
         Metric("nipq", "SUM(net_income) / NULLIF(SUM(quotes), 0)",
                alias="Net income per quote", format=".2f"),
+        RollingMetric("nipq", CalendarWindow(periods=28)),
     ),
     filters=(FilterGroup("Products", (Filter("product"),)),),
-    plots=(XYPlot("Rolling NIPQ", x="date", y="nipq", grain="daily", rolling_periods=28),),
+    plots=(XYPlot("Rolling NIPQ", x="date", y=("nipq", "nipq_28d"), grain="daily"),),
 ).render()
 ```
 
 All reading, filtering, binning and aggregation run in DuckDB. Polars holds final results and supplies Plotly series; project code does not import pandas. Streamlit currently installs pandas transitively.
 
 For sales-only selections that preserve all quote denominators, see [scoped filters and derived metrics](docs/dashboard-engine.md#scoped-filters-and-derivedmetric-sales-selection-with-all-quotes).
+
+For scatter, line and spline styling, see [customise examples](docs/dashboard-engine.md#plot-styling-with-customise).
 
 ## Container
 

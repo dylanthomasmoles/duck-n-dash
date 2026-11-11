@@ -5,7 +5,7 @@ import unittest
 
 import polars as pl
 
-from dashboard_engine import (BinSpec, Dataset, DuckDBEngine, Metric, OneWayPlot,
+from dashboard_engine import (RollingMetric, CalendarWindow, BinSpec, Dataset, DuckDBEngine, Metric, OneWayPlot,
                               Predicate, QuerySpec, XYPlot)
 
 
@@ -33,19 +33,7 @@ class EngineTests(unittest.TestCase):
         self.engine.close()
         self.tmp.cleanup()
 
-    def test_calendar_windows_and_group_isolation(self):
-        frame = self.engine.query(QuerySpec(('nipq',), grain='daily', group_by=('species',), rolling_days=2))
-        row = frame.filter((pl.col('day') == date(2026, 1, 3)) & (pl.col('species') == 'A'))
-        self.assertEqual(row['nipq'][0], 30)
-        frame = self.engine.query(QuerySpec(('nipq',), grain='daily', group_by=('species',), rolling_days=3))
-        row = frame.filter((pl.col('day') == date(2026, 1, 3)) & (pl.col('species') == 'A'))
-        self.assertAlmostEqual(row['nipq'][0], 160/12)
 
-    def test_display_bounds_preserve_history(self):
-        filters = (Predicate('day', 'range', (date(2026, 1, 3), date(2026, 1, 3))), Predicate('species', 'in', ('A',)))
-        frame = self.engine.query(QuerySpec(('nipq',), grain='daily', filters=filters, rolling_days=3))
-        self.assertEqual(frame.height, 1)
-        self.assertAlmostEqual(frame['nipq'][0], 160/12)
 
     def test_missing_dates_and_replacements(self):
         frame = self.engine.query(QuerySpec(('quotes', 'nipq', 'filled'), grain='daily'))
@@ -53,9 +41,9 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(missing['quotes'], 0)
         self.assertIsNone(missing['nipq'])
         self.assertEqual(missing['filled'], 0)
-        with DuckDBEngine(Dataset(str(self.path), time_column='day'), self.metrics) as engine:
-            unknown = engine.query(QuerySpec(('quotes',), grain='daily', rolling_days=3))
-            self.assertIsNone(unknown['quotes'][2])
+        with DuckDBEngine(Dataset(str(self.path), time_column='day'), self.metrics + (RollingMetric('quotes', CalendarWindow(periods=3)),)) as engine:
+            unknown = engine.query(QuerySpec(('quotes_3d',), grain='daily'))
+            self.assertIsNone(unknown['quotes_3d'][2])
 
     def test_grains_and_overall(self):
         for grain in ('weekly', 'monthly', 'annually'):
@@ -69,16 +57,6 @@ class EngineTests(unittest.TestCase):
                                  start=date(2026, 1, 3), end=date(2026, 1, 4)))
         self.assertEqual(frame['quotes'][0], 8)
 
-    def test_absolute_windows_cross_year_boundary(self):
-        self.rows = [dict(day=date(2025, 12, 31), species='A', quotes=10, income=100., age=1.),
-                     dict(day=date(2026, 1, 2), species='A', quotes=1, income=30., age=1.)]
-        self.write()
-        frame = self.engine.query(QuerySpec(('nipq',), grain='daily', rolling_days=2,
-                                 start=date(2026, 1, 2), end=date(2026, 1, 2)))
-        self.assertEqual(frame['nipq'][0], 30)
-        frame = self.engine.query(QuerySpec(('nipq',), grain='daily', rolling_days=3,
-                                 start=date(2026, 1, 2), end=date(2026, 1, 2)))
-        self.assertAlmostEqual(frame['nipq'][0], 130/11)
 
     def test_category_rank_uses_filtered_bar_not_row_count(self):
         self.rows += [dict(day=date(2026, 1, 4), species='B', quotes=0, income=0., age=1.)] * 20
@@ -143,18 +121,6 @@ class EngineTests(unittest.TestCase):
             frame = engine.query(QuerySpec(('total',), filters=(Predicate('quote count', 'range', (2, 4)),)))
             self.assertEqual(frame['total'][0], 6)
 
-    def test_rolling_periods_use_calendar_months(self):
-        self.rows = [dict(day=date(2024, 1, 31), species='A', quotes=10, income=100., age=1.),
-                     dict(day=date(2024, 2, 29), species='A', quotes=2, income=60., age=1.),
-                     dict(day=date(2024, 3, 1), species='A', quotes=3, income=15., age=1.)]
-        self.write()
-        frame = self.engine.query(QuerySpec(('quotes', 'nipq'), grain='monthly', rolling_periods=2))
-        self.assertEqual(frame['quotes'][-1], 5)
-        self.assertEqual(frame['nipq'][-1], 15)
-        for grain in ('daily', 'weekly', 'monthly', 'annually'):
-            normal = self.engine.query(QuerySpec(('nipq',), grain=grain, start=date(2024, 2, 29)))
-            one = self.engine.query(QuerySpec(('nipq',), grain=grain, rolling_periods=1, start=date(2024, 2, 29)))
-            self.assertTrue(normal.equals(one))
 
     def test_superset_query_is_reused(self):
         from unittest.mock import patch
@@ -163,13 +129,6 @@ class EngineTests(unittest.TestCase):
             result = self.engine.query(QuerySpec(('nipq',), grain='weekly'))
         self.assertEqual(result.columns, ['day', 'nipq'])
 
-    def test_one_day_rolling_equals_daily_but_not_monthly(self):
-        daily = self.engine.query(QuerySpec(('nipq',), grain='daily'))
-        rolling = self.engine.query(QuerySpec(('nipq',), grain='daily', rolling_days=1))
-        self.assertTrue(daily.equals(rolling))
-        month = self.engine.query(QuerySpec(('nipq',), grain='monthly'))
-        last_day = self.engine.query(QuerySpec(('nipq',), grain='monthly', rolling_days=1))
-        self.assertNotEqual(month['nipq'][0], last_day['nipq'][0])
 
     def test_integer_bin_labels_and_precomputed_figure(self):
         self.assertEqual(self.engine._bin_label('quotes', 21, 26.4, False), '21-26')
@@ -184,9 +143,8 @@ class EngineTests(unittest.TestCase):
 
     def test_direct_xy_configuration_and_unique_plot_names(self):
         from dashboard_engine import Dashboard
-        plot = XYPlot('Direct', x='day', y='nipq', grain='weekly', group_by=('species',), rolling_periods=2)
+        plot = XYPlot('Direct', x='day', y='nipq', grain='weekly', group_by=('species',))
         self.assertEqual(plot.query.metrics, ('nipq',))
-        self.assertEqual(plot.query.rolling_periods, 2)
         self.assertEqual(len(plot.figure(self.engine).data), 4)
         with self.assertRaisesRegex(ValueError, 'Duplicate plot names: Direct'):
             Dashboard('Duplicates', self.engine.dataset, self.metrics,

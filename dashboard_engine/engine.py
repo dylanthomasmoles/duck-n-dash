@@ -4,7 +4,7 @@ from threading import RLock
 
 import duckdb
 
-from .models import BinSpec, Dataset, DerivedMetric, Metric, QuerySpec
+from .models import BinSpec, Dataset, DerivedMetric, Metric, QuerySpec, RollingMetric, CalendarWindow, NumericWindow
 from dataclasses import replace
 import sqlglot
 from sqlglot import exp
@@ -19,9 +19,37 @@ class DuckDBEngine:
     def __init__(self, dataset: Dataset, metrics=(), *, cache_entries=64, threads=2,
                  memory_limit="512MB"):
         self.dataset = dataset
-        self.metrics = {m.name: m for m in metrics}
-        if len(self.metrics) != len(metrics):
+        metrics = tuple(metrics)
+        if len({m.name for m in metrics}) != len(metrics):
             raise ValueError("Metric names must be unique")
+        self.metrics = {}
+        def register(metric):
+            existing = self.metrics.get(metric.name)
+            if existing is not None:
+                if existing != metric:
+                    raise ValueError(f"Conflicting metric definitions: {metric.name}")
+                return
+            self.metrics[metric.name] = metric
+            if isinstance(metric, RollingMetric) and isinstance(metric.metric, Metric):
+                register(metric.metric)
+        for metric in metrics:
+            register(metric)
+        for name, metric in list(self.metrics.items()):
+            if isinstance(metric, RollingMetric):
+                source_name = metric.metric.name if isinstance(metric.metric, Metric) else metric.metric
+                source = self.metrics.get(source_name)
+                if source is None:
+                    raise ValueError(f"Unknown rolling source metric: {source_name}")
+                if isinstance(source, RollingMetric):
+                    raise ValueError("Rolling a rolling metric is not supported")
+                window = metric.window
+                description = (f"{window.periods}-{window.grain[:-1]} rolling" if isinstance(window, CalendarWindow)
+                               else f"{window.width:g}-unit rolling")
+                self.metrics[name] = replace(metric, metric=source_name,
+                    alias=metric.alias or f"{source.label} · {description}",
+                    format=metric.format if metric.format is not None else source.format,
+                    null_value=metric.null_value if metric.null_value is not None else source.null_value,
+                    additive=metric.additive if metric.additive is not None else source.additive)
         self.cache_entries = cache_entries
         if cache_entries < 1:
             raise ValueError("cache_entries must be positive")
@@ -156,6 +184,8 @@ class DuckDBEngine:
         if name in stack:
             raise ValueError(f"Cyclic metric dependencies: {' -> '.join(stack + (name,))}")
         metric = self.metrics[name]
+        if isinstance(metric, RollingMetric):
+            raise ValueError("RollingMetric requires an ordered XY query, not overall/one-way aggregation")
         tree = sqlglot.parse_one(metric.formula, read="duckdb")
         if isinstance(metric, DerivedMetric):
             if tree.find(exp.AggFunc) or tree.find(exp.Select) or tree.find(exp.Window):
@@ -200,6 +230,119 @@ class DuckDBEngine:
             expression = f"coalesce({expression}, {float(metric.null_value)!r})"
         return expression
 
+    def _bind_condition(self, condition, values):
+        tokens = [t for t in sqlglot.tokenize(condition, read="duckdb") if t.token_type == TokenType.PLACEHOLDER]
+        for token, value in reversed(list(zip(tokens, values))):
+            key = f"__de_scope_{len(self._scope_params)}"
+            self._scope_params[key] = value
+            condition = condition[:token.start] + f"${key}" + condition[token.end + 1:]
+        return condition
+
+    def _ordered_metric(self, name, *, axis, match, temporal, window=None, stack=(), cohort=()):
+        if name not in self.metrics:
+            raise ValueError(f"Unknown metric: {name}")
+        if name in stack:
+            raise ValueError(f"Cyclic metric dependencies: {' -> '.join(stack + (name,))}")
+        metric = self.metrics[name]
+        if isinstance(metric, RollingMetric):
+            if window is not None:
+                raise ValueError("Rolling a rolling metric is not supported")
+            return self._ordered_metric(metric.metric, axis=axis, match=match, temporal=temporal,
+                                        window=metric.window, stack=stack + (name,), cohort=cohort)
+        if isinstance(metric, DerivedMetric):
+            tree = sqlglot.parse_one(metric.formula, read="duckdb")
+            if tree.find(exp.AggFunc) or tree.find(exp.Select) or tree.find(exp.Window):
+                raise ValueError("Derived metrics must be scalar expressions of metric names")
+            def dependency(node):
+                if isinstance(node, exp.Column):
+                    if node.table:
+                        raise ValueError("Derived metric references cannot be qualified")
+                    expression = self._ordered_metric(node.name, axis=axis, match=match, temporal=temporal,
+                        window=window, stack=stack + (name,), cohort=cohort)
+                    return exp.Paren(this=sqlglot.parse_one(expression, read="duckdb"))
+                return node
+            return tree.transform(dependency).sql(dialect="duckdb")
+        column = (window.column if window else None) or axis
+        c = self._column(column)
+        if temporal:
+            if window is not None and not isinstance(window, CalendarWindow):
+                raise ValueError("NumericWindow requires a numeric x axis")
+            if not self._columns[column].startswith(("DATE", "TIMESTAMP")):
+                raise ValueError(f"Calendar windows require a date/timestamp column: {column}")
+            lo = "greatest(grid.__de_period, grid.__de_start)"
+            if window:
+                unit = window.grain[:-1]
+                lo = f"date_trunc('{unit}', grid.__de_endpoint) - INTERVAL '{window.periods - 1} {unit}'"
+            condition = f"CAST(r.{c} AS DATE) BETWEEN {lo} AND grid.__de_endpoint"
+            if window and column != axis and cohort:
+                predicate, values = self._where(cohort)
+                condition += " AND (" + self._bind_condition(predicate, values) + ")"
+        else:
+            if window is not None and not isinstance(window, NumericWindow):
+                raise ValueError("CalendarWindow requires a time grain")
+            if not self._numeric_column(column):
+                raise ValueError(f"Numeric windows require a numeric column: {column}")
+            lo = f"grid.__de_endpoint - {float(window.width)!r}" if window else "grid.__de_endpoint"
+            condition = f"r.{c} BETWEEN {lo} AND grid.__de_endpoint"
+            if window and column != axis and cohort:
+                predicate, values = self._where(cohort)
+                condition += " AND (" + self._bind_condition(predicate, values) + ")"
+        expression = f"(SELECT {self._metric(name)} FROM raw r WHERE {match} AND {condition})"
+        if temporal and self.dataset.missing_dates == "unknown":
+            coverage = f"(SELECT count(DISTINCT CAST(r.{c} AS DATE)) FROM raw r WHERE {match} AND {condition})"
+            expression = f"CASE WHEN {coverage} = date_diff('day', {lo}, grid.__de_endpoint) + 1 THEN {expression} END"
+        return expression
+
+    def _numeric_column(self, name):
+        self._column(name)
+        return self._columns[name].startswith(("TINYINT", "SMALLINT", "INTEGER", "BIGINT", "HUGEINT",
+            "UTINYINT", "USMALLINT", "UINTEGER", "UBIGINT", "UHUGEINT", "FLOAT", "DOUBLE", "DECIMAL"))
+
+    def _has_rolling(self, name, stack=()):
+        if name not in self.metrics:
+            raise ValueError(f"Unknown metric: {name}")
+        if name in stack:
+            raise ValueError("Cyclic metric dependencies")
+        metric = self.metrics[name]
+        if isinstance(metric, RollingMetric):
+            return True
+        if isinstance(metric, DerivedMetric):
+            tree = sqlglot.parse_one(metric.formula, read="duckdb")
+            return any(self._has_rolling(c.name, stack + (name,)) for c in tree.find_all(exp.Column))
+        return False
+
+    def _fill_metric(self, name, expression, *, temporal=False):
+        metric = self.metrics[name]
+        replacement = metric.null_value
+        if replacement is None and temporal and metric.additive and self.dataset.missing_dates == "no_activity":
+            replacement = 0
+        return f"coalesce(({expression}), {float(replacement)!r})" if replacement is not None else expression
+
+    def _compile_numeric(self, spec):
+        if not spec.x or not self._numeric_column(spec.x):
+            raise ValueError("Numeric rolling metrics require a numeric x column")
+        if spec.start or spec.end:
+            raise ValueError("Numeric reporting bounds should use a range Predicate on x")
+        x = self._column(spec.x)
+        groups = [self._column(c) for c in spec.group_by]
+        if spec.x in spec.group_by:
+            raise ValueError("x cannot also be a grouping column")
+        bounds = tuple(f for f in spec.filters if f.scope is None and f.column == spec.x and f.operator == "range")
+        other = tuple(f for f in spec.filters if f not in bounds)
+        where, params = self._where(other)
+        display, display_params = self._where(bounds)
+        params += display_params
+        dimensions = ", ".join(groups)
+        match = " AND ".join(f"r.{g} IS NOT DISTINCT FROM grid.{g}" for g in groups) or "TRUE"
+        values = [f"{self._fill_metric(n, self._ordered_metric(n, axis=spec.x, match=match, temporal=False, cohort=bounds))} AS {quote(n)}" for n in spec.metrics]
+        prefix = dimensions + ", " if groups else ""
+        sql = f"""WITH raw AS (SELECT * FROM prepared WHERE {where}),
+            grid AS (SELECT DISTINCT {prefix}{x} AS __de_endpoint FROM raw
+                     WHERE {display} AND {x} IS NOT NULL)
+            SELECT __de_endpoint AS {x}, {prefix}{', '.join(values)} FROM grid
+            ORDER BY {', '.join([x] + groups)}"""
+        return sql, params
+
     def _compile(self, spec):
         self._set_scopes(spec.filters)
         if not spec.metrics:
@@ -214,8 +357,8 @@ class DuckDBEngine:
         where, params = self._where(spec.filters)
         groups = [self._column(c) for c in spec.group_by]
         if spec.grain == "overall":
-            if spec.rolling_days or spec.rolling_periods:
-                raise ValueError("Rolling metrics require a time grain")
+            if any(self._has_rolling(n) for n in spec.metrics):
+                return self._compile_numeric(spec)
             if spec.start or spec.end:
                 t = self._column(self.dataset.time_column)
                 for op, value in ((">=", spec.start), ("<=", spec.end)):
@@ -259,27 +402,11 @@ class DuckDBEngine:
         dims_from = " CROSS JOIN dimensions" if groups else ""
         dimension_cte = f", dimensions AS (SELECT DISTINCT {dimensions} FROM raw)" if groups else ""
         match = " AND ".join(f"r.{g} IS NOT DISTINCT FROM grid.{g}" for g in groups) or "TRUE"
+        cohort = tuple(f for f in spec.filters if f.scope is None and f.column == time_col and f.operator == "range")
         outputs = []
         for name in spec.metrics:
-            metric = self.metrics[name]
-            if spec.rolling_periods:
-                lo = "greatest(grid.__de_period, grid.__de_start)" if spec.rolling_periods == 1 else f"grid.__de_period - INTERVAL '{spec.rolling_periods - 1} {unit}'"
-            elif spec.rolling_days:
-                lo = f"grid.__de_endpoint - INTERVAL '{spec.rolling_days - 1} days'"
-            else:
-                lo = "greatest(grid.__de_period, grid.__de_start)"
-            expr = f"(SELECT {self._metric(name)} FROM raw r WHERE {match} AND r.__de_date BETWEEN {lo} AND grid.__de_endpoint)"
-            if self.dataset.missing_dates == "unknown":
-                days = spec.rolling_days
-                expected = str(days) if days else f"date_diff('day', {lo}, grid.__de_endpoint) + 1"
-                coverage = f"(SELECT count(DISTINCT r.__de_date) FROM raw r WHERE {match} AND r.__de_date BETWEEN {lo} AND grid.__de_endpoint)"
-                expr = f"CASE WHEN {coverage} = {expected} THEN {expr} END"
-            replacement = metric.null_value
-            if replacement is None and metric.additive and self.dataset.missing_dates == "no_activity":
-                replacement = 0
-            if replacement is not None:
-                expr = f"coalesce(({expr}), {float(replacement)!r})"
-            outputs.append(f"{expr} AS {quote(name)}")
+            expression = self._ordered_metric(name, axis=time_col, match=match, temporal=True, cohort=cohort)
+            outputs.append(f"{self._fill_metric(name, expression, temporal=True)} AS {quote(name)}")
         sql = f"""WITH raw AS (
             SELECT *, CAST({t} AS DATE) AS __de_date FROM prepared WHERE {where}
         ), bounds AS (SELECT {start_sql} AS lo, {end_sql} AS hi, count(*) AS __de_rows FROM raw)

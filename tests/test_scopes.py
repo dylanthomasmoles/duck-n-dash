@@ -5,7 +5,7 @@ import unittest
 
 import polars as pl
 
-from dashboard_engine import Dataset, DuckDBEngine, Metric, DerivedMetric, Predicate, QuerySpec
+from dashboard_engine import Dataset, DuckDBEngine, Metric, DerivedMetric, RollingMetric, CalendarWindow, Predicate, QuerySpec
 
 
 class ScopeTests(unittest.TestCase):
@@ -53,12 +53,14 @@ class ScopeTests(unittest.TestCase):
         self.assertEqual(row['sales'], 2)
 
     def test_rolling_and_grouping(self):
-        frame = self.engine.query(QuerySpec(('quotes', 'sales', 'conversion'), grain='daily', rolling_days=3,
+        for name in ('quotes', 'sales', 'conversion'):
+            self.engine.metrics[name + '_3d'] = RollingMetric(name, CalendarWindow(periods=3))
+        frame = self.engine.query(QuerySpec(('quotes_3d', 'sales_3d', 'conversion_3d'), grain='daily',
                                  start=date(2026, 1, 3), end=date(2026, 1, 3), group_by=('channel',), filters=(self.home,)))
         direct = frame.filter(pl.col('channel') == 'Direct').row(0, named=True)
-        self.assertEqual(direct['quotes'], 60)
-        self.assertEqual(direct['sales'], 1)
-        self.assertAlmostEqual(direct['conversion'], 1/60)
+        self.assertEqual(direct['quotes_3d'], 60)
+        self.assertEqual(direct['sales_3d'], 1)
+        self.assertAlmostEqual(direct['conversion_3d'], 1/60)
 
     def test_one_way_other_and_bin_parameters(self):
         frame = self.engine.one_way('channel', 'quotes', ('conversion',), filters=(self.home,), levels=())

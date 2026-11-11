@@ -8,7 +8,8 @@ Run the complete example with `uv run streamlit run main.py`. `main.py` is also 
 
 ```python
 from dashboard_engine import (
-    Dataset, Metric, Predicate, QuerySpec, BinSpec, DuckDBEngine,
+    Dataset, Metric, DerivedMetric, RollingMetric, CalendarWindow, NumericWindow,
+    Predicate, QuerySpec, BinSpec, DuckDBEngine,
     Filter, FilterGroup, XYPlot, OneWayPlot, Dashboard,
 )
 
@@ -74,7 +75,6 @@ query = QuerySpec(
     filters=(Predicate("channel", "in", ("Direct", "Broker")),),
     start=date(2026, 2, 1),
     end=date(2026, 4, 30),
-    rolling_days=28,
 )
 with DuckDBEngine(source, metrics) as engine:
     result = engine.query(query)  # polars.DataFrame
@@ -89,15 +89,73 @@ with DuckDBEngine(source, metrics) as engine:
 - All identifiers are checked against the prepared schema and quoted. Values are bound, including strings containing quotes.
 - A plot's static predicates and dashboard filters intersect. Contradictory selections produce empty/undefined results.
 
-### Rolling time semantics
+## RollingMetric: named calendar and numeric windows
 
-A rolling metric aggregates the underlying source rows in an absolute window, not the period-level displayed metrics. For NIPQ, this is rolling income divided by rolling quote count.
+Wrap a normal or derived metric instance, or reference a registered name. The source formula is evaluated over the underlying rows in the window; period ratios are not averaged.
 
-At date D, `rolling_days=7` includes D−6 through D. A missing date never extends the window backward. Each group is independent. Weekly/monthly/annual plot points evaluate at period end, capped at the reporting end; x labels identify period starts. Use `rolling_periods=N` for N calendar periods in the selected grain. The lower-level `rolling_days` option remains available for explicit calendar-day windows; do not set both.
+```python
+nipq = Metric("nipq", "SUM(net_income) / NULLIF(SUM(quotes), 0)",
+              alias="Net income per quote", format=".2f")
+nipq_7dma = RollingMetric(nipq, CalendarWindow(), alias="NIPQ · 7DMA")
 
-`start`/`end` and `range` predicates on the time x column control reporting bounds. Historical rows before the reporting start remain available to rolling calculations, while all non-time filters still apply. Nonrolling buckets aggregate only within the reporting bounds. Other predicate operators on the time column are ordinary source filters and can truncate history.
+metrics = (nipq, nipq_7dma)
+# Alternatively: RollingMetric("nipq", CalendarWindow(periods=7))
+```
 
-The time axis is completed at the requested grain. Unknown-period coverage checks require an observation on every day, per grouping combination. Use no-activity semantics for sparse transactional data or preaggregated monthly inputs where this daily coverage rule is inappropriate. Explicit metric null replacement may override an unknown result.
+A metric instance is registered automatically with its rolling version. A DerivedMetric instance's named dependencies must also be registered. Identical implicit/explicit sources are reused, conflicting definitions fail, and missing sources fail at engine construction. Generated names are `<source>_<periods><d/w/m/y>` for calendar windows, such as `nipq_7d`; numeric windows use `<source>_range<width>`. Override `name=` for multiple windows with different columns but otherwise identical settings. Display aliases are generated from the resolved source label unless supplied.
+
+`RollingMetric` inherits source formatting, null replacement and additive behaviour unless overridden. Its source's shared and named filter scopes are preserved. Null replacement is applied to the final result, not to source rows or intermediate period ratios. Derived metrics can combine raw and rolling results; cycles and nested rolling calculations are rejected.
+
+### CalendarWindow
+
+```python
+CalendarWindow()                         # days, 7 periods
+CalendarWindow(grain="weeks")            # 4 periods
+CalendarWindow(grain="months")           # 3 periods
+CalendarWindow(grain="years")            # 2 periods
+CalendarWindow(grain="days", periods=28, column="quote_date")
+```
+
+Periods must be positive integers. Windows include the current calendar period plus the preceding N−1 periods, ending at the evaluation date. Seven days at D means D−6 through D; three months at 15 March means 1 January through 15 March. Weeks start Monday. Missing rows never extend a window. Each grouping combination is independent.
+
+The plot's display grain is independent: a seven-day metric stays seven days when displayed weekly. Points are evaluated at display-period end, capped by the reporting endpoint, with period-start x labels. Unlike a raw metric's partial first reporting bucket, a rolling metric may use historical rows before the reporting start—even with a one-period window.
+
+`column` defaults to the plot's x column, falling back through that plot to Dataset.time_column. It must be a date/timestamp. For alternate date definitions:
+
+```python
+RollingMetric("quotes", CalendarWindow(column="quote_date"), name="quotes_7d")
+RollingMetric("sales", CalendarWindow(grain="months", column="inception_date"), name="inceptions_3m")
+```
+
+All date columns may coexist in the dataset; Dataset.time_column is only a default. Alternate columns determine window membership, while the plot's x/reporting range determines evaluation dates. Null window dates do not contribute. Shared filters on other columns remain population filters. A shared range filter on the display date axis acts as reporting bounds for same-axis windows (preserving history), and as a quote-cohort constraint for windows on a different date column. Thus a shared quote-date filter still restricts inception-date metrics to those quotes. Explicit QuerySpec start/end are display bounds, not a cohort filter. To plot inception activity without a quote cohort, use inception_date as x or leave quote-date filters unrestricted.
+
+The axis is completed at its display grain. Unknown-date semantics require an observation on every calendar day in the relevant window, per group; no-activity semantics treat absent dates as no observations. Undefined ratios remain null unless configured otherwise.
+
+### NumericWindow
+
+```python
+RollingMetric("nipq", NumericWindow(width=100, column="quoted_premium"), name="nipq_by_premium")
+XYPlot("Premium response", x="quoted_premium", y=("nipq", "nipq_by_premium"))
+```
+
+A numeric window evaluates rows whose numeric column is in the inclusive interval `[x − width, x]`. Width must be finite and positive. This is a numeric distance, not a row count or cumulative weight. The column defaults to x. Using another numeric column assumes it has comparable meaning/units to the x coordinates. Numeric queries use `grain="overall"` (the default) and observed x values; absent group/x combinations are omitted. Range filters on x set display bounds while allowing earlier x values into windows; other shared filters remain effective. Use range predicates rather than date-style start/end for numeric bounds.
+
+Rolling metrics are supported by ordered XY queries. Calendar windows require a time grain; numeric windows require numeric x and overall grain. One-way plots reject rolling metrics because their binned/top-N category axis has no defined evaluation coordinate.
+
+### Raw metric and 7DMA in one plot
+
+```python
+def style_nipq(fig):
+    fig.update_traces(mode="lines+markers", selector=dict(name="Net income per quote"))
+    fig.update_traces(mode="lines", line_shape="spline", selector=dict(name="NIPQ · 7DMA"))
+
+XYPlot(
+    name="NIPQ and 7DMA", x="date", y=("nipq", "nipq_7d"),
+    grain="daily", customise=style_nipq,
+)
+```
+
+Each trace has its own legend entry and can be toggled independently. Spline interpolation changes appearance, not calculation. See the runnable example in main.py.
 
 ## DuckDBEngine: execution and caching
 
@@ -148,7 +206,101 @@ trend = XYPlot(
 )
 ```
 
-Every metric/group combination becomes a separate trace. The x grain is shared; traces can contain different missing values. All metrics use a shared y axis, so select compatible units or customise the figure. `controls=True` exposes grain and moving-average period controls for time plots. Use `figure(engine, filters=...)` outside Streamlit or `render(...)` inside it. `customise(fig)` runs after the template builds the figure; mutate the figure in the callback.
+Every metric/group combination becomes a separate trace. The x grain is shared; traces can contain different missing values. All metrics use a shared y axis, so select compatible units or customise the figure. `controls=True` exposes display-grain controls for time plots; rolling windows belong to metrics, not plots. Use `figure(engine, filters=...)` outside Streamlit or `render(...)` inside it. `customise(fig)` runs after the template builds the figure; mutate the figure in the callback.
+
+## Plot styling with customise
+
+Both wrappers accept `customise(fig)`, called after traces, axes and layout defaults are built. Mutate the Plotly `go.Figure` directly; the callback's return value is ignored. The same callback runs for `figure()`, `figure_from_data()` and Streamlit rendering, including reruns after filter changes.
+
+### Scatter, lines and splines
+
+```python
+XYPlot(
+    name="Weekly conversion",
+    x="date",
+    y="conversion",
+    grain="weekly",
+    customise=lambda fig: fig.update_traces(mode="markers"),
+)
+```
+
+Choose one of these callbacks:
+
+```python
+# Points only (scatter).
+scatter = lambda fig: fig.update_traces(mode="markers")
+
+# Straight lines, without markers.
+lines = lambda fig: fig.update_traces(mode="lines")
+
+# Straight lines with markers (the default).
+lines_and_markers = lambda fig: fig.update_traces(mode="lines+markers")
+
+# Smooth spline connections, without markers.
+spline = lambda fig: fig.update_traces(mode="lines", line_shape="spline")
+
+# Spline connections with markers; adjust the interpolation smoothing.
+spline_and_markers = lambda fig: fig.update_traces(
+    mode="lines+markers", line_shape="spline", line_smoothing=0.8,
+)
+```
+
+Spline interpolation changes the connecting curve, not the metric values or rolling calculations. It can overshoot between points, so use it with care for bounded metrics such as conversion. Missing values remain gaps unless you explicitly change `connectgaps`.
+
+### Style selected traces and layouts
+
+Use a named function for multiple adjustments:
+
+```python
+def style_conversion(fig):
+    fig.update_traces(
+        mode="lines", line_shape="spline", line_width=2,
+        selector=dict(type="scatter"),
+    )
+    fig.update_layout(height=600, hovermode="x unified")
+
+plot = XYPlot(
+    "Conversion", x="date", y="conversion", grain="weekly",
+    customise=style_conversion,
+)
+```
+
+For an individual ungrouped metric, select its displayed name (the Metric alias, or its name if no alias is set):
+
+```python
+def style_one_metric(fig):
+    fig.update_traces(
+        mode="markers", marker_size=8,
+        selector=dict(name="Conversion"),
+    )
+```
+
+Grouped traces append their grouping values to the metric label. Use `figure.data` to inspect exact names, or a callable selector to match all groups of a metric:
+
+```python
+def style_conversion_groups(fig):
+    fig.update_traces(
+        line_dash="dash",
+        selector=lambda trace: trace.type == "scatter" and (
+            trace.name == "Conversion" or trace.name.startswith("Conversion · ")
+        ),
+    )
+```
+
+One-way plots include both bars and scatter traces. Select by trace type when applying line/marker options, so background bars stay intact:
+
+```python
+def style_one_way(fig):
+    fig.update_traces(mode="lines", selector=dict(type="scatter"))
+    fig.update_traces(opacity=0.2, selector=dict(type="bar"))
+
+OneWayPlot(
+    "Age conversion", x="age", bar="quotes", y="conversion",
+    bins=BinSpec(n=10), customise=style_one_way,
+)
+```
+
+See Plotly's [scatter reference](https://plotly.com/python/reference/scatter/) for modes, line shapes, dash patterns, marker symbols and smoothing options.
 
 ## OneWayPlot: bars with line overlays
 
@@ -252,7 +404,7 @@ For Home selected, quote counts include Home-converted, other-converted and unco
 selected = Predicate("sold_product", "in", ("Home",), scope="sales")
 with DuckDBEngine(source, metrics) as engine:
     frame = engine.query(QuerySpec(
-        ("quotes", "sales", "conversion"), grain="daily", rolling_days=28,
+        ("quotes", "sales", "conversion"), grain="daily",
         filters=(selected,),
     ))
 ```
@@ -270,9 +422,9 @@ Use `Filter("product", label="Product line")` for display names. Without a label
 
 Numeric bin labels preserve actual membership: integer factors show labels such as `21-26`, `27-31` and `75+`. Continuous factors use labels such as `21–<26.4` so the text does not imply incorrect rounded boundaries. Explicit author labels take precedence. Plot legends sit beneath the x-axis title with reserved bottom margin.
 
-Rolling controls now count periods of the selected grain. 0 disables rolling, 1 uses the displayed period, and N combines the current period with the preceding N−1 calendar periods. Metrics are recalculated from underlying totals. Weeks are Monday-start, and months/years use calendar boundaries rather than fixed day counts. Missing rows never extend a window. A single-period window matches nonrolling aggregation, including a partial first reporting period.
+Rolling controls have been removed from plotting classes. Define a named RollingMetric with a CalendarWindow or NumericWindow; plot controls only change display grain, never a metric's window.
 
-`XYPlot` constructs its QuerySpec internally from x, y and aggregation settings; authors do not need to construct one. The engine owns all analytical execution. `Dashboard` resolves visible XY settings, combines metric requests with identical filters, x, grain, grouping, reporting bounds and rolling duration, and executes one combined request per compatible group. Individual plots reuse projections of cached results. Different grouping dimensions or windows require separate queries even at the same grain. Hidden plots are excluded. One-way queries remain separate because their binning/top-N/Other transformations have different semantics.
+`XYPlot` constructs its QuerySpec internally from x, y and aggregation settings; authors do not need to construct one. The engine owns all analytical execution. `Dashboard` resolves visible XY settings, combines metric requests with identical filters, x, grain, grouping, reporting bounds and rolling duration, and executes one combined request per compatible group. Individual plots reuse projections of cached results. Different grouping dimensions require separate queries even at the same display grain; metrics with different rolling windows can be returned together. Hidden plots are excluded. One-way queries remain separate because their binning/top-N/Other transformations have different semantics.
 
 You can also render already prepared Polars data without executing a query:
 
@@ -290,13 +442,13 @@ The plot configuration supplies metric and grouping metadata for this convenienc
 ### Period-based controls and one-way grouping
 
 ```python
-QuerySpec(("nipq",), grain="weekly", rolling_periods=4)  # current week plus preceding three
-QuerySpec(("nipq",), grain="monthly", rolling_periods=3) # current month plus preceding two
+RollingMetric("nipq", CalendarWindow(grain="weeks"))  # current week plus preceding three
+RollingMetric("nipq", CalendarWindow(grain="months")) # current month plus preceding two
 Filter("age", "slider", label="Age")
 Filter("premium", "numeric_range", label="Premium")  # paired text inputs
 ```
 
-Changing the grain preserves the number of periods. For example, 4 weekly periods becomes 4 monthly periods when the viewer changes to monthly. The last period ends at the reporting endpoint if it is incomplete. `rolling_days` remains supported for explicit programmatic requests, but interactive controls always use `rolling_periods` and override any day window. Clear resets numeric text endpoints to blank; source min/max remain visible as hints.
+Changing display grain does not change a rolling metric's calendar grain or window. QuerySpec and XYPlot no longer accept rolling_days/rolling_periods; migrate those settings to named RollingMetric definitions. Clear resets numeric text endpoints to blank; source min/max remain visible as hints.
 
 `OneWayPlot` supports additional `group_by` dimensions, like `XYPlot`. Each grouping combination produces its own bar and line traces on a shared category/bin axis. See grouped comparisons below.
 
@@ -312,12 +464,11 @@ XYPlot(
     y=("nipq", "planned_nipq"),         # registered metric names; a single string also works
     grain="weekly",
     group_by=("product",),
-    rolling_periods=4,
     controls=True,
 )
 ```
 
-Other supported query options are `filters`, `start`, `end`, and the explicit-day `rolling_days` alternative. These are translated into an internal QuerySpec, preserving query batching and cache reuse. `QuerySpec` remains available for direct engine requests; passing it as XYPlot's second argument is replaced by the x/y API.
+Other supported query options are `filters`, `start`, and `end`. These are translated into an internal QuerySpec, preserving query batching and cache reuse. `QuerySpec` remains available for direct engine requests; passing it as XYPlot's second argument is replaced by the x/y API.
 
 
 ## Aligned plot wrapper API

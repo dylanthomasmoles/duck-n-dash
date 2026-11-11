@@ -66,6 +66,63 @@ class DerivedMetric(Metric):
 
 
 @dataclass(frozen=True)
+class CalendarWindow:
+    grain: Literal["days", "weeks", "months", "years"] = "days"
+    periods: int | None = None
+    column: str | None = None
+
+    def __post_init__(self):
+        defaults = {"days": 7, "weeks": 4, "months": 3, "years": 2}
+        if self.grain not in defaults:
+            raise ValueError("CalendarWindow grain must be days, weeks, months or years")
+        if self.periods is None:
+            object.__setattr__(self, "periods", defaults[self.grain])
+        if isinstance(self.periods, bool) or not isinstance(self.periods, int) or self.periods < 1:
+            raise ValueError("CalendarWindow periods must be a positive integer")
+
+
+@dataclass(frozen=True)
+class NumericWindow:
+    width: float
+    column: str | None = None
+
+    def __post_init__(self):
+        if isinstance(self.width, bool) or not isfinite(self.width) or self.width <= 0:
+            raise ValueError("NumericWindow width must be positive and finite")
+
+
+@dataclass(frozen=True)
+class RollingMetric:
+    metric: Metric | str
+    window: CalendarWindow | NumericWindow = CalendarWindow()
+    name: str | None = None
+    alias: str | None = None
+    format: str | None = None
+    null_value: float | None = None
+    additive: bool | None = None
+
+    def __post_init__(self):
+        if not isinstance(self.metric, (Metric, str)) or isinstance(self.metric, str) and not self.metric:
+            raise ValueError("RollingMetric source must be a Metric, DerivedMetric or registered name")
+        if not isinstance(self.window, (CalendarWindow, NumericWindow)):
+            raise ValueError("RollingMetric requires a CalendarWindow or NumericWindow")
+        source = self.metric.name if isinstance(self.metric, Metric) else self.metric
+        suffix = (f"{self.window.periods}{self.window.grain[0]}" if isinstance(self.window, CalendarWindow)
+                  else f"range{self.window.width:g}")
+        if self.name is None:
+            object.__setattr__(self, "name", f"{source}_{suffix}")
+        Metric(self.name, "", null_value=self.null_value)  # common name/value validation
+
+    @property
+    def scope(self):
+        return None  # dependencies retain their own scopes
+
+    @property
+    def label(self):
+        return self.alias or self.name
+
+
+@dataclass(frozen=True)
 class Predicate:
     column: str
     operator: Literal["eq", "in", "range"]
@@ -80,18 +137,10 @@ class QuerySpec:
     grain: Literal["daily", "weekly", "monthly", "annually", "overall"] = "overall"
     group_by: tuple[str, ...] = ()
     filters: tuple[Predicate, ...] = ()
-    rolling_days: int | None = None
-    rolling_periods: int | None = None
     start: date | None = None
     end: date | None = None
 
     def __post_init__(self):
-        if self.rolling_periods is not None and self.rolling_periods < 1:
-            raise ValueError("rolling_periods must be positive")
-        if self.rolling_days is not None and self.rolling_periods is not None:
-            raise ValueError("Choose rolling_periods or rolling_days, not both")
-        if self.rolling_days is not None and self.rolling_days < 1:
-            raise ValueError("rolling_days must be positive")
         if self.grain not in {"daily", "weekly", "monthly", "annually", "overall"}:
             raise ValueError("Unsupported grain")
         if self.start and self.end and self.start > self.end:

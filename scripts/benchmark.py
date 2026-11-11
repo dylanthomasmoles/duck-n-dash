@@ -15,7 +15,7 @@ from time import perf_counter
 import duckdb
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from dashboard_engine import Dataset, DuckDBEngine, Metric, QuerySpec
+from dashboard_engine import Dataset, DuckDBEngine, Metric, QuerySpec, RollingMetric, CalendarWindow
 
 
 def main():
@@ -35,9 +35,11 @@ def main():
                 FROM range({args.rows}) t(i)) TO '{path}' (FORMAT PARQUET)""")
         dataset = Dataset(str(path), time_column='day', missing_dates='no_activity')
         metrics = (Metric('quotes', 'SUM(quotes)', additive=True),
-                   Metric('nipq', 'SUM(income)/NULLIF(SUM(quotes),0)'))
-        query = QuerySpec(('quotes', 'nipq'), grain='weekly', group_by=('segment',),
-                          rolling_days=28, start=date(2025, 6, 1), end=date(2025, 8, 31))
+                   Metric('nipq', 'SUM(income)/NULLIF(SUM(quotes),0)'),
+                   RollingMetric('quotes', CalendarWindow(periods=28)),
+                   RollingMetric('nipq', CalendarWindow(periods=28)))
+        query = QuerySpec(('quotes_28d', 'nipq_28d'), grain='weekly', group_by=('segment',),
+                          start=date(2025, 6, 1), end=date(2025, 8, 31))
 
         def session(_=None):
             with DuckDBEngine(dataset, metrics) as engine:

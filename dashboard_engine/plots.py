@@ -33,8 +33,6 @@ class XYPlot:
     grain: str = "overall"
     group_by: tuple[str, ...] = ()
     filters: tuple[Predicate, ...] = ()
-    rolling_periods: int | None = None
-    rolling_days: int | None = None
     start: date | None = None
     end: date | None = None
     title: str | None = None
@@ -49,8 +47,7 @@ class XYPlot:
     def query(self):
         """Internal data request; callers configure x/y and aggregation settings directly."""
         return QuerySpec(metrics=self.y, x=self.x, grain=self.grain, group_by=tuple(self.group_by),
-                         filters=tuple(self.filters), rolling_periods=self.rolling_periods,
-                         rolling_days=self.rolling_days, start=self.start, end=self.end)
+                         filters=tuple(self.filters), start=self.start, end=self.end)
 
     def figure(self, engine, filters=(), *, query=None):
         query = query or self.query
@@ -89,12 +86,7 @@ class XYPlot:
             with st.expander(f"{self.title or self.name} settings"):
                 grains = ["daily", "weekly", "monthly", "annually"]
                 grain = st.selectbox("Time grain", grains, index=grains.index(query.grain) if query.grain in grains else 0, key=f"{key}:grain")
-                periods = st.number_input("Moving-average periods (0 disables)", min_value=0,
-                                          value=query.rolling_periods or 0, step=1, key=f"{key}:rolling")
-                query = replace(query, grain=grain, rolling_days=None, rolling_periods=int(periods) or None)
-                st.caption("Includes the current period and the preceding N−1 calendar periods. "
-                           "1 uses the current period; 0 disables rolling. Metrics are recalculated "
-                           "from underlying totals, not averaged from period ratios.")
+                query = replace(query, grain=grain)
         return query
 
     def render(self, engine, filters=(), *, key=None, query=None):
