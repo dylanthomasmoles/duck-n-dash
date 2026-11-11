@@ -1,4 +1,3 @@
-import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -6,7 +5,6 @@ from unittest.mock import patch
 
 import pyarrow as pa
 import pyarrow.parquet as pq
-from google.api_core.exceptions import ServiceUnavailable
 from streamlit.testing.v1 import AppTest
 
 from fixtures import ACTUAL_SCHEMA, PLAN_PATH, actuals
@@ -50,36 +48,47 @@ class PricingTests(unittest.TestCase):
 
 
 class StreamlitTests(unittest.TestCase):
-    def test_filters_update_both_charts(self):
-        with patch.dict("os.environ", {"BQ_TABLE": ""}):
-            app = AppTest.from_file(str(APP_PATH)).run()
-            before = self.chart_values(app)
-            app.multiselect[0].set_value(["Home"])
-            app.button[0].click().run()
-            after = self.chart_values(app)
-            self.assertFalse(app.exception)
-            self.assertEqual(len(after), 2)
-            for previous, current in zip(before, after):
-                self.assertNotEqual(previous, current)
-            app.multiselect[0].set_value([])
-            app.button[0].click().run()
-            self.assertIn("Select at least one", app.info[0].value)
-            self.assertFalse(app.get("plotly_chart"))
+    def test_group_apply_and_plot_selection(self):
+        app = AppTest.from_file(str(APP_PATH)).run()
+        self.assertFalse(app.exception)
+        self.assertFalse(app.error)
+        before = self.chart_values(app)
+        app.multiselect[0].set_value(["Home"])
+        self.assertEqual(self.chart_values(app), before)
+        # Refresh is button 0, product-group Apply is button 1.
+        app.button[1].click().run()
+        after = self.chart_values(app)
+        self.assertNotEqual(before, after)
+        self.assertEqual(len(after), 4)
+        app.multiselect[2].set_value(["Product one-way"]).run()
+        self.assertEqual(len(app.get("plotly_chart")), 1)
+        self.assertFalse(app.exception)
+
+    def test_empty_selection_and_independent_groups(self):
+        app = AppTest.from_file(str(APP_PATH)).run()
+        app.multiselect[0].set_value([])
+        app.button[1].click().run()
+        self.assertFalse(app.exception)
+        # Submitting the reporting group must preserve the product group's empty selection.
+        app.button[2].click().run()
+        self.assertEqual(app.session_state["Pricing dashboard engine:filter:products:applied"][0].value, ())
+        self.assertFalse(app.exception)
 
     @staticmethod
     def chart_values(app):
-        return [json.loads(chart.proto.spec)["data"][0]["y"] for chart in app.get("plotly_chart")]
+        return [chart.proto.spec for chart in app.get("plotly_chart")]
 
     def test_missing_parquet(self):
-        with patch.dict("os.environ", {"BQ_TABLE": ""}), patch(
-            "fixtures.PLAN_PATH", Path("/missing-pricing-plan.parquet")
-        ):
-            app = AppTest.from_file(str(APP_PATH)).run()
-        self.assertIn("Pricing data is unavailable", app.error[0].value)
+        from dashboard_engine import Dashboard, Dataset
+        with patch("main.build_dashboard", return_value=Dashboard("Missing", Dataset("/missing-data.parquet"), ())), self.assertLogs(level='ERROR'):
+            # Use a small script importing main so the patch applies across AppTest execution.
+            app = AppTest.from_string("from main import main\nmain()").run()
+        self.assertIn("Unable to load dashboard", app.error[0].value)
 
-    def test_bigquery_failure(self):
-        with patch.dict("os.environ", {"BQ_TABLE": "sandbox.fixture.actuals"}), patch(
-            "pricing.fetch_actuals", side_effect=ServiceUnavailable("fixture failure")
-        ):
-            app = AppTest.from_file(str(APP_PATH)).run()
-        self.assertIn("Pricing data is unavailable", app.error[0].value)
+    def test_hidden_plots_do_not_query(self):
+        from dashboard_engine import DuckDBEngine
+        app = AppTest.from_file(str(APP_PATH)).run()
+        with patch.object(DuckDBEngine, 'query', side_effect=AssertionError('Hidden XY queried')), patch.object(DuckDBEngine, 'one_way', side_effect=AssertionError('Hidden one-way queried')):
+            app.multiselect[2].set_value([]).run()
+        self.assertFalse(app.error)
+        self.assertFalse(app.get('plotly_chart'))

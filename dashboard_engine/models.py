@@ -1,0 +1,117 @@
+"""Declarative, Streamlit-independent dashboard specifications."""
+from dataclasses import dataclass
+from datetime import date
+from glob import glob
+from pathlib import Path
+from math import isfinite, isnan
+from typing import Any, Literal
+
+
+@dataclass(frozen=True)
+class Dataset:
+    paths: str | tuple[str, ...]
+    preparation_sql: str = "SELECT * FROM source"
+    time_column: str | None = None
+    missing_dates: Literal["unknown", "no_activity"] = "unknown"
+
+    def __post_init__(self):
+        if self.missing_dates not in {"unknown", "no_activity"}:
+            raise ValueError("missing_dates must be unknown or no_activity")
+
+    def files(self):
+        patterns = (self.paths,) if isinstance(self.paths, str) else self.paths
+        files = sorted({str(Path(p).resolve()) for pattern in patterns for p in glob(pattern)})
+        if not files:
+            raise FileNotFoundError(f"No Parquet files match {patterns!r}")
+        return files
+
+    def version(self):
+        return tuple((p, Path(p).stat().st_size, Path(p).stat().st_mtime_ns) for p in self.files())
+
+    def schema(self):
+        from .engine import DuckDBEngine
+        with DuckDBEngine(self) as engine:
+            return engine.schema()
+
+
+@dataclass(frozen=True)
+class Metric:
+    name: str
+    formula: str
+    alias: str | None = None
+    format: str | None = None  # Plotly/D3 tick and hover format
+    null_value: float | None = None
+    additive: bool = False
+    scope: str | None = None
+
+    def __post_init__(self):
+        if not self.name or self.name.startswith("__de_"):
+            raise ValueError("Metric name must be nonempty and cannot start with __de_")
+        if self.null_value is not None and not isfinite(self.null_value):
+            raise ValueError("null_value must be finite")
+
+    @property
+    def label(self):
+        return self.alias or self.name
+
+
+@dataclass(frozen=True)
+class DerivedMetric(Metric):
+    """Scalar SQL expression referencing other registered metric names."""
+
+    def __post_init__(self):
+        super().__post_init__()
+        if self.scope is not None:
+            raise ValueError("Derived metrics inherit scopes from their dependencies")
+
+
+@dataclass(frozen=True)
+class Predicate:
+    column: str
+    operator: Literal["eq", "in", "range"]
+    value: Any
+    scope: str | None = None
+
+
+@dataclass(frozen=True)
+class QuerySpec:
+    metrics: tuple[str, ...]
+    x: str | None = None
+    grain: Literal["daily", "weekly", "monthly", "annually", "overall"] = "overall"
+    group_by: tuple[str, ...] = ()
+    filters: tuple[Predicate, ...] = ()
+    rolling_days: int | None = None
+    start: date | None = None
+    end: date | None = None
+
+    def __post_init__(self):
+        if self.rolling_days is not None and self.rolling_days < 1:
+            raise ValueError("rolling_days must be positive")
+        if self.grain not in {"daily", "weekly", "monthly", "annually", "overall"}:
+            raise ValueError("Unsupported grain")
+        if self.start and self.end and self.start > self.end:
+            raise ValueError("start must precede end")
+
+
+@dataclass(frozen=True)
+class BinSpec:
+    mode: Literal["equal_width", "quantile", "explicit"] = "equal_width"
+    n: int = 10
+    inner_fraction: float = .98
+    edges: tuple[float, ...] = ()
+    labels: tuple[str, ...] = ()
+
+    def __post_init__(self):
+        if self.mode not in {"equal_width", "quantile", "explicit"}:
+            raise ValueError("Unsupported bin mode")
+        if self.n < 1 or not 0 < self.inner_fraction <= 1:
+            raise ValueError("Invalid bin count or inner_fraction")
+        if self.mode == "explicit":
+            if len(self.edges) < 2 or any(isnan(v) for v in self.edges) or any(a >= b for a, b in zip(self.edges, self.edges[1:])):
+                raise ValueError("Explicit edges must be strictly increasing")
+            if self.labels and len(self.labels) != len(self.edges) - 1:
+                raise ValueError("Supply one label per interval")
+        if len(set(self.labels)) != len(self.labels):
+            raise ValueError("Bin labels must be unique")
+        if "Outside bins" in self.labels:
+            raise ValueError("Outside bins is a reserved bin label")

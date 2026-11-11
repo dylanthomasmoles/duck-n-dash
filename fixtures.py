@@ -1,6 +1,6 @@
 """Generate the reproducible synthetic pricing inputs."""
 
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 
 import pyarrow as pa
@@ -52,5 +52,21 @@ def write_plan(path=PLAN_PATH):
     pq.write_table(pa.Table.from_pylist(rows), path)
 
 
+def write_quotes(path=PLAN_PATH.parent / "quotes.parquet"):
+    """Daily segment-level data; measures are additive, not individual quotes."""
+    rows = []
+    for day in range(180):
+        for product_id, product in enumerate(PRODUCTS):
+            for channel_id, channel in enumerate(("Direct", "Broker")):
+                for age in (21, 30, 45, 60, 75):
+                    quotes = (day * 7 + age + 11 * product_id + channel_id) % 40
+                    rows.append(dict(date=date(2026, 1, 1) + timedelta(days=day),
+                                     product=product, channel=channel, age=age, quotes=quotes,
+                                     net_income=round(quotes * (4 + product_id + age / 20 + (day % 17) / 10), 2),
+                                     planned_income=round(quotes * (5 + product_id + age / 20), 2)))
+    pq.write_table(pa.Table.from_pylist(rows), path)
+
+
 if __name__ == "__main__":
     write_plan()
+    write_quotes()

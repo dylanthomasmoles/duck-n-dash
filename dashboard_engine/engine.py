@@ -1,0 +1,391 @@
+"""DuckDB analytical execution; no Streamlit state and no pandas."""
+from collections import OrderedDict
+from threading import RLock
+
+import duckdb
+
+from .models import BinSpec, Dataset, DerivedMetric, Metric, QuerySpec
+from dataclasses import replace
+import sqlglot
+from sqlglot import exp
+from sqlglot.tokens import TokenType
+
+
+def quote(name):
+    return '"' + name.replace('"', '""') + '"'
+
+
+class DuckDBEngine:
+    def __init__(self, dataset: Dataset, metrics=(), *, cache_entries=64, threads=2,
+                 memory_limit="512MB"):
+        self.dataset = dataset
+        self.metrics = {m.name: m for m in metrics}
+        if len(self.metrics) != len(metrics):
+            raise ValueError("Metric names must be unique")
+        self.cache_entries = cache_entries
+        if cache_entries < 1:
+            raise ValueError("cache_entries must be positive")
+        self._cache = OrderedDict()
+        self._lock = RLock()
+        self._connection = duckdb.connect(config={"threads": threads, "memory_limit": memory_limit})
+        self._version = None
+        self._scope_params = {}
+        self._scoped_filters = ()
+        try:
+            self._refresh()
+        except Exception:
+            self._connection.close()
+            raise
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        self.close()
+
+    def close(self):
+        with self._lock:
+            self._connection.close()
+
+    def _refresh(self):
+        version = self.dataset.version()
+        if version != self._version:
+            self._connection.read_parquet(self.dataset.files(), union_by_name=True).create_view("source", replace=True)
+            self._connection.sql(self.dataset.preparation_sql).create_view("prepared", replace=True)
+            self._columns = {r[0]: r[1] for r in self._connection.execute("DESCRIBE prepared").fetchall()}
+            if any(c.startswith("__de_") for c in self._columns):
+                raise ValueError("Source columns beginning __de_ are reserved")
+            self._cache.clear()
+            self._version = version
+
+    def refresh(self):
+        with self._lock:
+            self._version = None
+            self._refresh()
+
+    def schema(self):
+        with self._lock:
+            self._refresh()
+            return dict(self._columns)
+
+    def _column(self, name):
+        if name not in self._columns:
+            raise ValueError(f"Unknown column: {name}")
+        return quote(name)
+
+    def _cached(self, key, compute):
+        with self._lock:
+            self._refresh()
+            if key not in self._cache:
+                value = compute()
+                self._cache[key] = value
+                while len(self._cache) > self.cache_entries:
+                    self._cache.popitem(last=False)
+            else:
+                value = self._cache[key]
+                self._cache.move_to_end(key)
+            return value.clone() if hasattr(value, "clone") else value
+
+    def filter_options(self, column, kind="values"):
+        def compute():
+            c = self._column(column)
+            if kind == "range":
+                return self._connection.sql(f"SELECT min({c}), max({c}) FROM prepared").fetchall()[0]
+            return tuple(r[0] for r in self._connection.execute(
+                f"SELECT DISTINCT {c} FROM prepared WHERE {c} IS NOT NULL ORDER BY 1").fetchall())
+        return self._cached(("options", column, kind), compute)
+
+    def _where(self, filters):
+        clauses, params = [], []
+        for f in filters:
+            if f.scope is not None:
+                continue
+            c = self._column(f.column)
+            if f.value is None:
+                continue
+            if f.operator == "eq":
+                clauses.append(f"{c} = ?")
+                params.append(f.value)
+            elif f.operator == "in":
+                values = list(f.value)
+                clauses.append(f"{c} IN ({', '.join('?' for _ in values)})" if values else "FALSE")
+                params.extend(values)
+            elif f.operator == "range":
+                low, high = f.value
+                if low is not None:
+                    clauses.append(f"{c} >= ?")
+                    params.append(low)
+                if high is not None:
+                    clauses.append(f"{c} <= ?")
+                    params.append(high)
+            else:
+                raise ValueError(f"Unsupported predicate: {f.operator}")
+        return " AND ".join(clauses) or "TRUE", params
+
+    def _set_scopes(self, filters):
+        self._scoped_filters = tuple(f for f in filters if f.scope is not None)
+        self._scope_params = {}
+        known = {m.scope for m in self.metrics.values() if m.scope is not None}
+        for f in self._scoped_filters:
+            self._column(f.column)
+            if f.scope not in known:
+                raise ValueError(f"Unknown metric scope: {f.scope}")
+
+    def _bind(self, sql, params):
+        # Tokenise rather than replace strings: a literal '?' is not a parameter.
+        tokens = sqlglot.tokenize(sql, read="duckdb")
+        placeholders = [t for t in tokens if t.token_type == TokenType.PLACEHOLDER]
+        if len(placeholders) != len(params):
+            raise ValueError("Unexpected positional parameters in author SQL")
+        values = list(params)
+        edits = [(t.start, t.end + 1, f"${i}") for i, t in enumerate(placeholders, 1)]
+        indices = {}
+        for previous, token in zip(tokens, tokens[1:]):
+            if previous.token_type == TokenType.PARAMETER and token.text in self._scope_params:
+                if token.text not in indices:
+                    values.append(self._scope_params[token.text])
+                    indices[token.text] = len(values)
+                edits.append((previous.start, token.end + 1, f"${indices[token.text]}"))
+        for start, end, replacement in sorted(edits, reverse=True):
+            sql = sql[:start] + replacement + sql[end:]
+        return sql, values
+
+    def _metric_ast(self, name, stack=()):
+        if name not in self.metrics:
+            raise ValueError(f"Unknown metric: {name}")
+        if name in stack:
+            raise ValueError(f"Cyclic metric dependencies: {' -> '.join(stack + (name,))}")
+        metric = self.metrics[name]
+        tree = sqlglot.parse_one(metric.formula, read="duckdb")
+        if isinstance(metric, DerivedMetric):
+            if tree.find(exp.AggFunc) or tree.find(exp.Select) or tree.find(exp.Window):
+                raise ValueError("Derived metrics must be scalar expressions of metric names")
+            def dependency(node):
+                if isinstance(node, exp.Column):
+                    if node.table:
+                        raise ValueError("Derived metric references cannot be qualified")
+                    return exp.Paren(this=self._metric_ast(node.name, stack + (name,)))
+                return node
+            return tree.transform(dependency)
+        if metric.scope is not None:
+            if not tree.find(exp.AggFunc) or tree.find(exp.Select) or tree.find(exp.Window):
+                raise ValueError("Scoped metrics require aggregates without subqueries or windows")
+        selected = tuple(replace(f, scope=None) for f in self._scoped_filters if f.scope == metric.scope)
+        if selected:
+            if tree.find(exp.Select) or tree.find(exp.Window):
+                raise ValueError("Scoped metrics cannot contain subqueries or windows")
+            condition, values = self._where(selected)
+            tokens = [t for t in sqlglot.tokenize(condition, read="duckdb") if t.token_type == TokenType.PLACEHOLDER]
+            for token, value in reversed(list(zip(tokens, values))):
+                key = f"__de_scope_{len(self._scope_params)}"
+                self._scope_params[key] = value
+                condition = condition[:token.start] + f"${key}" + condition[token.end + 1:]
+            predicate = sqlglot.parse_one(condition, read="duckdb")
+            for aggregate in list(tree.find_all(exp.AggFunc)):
+                if isinstance(aggregate.parent, exp.Filter):
+                    existing = aggregate.parent.expression.this
+                    aggregate.parent.set("expression", exp.Where(this=exp.and_(existing, predicate.copy())))
+                else:
+                    filtered = exp.Filter(this=aggregate.copy(), expression=exp.Where(this=predicate.copy()))
+                    if aggregate is tree:
+                        tree = filtered
+                    else:
+                        aggregate.replace(filtered)
+        return tree
+
+    def _metric(self, name, *, fill=False):
+        expression = "(" + self._metric_ast(name).sql(dialect="duckdb") + ")"
+        metric = self.metrics[name]
+        if fill and metric.null_value is not None:
+            expression = f"coalesce({expression}, {float(metric.null_value)!r})"
+        return expression
+
+    def _compile(self, spec):
+        self._set_scopes(spec.filters)
+        if not spec.metrics:
+            raise ValueError("At least one metric is required")
+        if len(set(spec.group_by)) != len(spec.group_by):
+            raise ValueError("Duplicate grouping columns")
+        if len(set(spec.metrics)) != len(spec.metrics):
+            raise ValueError("Duplicate metric names")
+        x = spec.x or (self.dataset.time_column if spec.grain != "overall" else None)
+        if set(spec.metrics).intersection(spec.group_by + ((x,) if x else ())):
+            raise ValueError("Metric output names must differ from x and grouping columns")
+        where, params = self._where(spec.filters)
+        groups = [self._column(c) for c in spec.group_by]
+        if spec.grain == "overall":
+            if spec.rolling_days:
+                raise ValueError("Rolling metrics require a time grain")
+            if spec.start or spec.end:
+                t = self._column(self.dataset.time_column)
+                for op, value in ((">=", spec.start), ("<=", spec.end)):
+                    if value:
+                        where += f" AND CAST({t} AS DATE) {op} ?"
+                        params.append(value)
+            dimensions = ([self._column(spec.x)] if spec.x else []) + groups
+            if len(set(dimensions)) != len(dimensions):
+                raise ValueError("x cannot also be a grouping column")
+            metrics = [f"{self._metric(m, fill=True)} AS {quote(m)}" for m in spec.metrics]
+            sql = f"SELECT {', '.join(dimensions + metrics)} FROM prepared WHERE {where}"
+            if dimensions:
+                sql += f" GROUP BY {', '.join(dimensions)} ORDER BY {', '.join(dimensions)}"
+            return sql, params
+
+        time_col = spec.x or self.dataset.time_column
+        t = self._column(time_col)
+        if time_col in spec.group_by:
+            raise ValueError("Time column cannot also be a grouping column")
+        unit = {"daily": "day", "weekly": "week", "monthly": "month", "annually": "year"}[spec.grain]
+        # Date-range filters on the time axis are display bounds, not history truncation.
+        start, end = spec.start, spec.end
+        remaining = []
+        for f in spec.filters:
+            if f.scope is None and f.column == time_col and f.operator == "range" and f.value is not None:
+                low, high = f.value
+                start = max(start, low) if start and low else start or low
+                end = min(end, high) if end and high else end or high
+            else:
+                remaining.append(f)
+        where, params = self._where(remaining)
+        start_sql, end_sql = "min(__de_date)", "max(__de_date)"
+        if start:
+            start_sql = "CAST(? AS DATE)"
+            params.append(start)
+        if end:
+            end_sql = "CAST(? AS DATE)"
+            params.append(end)
+        dimensions = ", ".join(groups)
+        dims_select = (dimensions + ", ") if groups else ""
+        dims_from = " CROSS JOIN dimensions" if groups else ""
+        dimension_cte = f", dimensions AS (SELECT DISTINCT {dimensions} FROM raw)" if groups else ""
+        match = " AND ".join(f"r.{g} IS NOT DISTINCT FROM grid.{g}" for g in groups) or "TRUE"
+        outputs = []
+        for name in spec.metrics:
+            metric = self.metrics[name]
+            if spec.rolling_days:
+                lo = f"grid.__de_endpoint - INTERVAL '{spec.rolling_days - 1} days'"
+            else:
+                lo = "greatest(grid.__de_period, grid.__de_start)"
+            expr = f"(SELECT {self._metric(name)} FROM raw r WHERE {match} AND r.__de_date BETWEEN {lo} AND grid.__de_endpoint)"
+            if self.dataset.missing_dates == "unknown":
+                days = spec.rolling_days
+                expected = str(days) if days else "date_diff('day', greatest(grid.__de_period, grid.__de_start), grid.__de_endpoint) + 1"
+                coverage = f"(SELECT count(DISTINCT r.__de_date) FROM raw r WHERE {match} AND r.__de_date BETWEEN {lo} AND grid.__de_endpoint)"
+                expr = f"CASE WHEN {coverage} = {expected} THEN {expr} END"
+            replacement = metric.null_value
+            if replacement is None and metric.additive and self.dataset.missing_dates == "no_activity":
+                replacement = 0
+            if replacement is not None:
+                expr = f"coalesce(({expr}), {float(replacement)!r})"
+            outputs.append(f"{expr} AS {quote(name)}")
+        sql = f"""WITH raw AS (
+            SELECT *, CAST({t} AS DATE) AS __de_date FROM prepared WHERE {where}
+        ), bounds AS (SELECT {start_sql} AS lo, {end_sql} AS hi, count(*) AS __de_rows FROM raw)
+        {dimension_cte}, periods AS (
+            SELECT CAST(p AS DATE) AS __de_period, lo, hi FROM bounds,
+            LATERAL generate_series(date_trunc('{unit}', lo), date_trunc('{unit}', hi), INTERVAL '1 {unit}') s(p)
+            WHERE lo <= hi
+        ), grid AS (
+            SELECT {dims_select}__de_period, lo AS __de_start,
+                least(CAST(__de_period + INTERVAL '1 {unit}' - INTERVAL '1 day' AS DATE), hi) AS __de_endpoint
+            FROM periods {dims_from}
+        ) SELECT __de_period AS {quote(time_col)}, {dims_select}{', '.join(outputs)}
+        FROM grid ORDER BY {', '.join([quote(time_col)] + groups)}"""
+        return sql, params
+
+    def query(self, spec: QuerySpec):
+        def compute():
+            sql, params = self._compile(spec)
+            sql, params = self._bind(sql, params)
+            return self._connection.sql(sql, params=params).pl()
+        return self._cached(("query", repr(spec), repr(self.metrics)), compute)
+
+    def explain(self, spec):
+        with self._lock:
+            self._refresh()
+            sql, params = self._compile(spec)
+            sql, params = self._bind(sql, params)
+            return {"sql": sql, "parameters": params,
+                    "plan": self._connection.sql(sql, params=params).explain()}
+
+    def bin_edges(self, column, spec: BinSpec):
+        def compute():
+            c = self._column(column)
+            if spec.mode == "explicit":
+                return spec.edges
+            if spec.mode == "quantile":
+                fractions = [i / spec.n for i in range(spec.n + 1)]
+            else:
+                tail = (1 - spec.inner_fraction) / 2
+                fractions = [tail, 1 - tail]
+            values = self._connection.sql(
+                f"SELECT quantile_cont({c}, ?) FROM prepared WHERE isfinite({c})", params=[fractions]).fetchall()[0][0]
+            if not values or any(v is None for v in values):
+                return ()
+            if spec.mode == "quantile":
+                return tuple(sorted(set(float(v) for v in values)))
+            low, high = values
+            if low == high:
+                return (float(low),)
+            return tuple([float('-inf')] + [low + (high-low)*i/spec.n for i in range(spec.n+1)] + [float('inf')])
+        return self._cached(("bins", column, spec), compute)
+
+    def one_way(self, factor, bar, lines=(), *, filters=(), bins=None,
+                levels=None, max_categories=20, show_other=True):
+        if max_categories < 1:
+            raise ValueError("max_categories must be positive")
+        key = ("one_way", factor, bar, tuple(lines), repr(filters), bins,
+               tuple(levels) if levels is not None else None, max_categories, show_other, repr(self.metrics))
+        def compute():
+            self._set_scopes(filters)
+            c = self._column(factor)
+            where, params = self._where(filters)
+            bucket = f"CAST({c} AS VARCHAR)"
+            ordered = list(levels) if levels is not None else None
+            if ordered is not None and len(set(map(str, ordered))) != len(ordered):
+                raise ValueError("Category levels must be unique")
+            if bins:
+                edges = self.bin_edges(factor, bins)
+                cases, labels = [], []
+                if len(edges) == 1:
+                    labels = [str(edges[0])]
+                    cases = [f"WHEN {c} IS NOT NULL THEN ?"]
+                for i, (lo, hi) in enumerate(zip(edges, edges[1:])):
+                    label = bins.labels[i] if bins.labels else f"[{lo:g}, {hi:g}{']' if i == len(edges)-2 else ')'}"
+                    labels.append(label)
+                    op = "<=" if i == len(edges)-2 else "<"
+                    cases.append(f"WHEN {c} >= {lo} AND {c} {op} {hi} THEN ?".replace("-inf", "'-Infinity'::DOUBLE").replace(" inf", " 'Infinity'::DOUBLE"))
+                # Values outside explicit edges are retained as a named overflow bucket.
+                bucket = "CASE WHEN " + c + " IS NULL THEN NULL " + " ".join(cases) + " ELSE 'Outside bins' END"
+                if not cases:
+                    bucket = f"CASE WHEN {c} IS NULL THEN NULL ELSE 'Outside bins' END"
+                params = labels + params
+                ordered = labels + ["Outside bins", None]
+            sql = f"WITH rows AS (SELECT *, {bucket} AS __de_category FROM prepared WHERE {where})"
+            names = tuple(dict.fromkeys((bar,) + tuple(lines)))
+            # Rank on aggregates, but form Other from original rows before reaggregation.
+            if ordered is None:
+                rank_sql, rank_params = self._bind(sql + f" SELECT __de_category, {self._metric(bar)} AS __de_rank FROM rows GROUP BY 1 ORDER BY __de_rank DESC NULLS LAST, __de_category", params)
+                ranking = self._connection.sql(rank_sql, params=rank_params).fetchall()
+                ordered = [r[0] for r in ranking[:max_categories]]
+            string_levels = [str(v) for v in ordered if v is not None]
+            keep_null = None in ordered
+            membership = "__de_category IN (" + ",".join("?" for _ in string_levels) + ")" if string_levels else "FALSE"
+            if keep_null:
+                membership += " OR __de_category IS NULL"
+            sql += f", mapped AS (SELECT *, CASE WHEN {membership} THEN __de_category ELSE 'Other' END AS __de_label, NOT coalesce(({membership}), FALSE) AS __de_other FROM rows)"
+            params += string_levels + string_levels
+            selections = [f"{self._metric(m, fill=True)} AS {quote(m)}" for m in names]
+            sql += f" SELECT __de_label AS category, __de_other AS is_other, {', '.join(selections)} FROM mapped"
+            if not show_other:
+                sql += " WHERE NOT __de_other"
+            sql += " GROUP BY __de_label, __de_other"
+            sql, params = self._bind(sql, params)
+            frame = self._connection.sql(sql, params=params).pl()
+            # Sorting only arranges final plot rows; all aggregation stays in DuckDB.
+            rows = frame.to_dicts()
+            order = {str(v) if v is not None else None: i for i, v in enumerate(ordered)}
+            rows.sort(key=lambda r: (r['is_other'], order.get(r['category'], len(order))))
+            import polars as pl
+            return pl.DataFrame(rows, schema=frame.schema) if rows else frame
+        return self._cached(key, compute)

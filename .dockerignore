@@ -8,3 +8,6 @@
 !fixtures.py
 !data/
 !data/plan.parquet
+!data/quotes.parquet
+!dashboard_engine/
+!dashboard_engine/*.py

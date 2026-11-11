@@ -4,7 +4,9 @@ WORKDIR /app
 COPY pyproject.toml uv.lock README.md ./
 RUN uv sync --locked --no-dev && useradd --create-home dashboard
 COPY main.py pricing.py fixtures.py ./
+COPY dashboard_engine dashboard_engine
 COPY data/plan.parquet data/plan.parquet
+COPY data/quotes.parquet data/quotes.parquet
 USER dashboard
 ENV PORT=8080
 EXPOSE 8080
