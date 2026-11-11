@@ -16,7 +16,7 @@ See **[the v1 class and usage guide](docs/dashboard-engine.md)** for complete ex
 
 ```python
 from dashboard_engine import (
-    Dashboard, Dataset, Metric, Filter, FilterGroup, QuerySpec, XYPlot,
+    Dashboard, Dataset, Metric, Filter, FilterGroup, XYPlot,
 )
 
 Dashboard(
@@ -27,7 +27,7 @@ Dashboard(
                alias="Net income per quote", format=".2f"),
     ),
     filters=(FilterGroup("Products", (Filter("product"),)),),
-    plots=(XYPlot("Rolling NIPQ", QuerySpec(("nipq",), grain="daily", rolling_days=28)),),
+    plots=(XYPlot("Rolling NIPQ", x="date", y="nipq", grain="daily", rolling_periods=28),),
 ).render()
 ```
 

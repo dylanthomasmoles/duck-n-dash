@@ -68,6 +68,13 @@ class ScopeTests(unittest.TestCase):
         self.assertEqual(frame['category'][0], 'Broker')
         self.assertEqual(frame['quotes'].sum(), 100)
 
+    def test_grouped_other_preserves_independent_scopes(self):
+        frame = self.engine.one_way('day', 'quotes', ('conversion',),
+                                    filters=(self.home,), levels=(), group_by=('channel',))
+        direct = frame.filter(pl.col('channel') == 'Direct')
+        self.assertEqual(direct['quotes'][0], 60)
+        self.assertAlmostEqual(direct['conversion'][0], 1/60)
+
     def test_streamlit_scope_survives_apply(self):
         from streamlit.testing.v1 import AppTest
         path = str(Path(self.tmp.name) / 'quotes.parquet')

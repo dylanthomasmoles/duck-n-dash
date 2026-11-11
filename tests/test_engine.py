@@ -177,13 +177,54 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(self.engine._bin_label('quotes', 75, float('inf'), True), '75+')
         query = QuerySpec(('quotes',), x='species')
         frame = self.engine.query(query)
-        plot = XYPlot('Prepared', query)
+        plot = XYPlot('Prepared', x=query.x, y=query.metrics, grain=query.grain, group_by=query.group_by)
         fig = plot.figure_from_data(frame, self.engine.metrics)
         self.assertEqual(len(fig.data), 1)
         self.assertLess(fig.layout.legend.y, -.2)
 
+    def test_direct_xy_configuration_and_unique_plot_names(self):
+        from dashboard_engine import Dashboard
+        plot = XYPlot('Direct', x='day', y='nipq', grain='weekly', group_by=('species',), rolling_periods=2)
+        self.assertEqual(plot.query.metrics, ('nipq',))
+        self.assertEqual(plot.query.rolling_periods, 2)
+        self.assertEqual(len(plot.figure(self.engine).data), 4)
+        with self.assertRaisesRegex(ValueError, 'Duplicate plot names: Direct'):
+            Dashboard('Duplicates', self.engine.dataset, self.metrics,
+                      plots=(plot, OneWayPlot('Direct', 'species', 'quotes')))
+        dashboard = Dashboard('Mutated', self.engine.dataset, self.metrics,
+                              plots=(plot, OneWayPlot('Other', 'species', 'quotes')))
+        dashboard.plots[1].name = 'Direct'
+        with self.assertRaisesRegex(ValueError, 'Duplicate plot names: Direct'):
+            dashboard.render()
+        with self.assertRaisesRegex(ValueError, 'nonempty name'):
+            Dashboard('Blank', self.engine.dataset, self.metrics,
+                      plots=(OneWayPlot(' ', 'species', 'quotes'),))
+        with self.assertRaisesRegex(ValueError, 'unique metric'):
+            XYPlot('Empty', x='day')
+
+    def test_aligned_plot_api_and_precomputed_one_way(self):
+        from unittest.mock import patch
+        from dashboard_engine import Filter
+        from dataclasses import fields
+        plot = OneWayPlot('Aligned', x='species', bar='quotes', y='nipq',
+                          customise=lambda fig: fig.update_layout(height=610))
+        self.assertEqual(plot.y, ('nipq',))
+        frame = self.engine.one_way('species', 'quotes', ('nipq',))
+        with patch.object(self.engine, 'one_way', side_effect=AssertionError('Unexpected query')):
+            figure = plot.figure_from_data(frame, self.engine.metrics)
+        self.assertEqual(len(figure.data), 2)
+        self.assertEqual(figure.data[0].yaxis, 'y')
+        self.assertEqual(figure.data[1].yaxis, 'y2')
+        self.assertEqual(figure.layout.height, 610)
+        self.assertEqual(figure.layout.xaxis.title.text, 'species')
+        self.assertEqual(len(OneWayPlot('Bars', x='species', bar='quotes').figure(self.engine).data), 1)
+        with self.assertRaisesRegex(ValueError, 'unique metric'):
+            OneWayPlot('Duplicates', x='species', bar='quotes', y=('nipq', 'nipq'))
+        self.assertNotIn('alias', {f.name for f in fields(Filter)})
+        self.assertEqual(Filter('species', label='Species').label, 'Species')
+
     def test_figures_and_validation(self):
-        self.assertEqual(len(XYPlot('x', QuerySpec(('nipq',), grain='daily', group_by=('species',))).figure(self.engine).data), 4)
+        self.assertEqual(len(XYPlot('x', y=('nipq',), grain='daily', group_by=('species',)).figure(self.engine).data), 4)
         fig = OneWayPlot('one', 'species', 'quotes', ('nipq',)).figure(self.engine)
         self.assertEqual(fig.data[1].yaxis, 'y2')
         with self.assertRaises(ValueError):

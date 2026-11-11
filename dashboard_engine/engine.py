@@ -355,14 +355,20 @@ class DuckDBEngine:
         return f"{low:g}–{'' if final else '<'}{high:g}"
 
     def one_way(self, factor, bar, lines=(), *, filters=(), bins=None,
-                levels=None, max_categories=20, show_other=True):
+                levels=None, max_categories=20, show_other=True, group_by=()):
         if max_categories < 1:
             raise ValueError("max_categories must be positive")
-        key = ("one_way", factor, bar, tuple(lines), repr(filters), bins,
+        group_by = (group_by,) if isinstance(group_by, str) else tuple(group_by)
+        if len(set(group_by)) != len(group_by):
+            raise ValueError("Duplicate grouping columns")
+        if factor in group_by or set(group_by).intersection(("category", "is_other", bar) + tuple(lines)):
+            raise ValueError("Grouping columns must differ from factor, metrics and output columns")
+        key = ("one_way", group_by, factor, bar, tuple(lines), repr(filters), bins,
                tuple(levels) if levels is not None else None, max_categories, show_other, repr(self.metrics))
         def compute():
             self._set_scopes(filters)
             c = self._column(factor)
+            groups = [self._column(column) for column in group_by]
             where, params = self._where(filters)
             bucket = f"CAST({c} AS VARCHAR)"
             ordered = list(levels) if levels is not None else None
@@ -400,10 +406,12 @@ class DuckDBEngine:
             sql += f", mapped AS (SELECT *, CASE WHEN {membership} THEN __de_category ELSE 'Other' END AS __de_label, NOT coalesce(({membership}), FALSE) AS __de_other FROM rows)"
             params += string_levels + string_levels
             selections = [f"{self._metric(m, fill=True)} AS {quote(m)}" for m in names]
-            sql += f" SELECT __de_label AS category, __de_other AS is_other, {', '.join(selections)} FROM mapped"
+            sql += f" SELECT __de_label AS category, __de_other AS is_other, {', '.join(groups + selections)} FROM mapped"
             if not show_other:
                 sql += " WHERE NOT __de_other"
-            sql += " GROUP BY __de_label, __de_other"
+            sql += " GROUP BY " + ", ".join(["__de_label", "__de_other"] + groups)
+            if groups:
+                sql += " ORDER BY " + ", ".join(groups)
             sql, params = self._bind(sql, params)
             frame = self._connection.sql(sql, params=params).pl()
             # Sorting only arranges final plot rows; all aggregation stays in DuckDB.

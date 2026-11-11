@@ -4,6 +4,18 @@ from dataclasses import dataclass
 from .models import Predicate
 
 
+def _collection(value, item_type, argument):
+    if isinstance(value, item_type):
+        return (value,)
+    try:
+        items = tuple(value)
+    except TypeError as error:
+        raise TypeError(f"{argument} must be a {item_type.__name__} or an iterable of them") from error
+    if any(not isinstance(item, item_type) for item in items):
+        raise TypeError(f"{argument} must contain only {item_type.__name__} objects")
+    return items
+
+
 @dataclass(frozen=True)
 class Filter:
     column: str
@@ -12,11 +24,10 @@ class Filter:
     label: str | None = None
     options: tuple | None = None
     scope: str | None = None
-    alias: str | None = None
 
     def render(self, engine, key):
         import streamlit as st
-        label = self.alias or self.label or self.column.replace("_", " ").title()
+        label = self.label or self.column.replace("_", " ").title()
         if self.widget in {"selectbox", "multiselect"}:
             options = list(self.options if self.options is not None else engine.filter_options(self.column))
             if self.widget == "multiselect":
@@ -70,9 +81,12 @@ class Filter:
 @dataclass
 class FilterGroup:
     name: str
-    filters: tuple[Filter, ...]
+    filters: Filter | list[Filter] | tuple[Filter, ...]
     apply_button: bool = True
     title: str | None = None
+
+    def __post_init__(self):
+        self.filters = _collection(self.filters, Filter, "FilterGroup.filters")
 
     def render(self, engine, *, key):
         import streamlit as st
@@ -117,13 +131,21 @@ class FilterGroup:
 class Dashboard:
     def __init__(self, name, dataset, metrics, *, filters=(), plots=(), engine_options=None):
         self.name, self.dataset = name, dataset
-        self.metrics, self.filters, self.plots = tuple(metrics), tuple(filters), tuple(plots)
+        self.metrics, self.filters, self.plots = tuple(metrics), _collection(filters, FilterGroup, "Dashboard.filters"), tuple(plots)
         self.engine_options = engine_options or {}
-        for definitions in (self.filters, self.plots):
-            if len({d.name for d in definitions}) != len(definitions):
-                raise ValueError("Group and plot names must be unique within their collection")
+        self.validate()
+
+    def validate(self):
+        from collections import Counter
+        for kind, definitions in (("filter group", self.filters), ("plot", self.plots)):
+            if any(not isinstance(d.name, str) or not d.name.strip() for d in definitions):
+                raise ValueError(f"Every {kind} requires a nonempty name")
+            duplicates = sorted(name for name, count in Counter(d.name.strip() for d in definitions).items() if count > 1)
+            if duplicates:
+                raise ValueError(f"Duplicate {kind} names: {', '.join(duplicates)}. Use a unique name for each {kind}.")
 
     def render(self):
+        self.validate()
         import streamlit as st
         from .engine import DuckDBEngine
 

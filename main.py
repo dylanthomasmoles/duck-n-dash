@@ -5,7 +5,7 @@ import streamlit as st
 
 from dashboard_engine import (
     BinSpec, Dashboard, Dataset, Filter, FilterGroup, Metric, OneWayPlot,
-    QuerySpec, XYPlot,
+    XYPlot,
 )
 
 
@@ -24,15 +24,15 @@ def build_dashboard():
     return Dashboard(
         "Pricing dashboard engine", dataset, metrics,
         filters=(
-            FilterGroup("products", (Filter("product", alias="Product line"), Filter("channel", alias="Sales channel")), title="Product features"),
+            FilterGroup("products", (Filter("product", label="Product line"), Filter("channel", label="Sales channel")), title="Product features"),
             FilterGroup("reporting", (Filter("date", "date_range"),), title="Reporting period"),
             customer_filters,
         ),
         plots=(
-            XYPlot("Income per quote", QuerySpec(("nipq", "planned_nipq"), grain="weekly"), controls=False),
-            XYPlot("Rolling NIPQ by product", QuerySpec(("nipq",), grain="daily", group_by=("product",), rolling_periods=28)),
-            OneWayPlot("Product one-way", "product", "quotes", ("nipq",), other_control=True),
-            OneWayPlot("Age one-way", "age", "quotes", ("nipq", "planned_nipq"), bins=BinSpec(n=10)),
+            XYPlot("Income per quote", y=("nipq", "planned_nipq"), grain="weekly", controls=False),
+            XYPlot("Rolling NIPQ by product", y=("nipq",), grain="daily", group_by=("product",), rolling_periods=28),
+            OneWayPlot("Product one-way", x="product", bar="quotes", y="nipq", other_control=True),
+            OneWayPlot("Age one-way", x="age", bar="quotes", y=("nipq", "planned_nipq"), bins=BinSpec(n=10), group_by=("product",), shared_bars=True),
         ),
     )
 
@@ -41,6 +41,8 @@ def main():
     st.set_page_config(page_title="Dashboard engine", layout="wide")
     try:
         build_dashboard().render()
+    except ValueError as error:
+        st.error(f"Dashboard configuration error: {error}")
     except Exception:
         import logging
         logging.exception("Dashboard failed")

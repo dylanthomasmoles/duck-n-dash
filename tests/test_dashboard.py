@@ -99,8 +99,8 @@ class StreamlitTests(unittest.TestCase):
 from dashboard_engine import *
 Dashboard('Batching', Dataset('data/quotes.parquet', time_column='date', missing_dates='no_activity'),
     (Metric('quotes', 'SUM(quotes)'), Metric('income', 'SUM(net_income)')),
-    plots=(XYPlot('Quotes', QuerySpec(('quotes',), grain='monthly')),
-           XYPlot('Income', QuerySpec(('income',), grain='monthly')))).render()
+    plots=(XYPlot('Quotes', y=('quotes',), grain='monthly'),
+           XYPlot('Income', y=('income',), grain='monthly'))).render()
 """
         with patch.object(DuckDBEngine, '_compile', compile_query):
             app = AppTest.from_string(script).run()
@@ -113,7 +113,7 @@ Dashboard('Batching', Dataset('data/quotes.parquet', time_column='date', missing
         script = """
 from dashboard_engine import *
 Dashboard('Ranges', Dataset('data/quotes.parquet'), (Metric('quotes','SUM(quotes)'),),
- filters=(FilterGroup('age', (Filter('age','numeric_range'), Filter('age','slider', alias='Age slider'))),),
+ filters=(FilterGroup('age', (Filter('age','numeric_range'), Filter('age','slider', label='Age slider'))),),
  plots=()).render()
 """
         app = AppTest.from_string(script).run()
@@ -134,9 +134,46 @@ Dashboard('Ranges', Dataset('data/quotes.parquet'), (Metric('quotes','SUM(quotes
         self.assertEqual(app.session_state['Ranges:filter:age:applied'], ())
         self.assertFalse(app.exception)
 
+    def test_single_filter_and_single_group_inputs(self):
+        from dashboard_engine import Filter, FilterGroup, Dashboard, Dataset
+        f = Filter('product')
+        for values in ([f], (f,), f):
+            with self.subTest(values=type(values).__name__):
+                group = FilterGroup('Products', values)
+                self.assertEqual(group.filters, (f,))
+                for groups in ([group], (group,), group):
+                    dashboard = Dashboard('Single', Dataset('data/quotes.parquet'), (), filters=groups)
+                    self.assertEqual(dashboard.filters, (group,))
+        with self.assertRaisesRegex(TypeError, 'only Filter objects'):
+            FilterGroup('Invalid', ['product'])
+        with self.assertRaisesRegex(TypeError, 'only FilterGroup objects'):
+            Dashboard('Invalid', Dataset('data/quotes.parquet'), (), filters=[f])
+        app = AppTest.from_string("""
+from dashboard_engine import *
+Dashboard('Single UI', Dataset('data/quotes.parquet'), (),
+          filters=FilterGroup('Products', Filter('product'))).render()
+""").run()
+        self.assertFalse(app.exception)
+        self.assertEqual(app.multiselect[0].label, 'Product')
+        app.multiselect[0].set_value(['Home'])
+        app.button[1].click().run()
+        self.assertEqual(app.session_state['Single UI:filter:Products:applied'][0].value, ('Home',))
+
     @staticmethod
     def chart_values(app):
-        return [chart.proto.spec for chart in app.get("plotly_chart")]
+        import base64
+        import json
+        import struct
+        def normalise(value):
+            if isinstance(value, dict):
+                if 'bdata' in value and value.get('dtype') == 'f8':
+                    data = base64.b64decode(value['bdata'])
+                    return [round(v[0], 10) for v in struct.iter_unpack('<d', data)]
+                return {k: normalise(v) for k, v in value.items()}
+            if isinstance(value, list):
+                return [normalise(v) for v in value]
+            return round(value, 10) if isinstance(value, float) else value
+        return [normalise(json.loads(chart.proto.spec)) for chart in app.get("plotly_chart")]
 
     def test_missing_parquet(self):
         from dashboard_engine import Dashboard, Dataset

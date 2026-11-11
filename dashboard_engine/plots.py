@@ -4,17 +4,53 @@ from typing import Callable
 
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
+from plotly.colors import qualitative
 
-from .models import BinSpec, QuerySpec
+from .models import BinSpec, Predicate, QuerySpec
+from datetime import date
+
+
+def _metric_names(value, *, required=False):
+    names = (value,) if isinstance(value, str) else tuple(value)
+    if (required and not names) or len(set(names)) != len(names) or any(not isinstance(n, str) or not n for n in names):
+        raise ValueError("Expected unique metric names" + (" (at least one)" if required else ""))
+    return names
+
+
+def _layout(figure, title):
+    """Shared Plotly defaults; each wrapper owns its own figure and data preparation."""
+    figure.update_layout(title=title, legend=dict(orientation="h", y=-.3, yanchor="top"),
+                         margin=dict(b=160), height=550)
+    figure.update_xaxes(automargin=True, title_standoff=20)
+    figure.update_yaxes(automargin=True)
 
 
 @dataclass
 class XYPlot:
     name: str
-    query: QuerySpec
+    x: str | None = None
+    y: tuple[str, ...] | str = ()
+    grain: str = "overall"
+    group_by: tuple[str, ...] = ()
+    filters: tuple[Predicate, ...] = ()
+    rolling_periods: int | None = None
+    rolling_days: int | None = None
+    start: date | None = None
+    end: date | None = None
     title: str | None = None
     controls: bool = False
     customise: Callable | None = None
+
+    def __post_init__(self):
+        self.y = _metric_names(self.y, required=True)
+        self.query  # validate query settings at construction
+
+    @property
+    def query(self):
+        """Internal data request; callers configure x/y and aggregation settings directly."""
+        return QuerySpec(metrics=self.y, x=self.x, grain=self.grain, group_by=tuple(self.group_by),
+                         filters=tuple(self.filters), rolling_periods=self.rolling_periods,
+                         rolling_days=self.rolling_days, start=self.start, end=self.end)
 
     def figure(self, engine, filters=(), *, query=None):
         query = query or self.query
@@ -38,13 +74,10 @@ class XYPlot:
                 fig.add_scatter(x=data[x], y=data[name], mode="lines+markers", connectgaps=False,
                                 name=metric.label + (f" · {suffix}" if suffix else ""),
                                 hovertemplate=("%{x}<br>%{y:" + metric.format + "}<extra>%{fullData.name}</extra>") if metric.format else None)
-        fig.update_layout(title=self.title or self.name, xaxis_title=x,
-                          legend=dict(orientation="h", y=-.3, yanchor="top"),
-                          margin=dict(b=160), height=550)
+        fig.update_xaxes(title=x)
         if len(query.metrics) == 1 and metrics[query.metrics[0]].format:
             fig.update_yaxes(tickformat=metrics[query.metrics[0]].format)
-        fig.update_xaxes(automargin=True, title_standoff=20)
-        fig.update_yaxes(automargin=True)
+        _layout(fig, self.title or self.name)
         if self.customise:
             self.customise(fig)
         return fig
@@ -73,9 +106,9 @@ class XYPlot:
 @dataclass
 class OneWayPlot:
     name: str
-    factor: str
+    x: str
     bar: str
-    lines: tuple[str, ...] = ()
+    y: tuple[str, ...] | str = ()
     bins: BinSpec | None = None
     levels: tuple | None = None
     max_categories: int = 20
@@ -83,36 +116,78 @@ class OneWayPlot:
     title: str | None = None
     customise: Callable | None = None
     other_control: bool = False
+    group_by: tuple[str, ...] | str = ()
+    shared_bars: bool = False
+
+    def __post_init__(self):
+        self.y = _metric_names(self.y)
+        self.group_by = (self.group_by,) if isinstance(self.group_by, str) else tuple(self.group_by)
 
     def figure(self, engine, filters=(), *, show_other=None):
-        frame = engine.one_way(self.factor, self.bar, self.lines, filters=filters,
-                               bins=self.bins, levels=self.levels,
+        frame = engine.one_way(self.x, self.bar, self.y, filters=filters,
+                               bins=self.bins, levels=self.levels, group_by=self.group_by,
                                max_categories=self.max_categories,
                                show_other=self.show_other if show_other is None else show_other)
-        # Separate internal identity from labels so a real category named Other is retained.
-        x = ["Other" if r['is_other'] else ("Missing" if r['category'] is None else str(r['category'])) for r in frame.to_dicts()]
+        bar_frame = None
+        if self.shared_bars and self.group_by:
+            bar_frame = engine.one_way(self.x, self.bar, filters=filters,
+                                       bins=self.bins, levels=self.levels,
+                                       max_categories=self.max_categories,
+                                       show_other=self.show_other if show_other is None else show_other)
+        return self.figure_from_data(frame, engine.metrics, bar_frame=bar_frame)
+
+    def figure_from_data(self, frame, metrics, *, bar_frame=None):
+        """Build from engine.one_way() output: category, is_other, and metric columns."""
+        # Use shared category identities so sparse groups align, and real Other remains distinct.
+        categories = list(dict.fromkeys((row['category'], row['is_other']) for row in frame.to_dicts()))
+        x = ["Other" if other else ("Missing" if category is None else str(category)) for category, other in categories]
         keys = [f"category:{i}" for i in range(len(x))]
         fig = make_subplots(specs=[[{"secondary_y": True}]])
-        bar = engine.metrics[self.bar]
-        fig.add_trace(go.Bar(x=keys, y=frame[self.bar], name=bar.label, opacity=.35,
-                            customdata=x, hovertemplate="%{customdata}<br>%{y" +
-                            (":" + bar.format if bar.format else "") + "}<extra>%{fullData.name}</extra>"), secondary_y=False)
-        for name in self.lines:
-            metric = engine.metrics[name]
-            fig.add_trace(go.Scatter(x=keys, y=frame[name], name=engine.metrics[name].label,
-                                    mode="lines+markers", connectgaps=False, customdata=x,
-                                    hovertemplate="%{customdata}<br>%{y" +
-                                    (":" + metric.format if metric.format else "") + "}<extra>%{fullData.name}</extra>"), secondary_y=True)
-        fig.update_xaxes(title=self.factor, type="category", tickmode="array", tickvals=keys, ticktext=x)
+        bar = metrics[self.bar]
+        shared = self.shared_bars and bool(self.group_by)
+        if shared:
+            if bar_frame is None:
+                raise ValueError("Shared bars require an ungrouped bar_frame from engine.one_way()")
+            pooled_rows = bar_frame.to_dicts()
+            pooled = {(r['category'], r['is_other']): r[self.bar] for r in pooled_rows}
+            if len(pooled) != len(pooled_rows):
+                raise ValueError("bar_frame must have one row per category")
+            fig.add_trace(go.Bar(x=keys, y=[pooled.get(category) for category in categories],
+                                name=f"{bar.label} · Overall", opacity=.35, marker_color="#808080",
+                                legendgroup="overall", offsetgroup="overall", customdata=x,
+                                hovertemplate="%{customdata}<br>%{y" +
+                                (":" + bar.format if bar.format else "") + "}<extra>%{fullData.name}</extra>"), secondary_y=False)
+        groups = frame.partition_by(list(self.group_by), as_dict=True) if self.group_by else {(): frame}
+        dashes = ("solid", "dash", "dot", "dashdot", "longdash", "longdashdot")
+        for index, (group, data) in enumerate(groups.items()):
+            suffix = " · ".join(f"{column}={'Missing' if value is None else value}" for column, value in zip(self.group_by, group))
+            legendgroup = f"group:{index}"
+            colour = qualitative.Plotly[index % len(qualitative.Plotly)] if self.group_by else None
+            rows = {(r['category'], r['is_other']): r for r in data.to_dicts()}
+            def values(metric):
+                return [rows.get(category, {}).get(metric) for category in categories]
+            def label(metric):
+                return metric.label + (f" · {suffix}" if suffix else "")
+            def hover(metric):
+                return "%{customdata}<br>%{y" + (":" + metric.format if metric.format else "") + "}<extra>%{fullData.name}</extra>"
+            if not shared:
+                fig.add_trace(go.Bar(x=keys, y=values(self.bar), name=label(bar), opacity=.35,
+                                    marker_color=colour, legendgroup=legendgroup, offsetgroup=legendgroup,
+                                    customdata=x, hovertemplate=hover(bar)), secondary_y=False)
+            for metric_index, name in enumerate(self.y):
+                metric = metrics[name]
+                fig.add_trace(go.Scatter(x=keys, y=values(name), name=label(metric),
+                                        line=dict(color=colour, dash=dashes[metric_index % len(dashes)]),
+                                        legendgroup=legendgroup, mode="lines+markers", connectgaps=False,
+                                        customdata=x, hovertemplate=hover(metric)), secondary_y=True)
+        fig.update_layout(barmode="group")
+        fig.update_xaxes(title=self.x, type="category", tickmode="array", tickvals=keys, ticktext=x)
         fig.update_yaxes(title_text=bar.label, tickformat=bar.format, secondary_y=False)
-        if self.lines:
-            line = engine.metrics[self.lines[0]]
-            fig.update_yaxes(title_text=" / ".join(engine.metrics[m].label for m in self.lines),
+        if self.y:
+            line = metrics[self.y[0]]
+            fig.update_yaxes(title_text=" / ".join(metrics[m].label for m in self.y),
                              tickformat=line.format, secondary_y=True)
-        fig.update_layout(title=self.title or self.name, legend=dict(orientation="h", y=-.3, yanchor="top"),
-                          margin=dict(b=160), height=550)
-        fig.update_xaxes(automargin=True, title_standoff=20)
-        fig.update_yaxes(automargin=True)
+        _layout(fig, self.title or self.name)
         if self.customise:
             self.customise(fig)
         return fig

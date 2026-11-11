@@ -132,7 +132,7 @@ filters = (
 )
 ```
 
-Widgets are `multiselect`, `selectbox`, `slider`, `numeric_range`, `date_range`, and `boolean`. `slider` is the draggable range control. `numeric_range` is paired minimum/maximum text inputs; blank endpoints are unrestricted and invalid input prevents the group from committing. Supply `alias` (or the existing `label`) to rename a widget and `options` to override categorical choices. Multiselect starts empty; an empty selection is unrestricted. Explicit defaults are supported. A selectbox with no default starts unrestricted; boolean offers All/True/False. Slider and date-range widgets default to source min/max; numeric text ranges also default to source min/max unless author defaults are supplied, and show an available-range hint. An incomplete date selection does not commit its group.
+Widgets are `multiselect`, `selectbox`, `slider`, `numeric_range`, `date_range`, and `boolean`. `slider` is the draggable range control. `numeric_range` is paired minimum/maximum text inputs; blank endpoints are unrestricted and invalid input prevents the group from committing. Supply `label` to rename a widget and `options` to override categorical choices. Multiselect starts empty; an empty selection is unrestricted. Explicit defaults are supported. A selectbox with no default starts unrestricted; boolean offers All/True/False. Slider and date-range widgets default to source min/max; numeric text ranges also default to source min/max unless author defaults are supplied, and show an available-range hint. An incomplete date selection does not commit its group.
 
 `FilterGroup.render(engine, key=...)` returns applied predicates. Each group has its own Streamlit form and Apply button. Draft changes do not affect queries; submitting one group preserves all others. Set `apply_button=False` for immediate application. Clear filters immediately clears both draft and applied values for that group, without changing other groups. It clears categorical/boolean selections and restores ranges to their full source bounds, rather than restoring author defaults. Names and keys must be stable and unique. Changing source data refreshes cached metadata; existing applied selections are retained until changed by the viewer.
 
@@ -141,7 +141,7 @@ Widgets are `multiselect`, `selectbox`, `slider`, `numeric_range`, `date_range`,
 ```python
 trend = XYPlot(
     "Income and quote volume",
-    QuerySpec(("income", "quotes"), grain="monthly", group_by=("product",)),
+    x="date", y=("income", "quotes"), grain="monthly", group_by=("product",),
     title="Monthly trading measures",
     controls=True,
     customise=lambda fig: fig.update_layout(height=450),
@@ -154,7 +154,7 @@ Every metric/group combination becomes a separate trace. The x grain is shared; 
 
 ```python
 oneway = OneWayPlot(
-    "Product diagnostics", factor="product", bar="quotes", lines=("nipq",),
+    "Product diagnostics", x="product", bar="quotes", y=("nipq",),
     max_categories=20, show_other=True, other_control=True,
 )
 ```
@@ -266,25 +266,25 @@ The implementation uses sqlglot to compose expressions rather than editing SQL s
 
 ## Plot reuse and presentation controls
 
-Use `Filter("product", alias="Product line")` for display names; `label` remains supported. Without either, underscores are replaced with spaces and the column name is title-cased. Multiselect widgets default to empty/unrestricted, including scoped widgets. This differs from a programmatically constructed empty `in` Predicate, which remains an explicit no-match condition.
+Use `Filter("product", label="Product line")` for display names. Without a label, underscores are replaced with spaces and the column name is title-cased. Multiselect widgets default to empty/unrestricted, including scoped widgets. This differs from a programmatically constructed empty `in` Predicate, which remains an explicit no-match condition.
 
 Numeric bin labels preserve actual membership: integer factors show labels such as `21-26`, `27-31` and `75+`. Continuous factors use labels such as `21–<26.4` so the text does not imply incorrect rounded boundaries. Explicit author labels take precedence. Plot legends sit beneath the x-axis title with reserved bottom margin.
 
 Rolling controls now count periods of the selected grain. 0 disables rolling, 1 uses the displayed period, and N combines the current period with the preceding N−1 calendar periods. Metrics are recalculated from underlying totals. Weeks are Monday-start, and months/years use calendar boundaries rather than fixed day counts. Missing rows never extend a window. A single-period window matches nonrolling aggregation, including a partial first reporting period.
 
-`XYPlot.query` is a declarative data request, not plot-specific SQL. The engine owns all analytical execution. `Dashboard` resolves visible XY settings, combines metric requests with identical filters, x, grain, grouping, reporting bounds and rolling duration, and executes one combined request per compatible group. Individual plots reuse projections of cached results. Different grouping dimensions or windows require separate queries even at the same grain. Hidden plots are excluded. One-way queries remain separate because their binning/top-N/Other transformations have different semantics.
+`XYPlot` constructs its QuerySpec internally from x, y and aggregation settings; authors do not need to construct one. The engine owns all analytical execution. `Dashboard` resolves visible XY settings, combines metric requests with identical filters, x, grain, grouping, reporting bounds and rolling duration, and executes one combined request per compatible group. Individual plots reuse projections of cached results. Different grouping dimensions or windows require separate queries even at the same grain. Hidden plots are excluded. One-way queries remain separate because their binning/top-N/Other transformations have different semantics.
 
 You can also render already prepared Polars data without executing a query:
 
 ```python
 query = QuerySpec(("nipq",), x="date", grain="weekly")
-plot = XYPlot("Prepared results", query)
+plot = XYPlot("Prepared results", x="date", y="nipq", grain="weekly")
 frame = engine.query(query)
 figure = plot.figure_from_data(frame, engine.metrics)
 # Streamlit: st.plotly_chart(figure)
 ```
 
-The QuerySpec still supplies metric and grouping metadata for this convenience method. The `x` argument can override its x column. Both frame-based plotting and engine-backed plotting use the same figure builder.
+The plot configuration supplies metric and grouping metadata for this convenience method. The `x` argument can override its x column. Both frame-based plotting and engine-backed plotting use the same figure builder.
 
 
 ### Period-based controls and one-way grouping
@@ -292,10 +292,132 @@ The QuerySpec still supplies metric and grouping metadata for this convenience m
 ```python
 QuerySpec(("nipq",), grain="weekly", rolling_periods=4)  # current week plus preceding three
 QuerySpec(("nipq",), grain="monthly", rolling_periods=3) # current month plus preceding two
-Filter("age", "slider", alias="Age")
-Filter("premium", "numeric_range", alias="Premium")  # paired text inputs
+Filter("age", "slider", label="Age")
+Filter("premium", "numeric_range", label="Premium")  # paired text inputs
 ```
 
 Changing the grain preserves the number of periods. For example, 4 weekly periods becomes 4 monthly periods when the viewer changes to monthly. The last period ends at the reporting endpoint if it is incomplete. `rolling_days` remains supported for explicit programmatic requests, but interactive controls always use `rolling_periods` and override any day window. Clear resets numeric text endpoints to blank; source min/max remain visible as hints.
 
-`OneWayPlot` currently groups by its `factor` (or bins) only. It does **not** yet support additional `group_by` dimensions that split bar/line traces. `XYPlot` supports these through `QuerySpec.group_by`. Separate one-way plots with appropriate shared filters are possible, but extra grouped traces require an extension to the one-way template.
+`OneWayPlot` supports additional `group_by` dimensions, like `XYPlot`. Each grouping combination produces its own bar and line traces on a shared category/bin axis. See grouped comparisons below.
+
+
+## Plot names and direct XY configuration
+
+Every plot in a Dashboard must have a unique, nonempty `name`, across both XY and one-way plots. Validation runs at construction and again at render time, including plots hidden by the viewer. Duplicate names raise a ValueError naming the duplicates; the demo shows it as a dashboard configuration error. Leading/trailing whitespace does not distinguish names. `title` is an optional display override and does not replace the unique name.
+
+```python
+XYPlot(
+    name="Weekly NIPQ by product",
+    x="date",                         # source column; defaults to Dataset.time_column
+    y=("nipq", "planned_nipq"),         # registered metric names; a single string also works
+    grain="weekly",
+    group_by=("product",),
+    rolling_periods=4,
+    controls=True,
+)
+```
+
+Other supported query options are `filters`, `start`, `end`, and the explicit-day `rolling_days` alternative. These are translated into an internal QuerySpec, preserving query batching and cache reuse. `QuerySpec` remains available for direct engine requests; passing it as XYPlot's second argument is replaced by the x/y API.
+
+
+## Aligned plot wrapper API
+
+Both wrappers use `name`, `x`, `y`, `title`, and `customise`. `y` accepts a single registered metric name or a tuple/list of unique metric names. OneWayPlot also requires `bar` and permits empty `y` for a bar-only plot. XYPlot requires at least one y metric. The wrappers are independent Plotly figure builders, with a small shared internal layout helper.
+
+```python
+XYPlot("Trend", x="date", y="nipq", grain="weekly")
+OneWayPlot("Age profile", x="age", y="nipq", bar="quotes", bins=BinSpec(n=10))
+```
+
+For both classes, `figure(engine, filters=...)` prepares data and delegates to `figure_from_data(frame, metrics)`. Here `metrics` is the name-to-Metric mapping exposed by `engine.metrics`. Both return a `go.Figure`, and apply `customise` after layout defaults. Each class retains its own data preparation and rendering logic.
+
+```python
+plot = OneWayPlot("Product profile", x="product", bar="quotes", y="nipq")
+frame = engine.one_way("product", "quotes", ("nipq",))
+figure = plot.figure_from_data(frame, engine.metrics)
+```
+
+One-way prepared data must contain `category`, `is_other`, and requested metric columns, in display order. Binning, ranking and Other aggregation must already be complete; `figure_from_data` only builds the chart. XY prepared data contains x, grouping columns and requested metrics.
+
+Migration: OneWayPlot's `factor` is now `x`, and `lines` is now `y`; `bar` is unchanged. Filter uses only `label`; its redundant `alias` argument was removed. Metric's `alias` is unchanged. There are no compatibility aliases for the removed keyword names. Existing positional OneWayPlot arguments retain their order: name, x, bar, y.
+
+
+### Single-item filter collections
+
+`FilterGroup.filters` accepts a single `Filter`, a list, or a tuple. `Dashboard.filters` likewise accepts a single `FilterGroup` or an iterable of groups. Both are normalised to tuples internally; invalid element types produce an explicit error at construction.
+
+```python
+FilterGroup("Products", Filter("product"))
+FilterGroup("Products", [Filter("product")])
+FilterGroup("Products", (Filter("product"),))
+```
+
+In Python, `(item)` is just `item`; a one-item tuple needs the trailing comma `(item,)`. The single-object forms above are supported explicitly, so either spelling works here.
+
+
+## Grouped one-way comparisons
+
+Use `group_by` to compare pricing models, species, lines or rating versions. Supply a column name or a tuple/list of columns; multiple columns create one set of traces per distinct combination. Include the grouping columns in the prepared dataset.
+
+```python
+# Register conversion = SUM(sales) / NULLIF(SUM(quotes), 0).
+OneWayPlot(
+    name="Conversion by age and species",
+    x="age",
+    bar="quotes",
+    y="conversion",
+    bins=BinSpec(n=10),
+    group_by=("species",),
+)
+
+# Register expected_loss_ratio from aggregate expected losses and premium.
+OneWayPlot(
+    name="Expected loss ratio by product and rating version",
+    x="product",
+    bar="quotes",
+    y="expected_loss_ratio",
+    group_by=("rating_version",),
+)
+```
+
+- Bins are shared across groups and still calculated from the unfiltered source, so the same age band has the same meaning for every model.
+- Categorical top-N selection/order use the bar metric pooled across groups after shared filters. Every group uses the same selected levels; explicit levels/order still override this.
+- DuckDB aggregates separately for each x category/bin and grouping combination. Each group's Other combines its own remaining source rows before calculating ratios. Scoped filters and derived metrics keep their existing semantics within each group.
+- Bars are grouped side by side on the left axis; lines use the right axis. Groups have matching bar/line colours and group names in the legend. When multiple line metrics are requested, dash styles distinguish them.
+- Groups with no rows for a displayed category have an absent bar and a line gap, rather than a fabricated zero. Null grouping values form a separate group labelled Missing. Category identities remain distinct even if a real category is named Other or Missing.
+- Grouping does not deduplicate source rows. If two rating versions repeat the same quote, the bar shows each version's own quote population; pooled ranking includes both versions' rows.
+
+`engine.one_way(..., group_by=("rating_version",))` returns the group columns alongside `category`, `is_other` and metrics. The same columns must be present when calling a grouped plot's `figure_from_data(frame, engine.metrics)`. Ungrouped plots keep their existing behaviour.
+
+
+### Shared background bars
+
+Set `shared_bars=True` to show a single overall background bar series while splitting the line metrics by group. The default remains False (one bar series per group).
+
+```python
+OneWayPlot(
+    name="AB conversion by age",
+    x="age",
+    bar="quotes",
+    y="conversion",
+    bins=BinSpec(n=10),
+    group_by=("rating_version",),
+    shared_bars=True,
+)
+```
+
+The shared series is labelled `Quotes · Overall` (using the bar metric's alias) and drawn in neutral grey. Grouped lines keep their group colours. Bars aggregate the underlying data without the grouping dimensions, within all applied shared filters and the bar metric's own scope. They do not sum already calculated group metrics, so ratios and Other remain correct. Bins, top-N selection, ordering and Other visibility are identical between bar and line queries. With no grouping dimensions, this option has no effect.
+
+This uses separate cached grouped and overall queries. Overall means the current filtered source population, not necessarily distinct quotes: repeated quote records across model versions are not automatically deduplicated.
+
+For prepared data, provide both frames explicitly, using identical filters/bin/category settings:
+
+```python
+plot = OneWayPlot("Shared", x="product", bar="quotes", y="conversion",
+                  group_by="rating_version", shared_bars=True)
+grouped = engine.one_way("product", "quotes", ("conversion",), group_by="rating_version")
+overall = engine.one_way("product", "quotes")
+figure = plot.figure_from_data(grouped, engine.metrics, bar_frame=overall)
+```
+
+A grouped shared-bar figure requires an ungrouped `bar_frame`, with one row per category, to avoid silently summing group ratios. `figure(engine)` supplies it automatically.
