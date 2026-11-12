@@ -58,7 +58,7 @@ class StreamlitTests(unittest.TestCase):
         app.button(key="FormSubmitter:Pricing dashboard engine:filter:products:form-Apply filters").click().run()
         after = self.chart_values(app)
         self.assertNotEqual(before, after)
-        self.assertEqual(len(after), 5)
+        self.assertEqual(len(after), 8)
         app.multiselect[2].set_value(["Product one-way"]).run()
         self.assertEqual(len(app.get("plotly_chart")), 1)
         self.assertFalse(app.exception)
@@ -184,7 +184,7 @@ Dashboard('Single UI', Dataset('data/quotes.parquet'), (),
     def test_hidden_plots_do_not_query(self):
         from dashboard_engine import DuckDBEngine
         app = AppTest.from_file(str(APP_PATH)).run()
-        with patch.object(DuckDBEngine, 'query', side_effect=AssertionError('Hidden XY queried')), patch.object(DuckDBEngine, 'one_way', side_effect=AssertionError('Hidden one-way queried')):
+        with patch.object(DuckDBEngine, 'query', side_effect=AssertionError('Hidden XY queried')), patch.object(DuckDBEngine, 'one_way', side_effect=AssertionError('Hidden one-way queried')), patch.object(DuckDBEngine, 'histogram', side_effect=AssertionError('Hidden histogram queried')), patch.object(DuckDBEngine, 'box_summary', side_effect=AssertionError('Hidden box queried')):
             app.multiselect[2].set_value([]).run()
         self.assertFalse(app.error)
         self.assertFalse(app.get('plotly_chart'))

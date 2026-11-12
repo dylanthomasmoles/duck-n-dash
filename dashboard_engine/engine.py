@@ -561,3 +561,113 @@ class DuckDBEngine:
                 import polars as pl
                 return pl.DataFrame(rows, schema=frame.schema) if rows else frame
             return self._cached(key, compute)
+
+    def _distribution_source(self, column, filters, group_by, outputs):
+        """Validate and build the shared finite-observation population."""
+        if any(f.scope is not None for f in filters):
+            raise ValueError("Histogram and box queries do not support scoped predicates")
+        if not self._numeric_column(column):
+            raise ValueError("Distribution plots require a numeric source x column")
+        if len(set(group_by)) != len(group_by):
+            raise ValueError("Duplicate grouping columns")
+        if set(group_by).intersection(outputs):
+            raise ValueError("Grouping columns must differ from distribution output columns")
+        groups = [self._column(g) for g in group_by]
+        c = self._column(column)
+        where, params = self._where(filters)
+        projection = ', '.join(groups + [f'{c} AS __de_value'])
+        return f'SELECT {projection} FROM prepared WHERE ({where}) AND {c} IS NOT NULL AND isfinite({c})', params
+
+    def _histogram_edges(self, column, bins):
+        """Finite, stable source edges; explicit intervals never acquire tails."""
+        from math import isfinite
+        if bins.mode == 'explicit':
+            if not all(isfinite(edge) for edge in bins.edges):
+                raise ValueError("Histogram explicit edges must be finite")
+            return bins.edges
+        def bounds():
+            c = self._column(column)
+            return self._connection.sql(
+                f'SELECT min({c}), max({c}) FROM prepared WHERE isfinite({c})').fetchall()[0]
+        low, high = self._cached(('finite_bounds', column), bounds)
+        if low is None:
+            return ()
+        low, high = float(low), float(high)
+        if low == high:
+            edges = (low - .5, high + .5)
+            if not all(isfinite(e) for e in edges) or edges[0] >= edges[1]:
+                raise ValueError("Constant value cannot be represented by a finite width-1 histogram bin")
+            return edges
+        edges = self.bin_edges(column, bins)
+        if len(edges) == 1:
+            edges = (float('-inf'),) + edges + (float('inf'),)
+        return tuple(sorted(set(low if edge == float('-inf') else high if edge == float('inf') else float(edge)
+                                for edge in edges)))
+
+    def histogram(self, column, *, filters=(), bins=BinSpec(n=10), group_by=()):
+        """Count finite source rows into stable numeric bins, including empty cells."""
+        filters = tuple(filters)
+        group_by = (group_by,) if isinstance(group_by, str) else tuple(group_by)
+        key = ('histogram', column, repr(filters), bins, group_by)
+        def compute():
+            source, params = self._distribution_source(column, filters, group_by,
+                ('bin_index', 'bin_left', 'bin_right', 'count'))
+            edges = self._histogram_edges(column, bins)
+            from math import isfinite
+            if any(not isfinite(float(right) - float(left)) or float(right) <= float(left)
+                   for left, right in zip(edges, edges[1:])):
+                raise ValueError('Histogram bin widths must be positive and finite at float precision')
+            groups = [quote(g) for g in group_by]
+            if len(edges) > 1:
+                bin_sql = 'SELECT * FROM (VALUES ' + ', '.join('(?, ?, ?)' for _ in edges[:-1]) + ') AS b(bin_index, bin_left, bin_right)'
+                for index, (left, right) in enumerate(zip(edges, edges[1:])):
+                    params.extend((index, float(left), float(right)))
+            else:
+                bin_sql = 'SELECT NULL::BIGINT AS bin_index, NULL::DOUBLE AS bin_left, NULL::DOUBLE AS bin_right WHERE FALSE'
+            populations = ('SELECT DISTINCT ' + ', '.join(groups) + ' FROM binned' if groups
+                           else 'SELECT 1 AS __de_population FROM binned LIMIT 1')
+            dimensions = ', '.join(groups + ['bin_index'])
+            joins = ' AND '.join(['c.bin_index = b.bin_index'] +
+                                [f'c.{g} IS NOT DISTINCT FROM g.{g}' for g in groups])
+            output = ', '.join([f'g.{g}' for g in groups] +
+                               ['b.bin_index', 'b.bin_left', 'b.bin_right', 'coalesce(c.count, 0)::BIGINT AS count'])
+            order = ', '.join([f'g.{g} ASC NULLS LAST' for g in groups] + ['b.bin_index'])
+            sql = f'''WITH source_rows AS ({source}), bins AS ({bin_sql}),
+                binned AS (SELECT r.*, b.bin_index FROM source_rows r JOIN bins b
+                    ON r.__de_value >= b.bin_left AND
+                       (r.__de_value < b.bin_right OR (b.bin_index = {len(edges)-2} AND r.__de_value <= b.bin_right))),
+                populations AS ({populations}),
+                counts AS (SELECT {dimensions}, count(*) AS count FROM binned GROUP BY {dimensions})
+                SELECT {output} FROM populations g CROSS JOIN bins b
+                LEFT JOIN counts c ON {joins} ORDER BY {order}'''
+            return self._connection.sql(sql, params=params).pl()
+        return self._cached(key, compute)
+
+    def box_summary(self, column, *, filters=(), group_by=()):
+        """Continuous quartiles and observed 1.5-IQR whiskers, without samples."""
+        filters = tuple(filters)
+        group_by = (group_by,) if isinstance(group_by, str) else tuple(group_by)
+        key = ('box_summary', column, repr(filters), group_by)
+        def compute():
+            source, params = self._distribution_source(column, filters, group_by,
+                ('count', 'q1', 'median', 'q3', 'lower_fence', 'upper_fence'))
+            groups = [quote(g) for g in group_by]
+            prefix = ', '.join(groups) + ', ' if groups else ''
+            grouping = ' GROUP BY ' + ', '.join(groups) if groups else ''
+            join = ' AND '.join(f'r.{g} IS NOT DISTINCT FROM s.{g}' for g in groups) or 'TRUE'
+            fields = [f's.{g}' for g in groups] + ['s.count', 's.q1', 's.median', 's.q3']
+            within = 'r.__de_value BETWEEN s.q1 - 1.5 * (s.q3-s.q1) AND s.q3 + 1.5 * (s.q3-s.q1)'
+            order = ' ORDER BY ' + ', '.join(f's.{g} ASC NULLS LAST' for g in groups) if groups else ''
+            sql = f'''WITH source_rows AS ({source}),
+                quartiles AS (SELECT {prefix}count(*) AS count,
+                    quantile_cont(__de_value, [0.25, 0.5, 0.75]) AS __de_quantiles
+                    FROM source_rows {grouping}),
+                summaries AS (SELECT {prefix}count, __de_quantiles[1] AS q1,
+                    __de_quantiles[2] AS median, __de_quantiles[3] AS q3 FROM quartiles WHERE count > 0)
+                SELECT {', '.join(fields)},
+                    min(r.__de_value) FILTER (WHERE {within}) AS lower_fence,
+                    max(r.__de_value) FILTER (WHERE {within}) AS upper_fence
+                FROM summaries s JOIN source_rows r ON {join}
+                GROUP BY {', '.join(fields)} {order}'''
+            return self._connection.sql(sql, params=params).pl()
+        return self._cached(key, compute)

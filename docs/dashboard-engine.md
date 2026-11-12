@@ -10,7 +10,7 @@ Run the complete example with `uv run streamlit run main.py`. `main.py` is also 
 from dashboard_engine import (
     Dataset, Metric, DerivedMetric, RollingMetric, CalendarWindow, NumericWindow,
     Predicate, QuerySpec, BinSpec, DuckDBEngine,
-    Filter, FilterGroup, Control, ControlGroup, XYPlot, TimeSeriesPlot, OneWayPlot, Dashboard,
+    Filter, FilterGroup, Control, ControlGroup, XYPlot, TimeSeriesPlot, OneWayPlot, BarPlot, HistogramPlot, BoxPlot, Dashboard,
 )
 
 source = Dataset(
@@ -454,7 +454,7 @@ Changing display grain does not change a rolling metric's calendar grain or wind
 
 ## Plot names and direct time-series configuration
 
-Every plot in a Dashboard must have a unique, nonempty `name`, across both XY and one-way plots. Validation runs at construction and again at render time, including plots hidden by the viewer. Duplicate names raise a ValueError naming the duplicates; the demo shows it as a dashboard configuration error. Leading/trailing whitespace does not distinguish names. `title` is an optional display override and does not replace the unique name.
+Every plot in a Dashboard must have a unique, nonempty `name`, across all plot types, standalone or grouped. Validation runs at construction and again at render time, including plots hidden by the viewer. Duplicate names raise a ValueError naming the duplicates; the demo shows it as a dashboard configuration error. Leading/trailing whitespace does not distinguish names. `title` is an optional display override and does not replace the unique name.
 
 ```python
 TimeSeriesPlot(
@@ -471,14 +471,14 @@ Other supported query options are `filters`, `start`, and `end`. These are trans
 
 ## Aligned plot wrapper API
 
-All plot wrappers use `name`, `x`, `y`, `title`, and `customise`. `y` accepts a single registered metric name or a tuple/list of unique metric names. OneWayPlot also requires `bar` and permits empty `y` for a bar-only plot. XYPlot and TimeSeriesPlot require at least one y metric. The wrappers are independent Plotly figure builders, with a small shared internal layout helper.
+Metric-based plot wrappers use `name`, `x`, `y`, `title`, and `customise`. For XYPlot, TimeSeriesPlot and OneWayPlot, `y` accepts a single registered metric name or a tuple/list of unique metric names. OneWayPlot also requires `bar` and permits empty `y` for a bar-only plot. XYPlot and TimeSeriesPlot require at least one y metric. The wrappers are independent Plotly figure builders, with a small shared internal layout helper.
 
 ```python
 TimeSeriesPlot("Trend", x="date", y="nipq", grain="weekly")
 OneWayPlot("Age profile", x="age", y="nipq", bar="quotes", bins=BinSpec(n=10))
 ```
 
-For all three classes, `figure(engine, filters=...)` prepares data and delegates to `figure_from_data(frame, metrics)`. Here `metrics` is the name-to-Metric mapping exposed by `engine.metrics`. All return a `go.Figure`, and apply `customise` after layout defaults. Each class retains its own data preparation and rendering logic.
+For XYPlot, TimeSeriesPlot and OneWayPlot, `figure(engine, filters=...)` prepares data and delegates to `figure_from_data(frame, metrics)`. Here `metrics` is the name-to-Metric mapping exposed by `engine.metrics`. All return a `go.Figure`, and apply `customise` after layout defaults. Each class retains its own data preparation and rendering logic.
 
 ```python
 plot = OneWayPlot("Product profile", x="product", bar="quotes", y="nipq")
@@ -654,8 +654,8 @@ these numbers do not establish a speed advantage or production capacity.
 Streamlit columns. Supply the group in `Dashboard.plots`, alongside other groups
 or standalone plots. A single PlotGroup is also accepted directly as the dashboard's
 `plots` argument. Within a group, `plots` accepts a single plot, list or tuple.
-Supported members are XYPlot, TimeSeriesPlot and OneWayPlot; nested groups are not
-supported. `max_columns` must be a positive integer.
+Supported members are XYPlot, TimeSeriesPlot, OneWayPlot, BarPlot, HistogramPlot
+and BoxPlot; nested groups are not supported. `max_columns` must be a positive integer.
 
 ```python
 from dashboard_engine import PlotGroup
@@ -698,3 +698,142 @@ not combine Plotly figures or change analytical calculations.
 Layout validation covers actual Streamlit column counts and equal widths,
 incomplete rows, visibility changes, author ordering, mixed plot types, stable
 widget keys, global names and query batching.
+
+
+## BarPlot: metric bars without line overlays
+
+```python
+BarPlot("Quote volume", x="age", y="quotes", bins=BinSpec(n=10),
+        group_by="product", stacked=False)
+BarPlot("Product conversion", x="product", y="conversion",
+        levels=("Home", "Motor"), show_other=True)
+```
+
+BarPlot requires one registered metric name as y. It reuses `engine.one_way()`
+with no line metrics, preserving shared/scoped predicates, derived calculations,
+pooled category ranking, top-N (default 20), Other/Missing identities, stable bins
+and sparse-group gaps. Without bins it aggregates distinct x values. `levels`,
+`max_categories` and `show_other` behave as for OneWayPlot.
+
+Grouped bars are side by side by default. `stacked=True` uses Plotly relative
+stacking, with negative values below zero. Authors decide whether stacking a
+metric is meaningful; ratios are not transformed into percentages. There is one
+y axis with metric labels/formatting and no plot-owned controls.
+
+`figure_from_data(frame, metrics)` consumes `engine.one_way(x, y, ...)` output:
+category, is_other, group columns and the requested metric, already in display
+order. Real categories named Other or Missing retain separate internal identities
+from synthetic buckets.
+
+## HistogramPlot: numeric source-row distributions
+
+```python
+HistogramPlot("Age", x="age", bins=BinSpec(n=10), group_by="product")
+HistogramPlot("Age density", x="age",
+              bins=BinSpec("explicit", edges=(20, 30, 50, 80)),
+              group_by=("product", "channel"), stacked=True,
+              normalization="probability_density", marginal="box")
+```
+
+Each finite numeric source value contributes one observation after shared and
+static plot filters. Null/non-finite x values are excluded; null grouping values
+remain a group. This counts rows, not the quotes metric or any other weight.
+Histogram/box queries reject scoped predicates because no metric scope exists.
+
+The default `bins=BinSpec(n=10)` uses existing source-derived boundaries, shared
+across groups and stable under filtering. Automatic infinite tails are replaced
+by finite source minima/maxima; zero-width boundaries are collapsed. A constant
+source gets one width-1 bin centred on its value. Rare tails are retained even
+when the central 98% collapses to one value. Quantile bins are also supported.
+Explicit bins must have finite boundaries and positive finite widths at float
+precision, and exclude observations outside the declared range. Explicit bins
+remain explicit even on constant data. Boundary labels are numeric, not BinSpec
+category labels.
+
+Intervals are left-closed/right-open, except the final upper endpoint is included.
+Every displayed bin appears for each group with in-range observations, with zero
+counts for empty cells. Groups with no in-range finite observations are omitted.
+No categorical top-N or Other transformation is applied.
+
+`normalization="count"` displays counts. `"probability_density"` displays
+`count / (group_count * bin_width)`, where group_count counts observations inside
+the displayed bins. Each group's area integrates to one, even with unequal bin
+widths. Stacking does not change these denominators and is not pooled density.
+Groups overlay at opacity 0.5 by default; `stacked=True` stacks them at opacity 1.
+Plots use go.Bar with actual numeric bin centres/widths, not native histogram
+traces. Hover reports interval endpoints/counts and density when selected.
+
+```python
+frame = engine.histogram("age", bins=BinSpec(n=10), group_by="product")
+plot = HistogramPlot("Prepared ages", x="age", group_by="product")
+figure = plot.figure_from_data(frame)
+```
+
+Engine frames contain group columns, `bin_index`, `bin_left`, `bin_right`, `count`.
+Prepared frames must already be binned and counted; the wrapper only presents
+those summaries and normalizes their counts when requested.
+
+### Box margins
+
+`marginal="box"` adds compact horizontal summaries above the histogram on linked
+numeric x axes. Group colours match, with one legend entry per group and linked
+histogram/box toggling. Box calculations include **all eligible filtered source
+values**, including values outside explicit histogram edges. The shared axis
+covers the histogram intervals and displayed box summaries. A group excluded from
+all displayed histogram bins may therefore still have a box and legend entry.
+
+```python
+bins = BinSpec("explicit", edges=(20, 30, 50, 80))
+frame = engine.histogram("age", bins=bins, group_by="product")
+boxes = engine.box_summary("age", group_by="product")
+plot = HistogramPlot("Prepared ages", x="age", bins=bins,
+                     group_by="product", marginal="box")
+figure = plot.figure_from_data(frame, box_frame=boxes)
+```
+
+Supply both frames with identical population filters/grouping. With margins,
+`figure_from_data` requires the separate box_frame rather than reconstructing
+statistics from bins.
+
+## BoxPlot: precomputed horizontal summaries
+
+```python
+BoxPlot("Age by product", x="age", group_by="product")
+frame = engine.box_summary("age", group_by="product")
+figure = BoxPlot("Prepared ages", x="age", group_by="product").figure_from_data(frame)
+```
+
+DuckDB computes continuous quartiles at 0.25, 0.5 and 0.75. Whiskers are the actual
+minimum/maximum observations within the inclusive interval
+`[Q1 - 1.5*IQR, Q3 + 1.5*IQR]`, not the interval endpoints. Singleton/constant
+populations have coincident quartiles and whiskers. Empty groups are omitted.
+Returned columns are group columns, `count`, `q1`, `median`, `q3`, `lower_fence`,
+`upper_fence`; despite their names, the fence fields contain observed whisker
+endpoints. go.Box receives precomputed statistics without sample/outlier points.
+
+### Shared wrapper and cache behaviour
+
+BarPlot, HistogramPlot and BoxPlot are independent wrappers; none constructs or
+renders through another. They accept string or collection group_by, filters,
+title and customise, return go.Figure from figure/figure_from_data, and render via
+Streamlit. customise runs after the complete figure, including margins, is built.
+Histogram/box figure_from_data also accept an optional metrics mapping for API
+convenience; their calculations do not depend on registered metrics.
+
+All wrappers work in Dashboard and PlotGroup, keep globally unique names and
+skip analytical queries when hidden. Existing XY/time-series batching is unchanged.
+Histogram and box frames use the bounded session cache with column, filters,
+grouping and bin settings as applicable. Their keys are independent of metric
+registry changes. Dataset version changes or Refresh invalidate cached summaries.
+No KDE, violin, sampling, raw observations or individual outlier points are sent
+to the browser.
+
+### Distribution performance smoke check
+
+The million-row benchmark also verifies histogram/box observation counts, cache
+reuse and bounded result sizes. With seven groups and ten interior bins plus
+tails, the 12 November 2026 run returned 84 histogram rows and seven box summaries.
+Histogram and box queries took about 0.071 s and 0.032 s; the combined histogram
+with box margins serialized to about 22 KB. Payload grows with bins/groups rather
+than source-row count. These are local synthetic, warm-cache measurements, not
+production capacity guarantees.

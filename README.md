@@ -10,7 +10,7 @@ uv run --locked python -m unittest discover -s tests
 
 The bundled demo contains synthetic daily pricing data. Regenerate it with `uv run python fixtures.py`.
 
-See **[the v1 class and usage guide](docs/dashboard-engine.md)** for complete examples, filter behaviour, time semantics, bins and extension points. The example app in [main.py](main.py) uses XY, time-series and one-way plots, independent filter groups and applied control groups.
+See **[the v1 class and usage guide](docs/dashboard-engine.md)** for complete examples, filter behaviour, time semantics, bins and extension points. The example app in [main.py](main.py) uses XY, time-series, one-way, bar, histogram and box plots, independent filter groups and applied control groups.
 
 For current project status, accepted decisions and remaining work, read [the handoff](docs/HANDOFF.md).
 
@@ -86,6 +86,30 @@ Groups use Streamlit columns. Each row fills the width: five visible plots with
 Hiding individual plots repacks the group in author order. Empty groups disappear.
 Standalone plots remain full width. See the guide for details.
 
+## Bars and distributions
+
+```python
+from dashboard_engine import BarPlot, HistogramPlot, BoxPlot, BinSpec
+
+plots = (
+    BarPlot("Quote volume by age", x="age", y="quotes", bins=BinSpec(n=10),
+            group_by="product", stacked=False),
+    HistogramPlot("Age distribution", x="age", group_by="product",
+                  normalization="probability_density", marginal="box"),
+    BoxPlot("Age by product", x="age", group_by="product"),
+)
+```
+
+All three work standalone or inside PlotGroup. Bars aggregate a registered metric;
+histograms count one finite numeric observation per source row (not quote weights).
+Boxes use DuckDB quartiles and observed 1.5-IQR whiskers. Only bins and summary
+statistics reach the browser; no samples, outlier points or native histogram traces.
+
+Histogram density is `count / (group_count * bin_width)`, independently per group.
+Explicit edges exclude observations outside their range; box margins still
+summarise all eligible filtered observations. Automatic histogram tails use finite
+source bounds. See the guide for bins, normalization and prepared-frame APIs.
+
 ## Local Python environment
 
 The project targets Python 3.12 (`.python-version` and `pyproject.toml`). Use uv's
@@ -109,6 +133,7 @@ uv sync --locked
 On 12 November 2026, the local environment was rebuilt because its interpreter
 under `/tmp/pricing-python` had lost its standard library. The repaired `.venv`
 uses uv's persistent managed Python 3.12.12. No dependency or lockfile changes
-were needed. The standard uv test command passes all 62 tests; the million-row
-benchmark verifies fixed/control result equivalence and connection/cache reuse.
+were needed. The standard uv test command passes all 73 tests; the million-row
+benchmark verifies fixed/control result equivalence, connection/cache reuse and
+bounded histogram/box payloads.
 Streamlit startup and its local health endpoint were also verified.

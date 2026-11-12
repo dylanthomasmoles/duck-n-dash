@@ -1,7 +1,7 @@
 # Dashboard engine — project handoff
 
 Current checkpoint: 12 November 2026. The agreed controls and plot-split phase
-and subsequent Streamlit plot-group layouts have been implemented. The user has authorised project changes, environment repairs
+and subsequent Streamlit plot-group layouts and distribution plots have been implemented. The user has authorised project changes, environment repairs
 and documentation updates; the earlier discussion-only instruction no longer
 applies. Further feature work should follow the user's next request.
 
@@ -33,6 +33,38 @@ applies. Further feature work should follow the user's next request.
   are preserved. Nested groups are not supported.
 - Generic figures and Cloud Run/deployment changes remain deferred.
 
+## Completed build: bar, histogram and box plots
+
+The agreed implementation and test specification is retained in
+[plot-distributions-plan.md](plot-distributions-plan.md), now marked implemented.
+The pre-existing handoff notes and plan were preserved and updated for completion.
+
+- Independent BarPlot, HistogramPlot and BoxPlot wrappers are exported and work
+  standalone or in PlotGroup. New plots appear in the runnable demo, including
+  grouped bars, density histograms with box margins and standalone summaries.
+- BarPlot reuses one-way aggregation for scopes, derived metrics, bins, sparse
+  groups, category ranking and Other/Missing identities. Stacks use relative mode
+  so negative metric values remain below zero.
+- DuckDB histogram counts and box summaries exclude null/non-finite x values,
+  retain null groups and reject scoped predicates. Histogram density normalizes
+  each group's in-range counts by its count total and actual finite bin widths.
+  Automatic tails use source min/max; explicit ranges exclude outside values.
+- Box quartiles are continuous; whiskers are observed extrema inside inclusive
+  1.5-IQR bounds. Margins reuse summary/trace helpers without wrapper inheritance,
+  include eligible observations outside explicit histogram edges and share group
+  colours, legends and numeric axes. Only bins/statistics reach Plotly; no samples.
+- Distribution caches use column/filter/group/bin settings, independent of metric
+  definitions. Refresh/source changes invalidate them. Hidden plots do not query,
+  and existing XY/time-series batching is unchanged.
+- All 73 tests pass. The million-row benchmark verifies population totals, cache
+  reuse and payload bounds: 84 histogram rows, seven box rows and roughly 22 KB
+  for the combined marginal figure. See the guide for timings and semantics.
+
+KDE, violins and native Plotly histograms remain excluded. Generic figures,
+packaging and deployment remain deferred. Private Git installation with tagged
+releases is the preferred future packaging route. No new release was committed
+or tagged as part of this implementation.
+
 ## Environment and validation
 
 The old `.venv` referenced a temporary Python under `/tmp/pricing-python` whose
@@ -50,9 +82,10 @@ uv run --locked python scripts/benchmark.py --rows 1000000
 uv run --locked streamlit run main.py
 ```
 
-The test suite contains 62 passing tests, covering control resolution/widgets,
+The test suite contains 73 passing tests, covering control resolution/widgets,
 independent group application, session isolation, error recovery, engine lifetime,
-cache reuse and existing analytical behaviours. The million-row benchmark passes
+cache reuse, distribution endpoints/density/whiskers, grid visibility and existing
+analytical behaviours. The million-row benchmark passes
 fixed/control equivalence with floating-point tolerance and verifies same-connection
 window updates and cached switch-back. Timings and limitations are in the guide.
 Streamlit startup and its local health endpoint were also verified, and the

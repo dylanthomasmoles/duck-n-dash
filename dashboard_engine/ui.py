@@ -2,7 +2,7 @@
 from dataclasses import dataclass
 
 from .models import Predicate, Control, resolve_controls
-from .plots import XYPlot, TimeSeriesPlot, OneWayPlot
+from .plots import XYPlot, TimeSeriesPlot, OneWayPlot, BarPlot, HistogramPlot, BoxPlot
 
 
 def _collection(value, item_type, argument):
@@ -119,8 +119,11 @@ class FilterGroup:
         if self.apply_button:
             with st.form(f"{key}:form"):
                 draft = widgets()
-                submitted = st.form_submit_button("Apply filters")
-                st.form_submit_button("Clear filters", on_click=clear)
+                apply_column, clear_column = st.columns(2)
+                with apply_column:
+                    submitted = st.form_submit_button("Apply filters")
+                with clear_column:
+                    st.form_submit_button("Clear filters", on_click=clear)
         else:
             draft, submitted = widgets(), True
             st.button("Clear filters", key=f"{key}:clear", on_click=clear)
@@ -172,20 +175,20 @@ class ControlGroup:
 class PlotGroup:
     """An ordered set of plots laid out in full-width Streamlit rows."""
     name: str
-    plots: XYPlot | TimeSeriesPlot | OneWayPlot | list | tuple
+    plots: XYPlot | TimeSeriesPlot | OneWayPlot | BarPlot | HistogramPlot | BoxPlot | list | tuple
     max_columns: int = 2
     title: str | None = None
 
     def __post_init__(self):
-        plot_types = (XYPlot, TimeSeriesPlot, OneWayPlot)
+        plot_types = (XYPlot, TimeSeriesPlot, OneWayPlot, BarPlot, HistogramPlot, BoxPlot)
         self.plots = (self.plots,) if isinstance(self.plots, plot_types) else tuple(self.plots)
         self.validate()
 
     def validate(self):
         if isinstance(self.max_columns, bool) or not isinstance(self.max_columns, int) or self.max_columns < 1:
             raise ValueError("PlotGroup.max_columns must be a positive integer")
-        if any(not isinstance(p, (XYPlot, TimeSeriesPlot, OneWayPlot)) for p in self.plots):
-            raise TypeError("PlotGroup.plots must contain only XYPlot, TimeSeriesPlot or OneWayPlot objects; nested groups are not supported")
+        if any(not isinstance(p, (XYPlot, TimeSeriesPlot, OneWayPlot, BarPlot, HistogramPlot, BoxPlot)) for p in self.plots):
+            raise TypeError("PlotGroup.plots must contain only supported plot objects; nested groups are not supported")
 
     def render(self, render_plot, *, selected):
         import streamlit as st

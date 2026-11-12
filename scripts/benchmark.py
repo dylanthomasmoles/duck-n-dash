@@ -16,7 +16,7 @@ import duckdb
 from polars.testing import assert_frame_equal
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from dashboard_engine import Dataset, DuckDBEngine, Metric, QuerySpec, RollingMetric, CalendarWindow, Control
+from dashboard_engine import Dataset, DuckDBEngine, Metric, QuerySpec, RollingMetric, CalendarWindow, Control, BinSpec, HistogramPlot, BoxPlot
 from dashboard_engine.models import resolve_controls
 
 
@@ -87,12 +87,42 @@ def main():
             switch_back_cached_seconds=round(switch_back_seconds, 6),
         )
 
+        with DuckDBEngine(dataset, metrics) as engine:
+            start = perf_counter()
+            histogram = engine.histogram('income', group_by='segment', bins=BinSpec(n=10))
+            histogram_seconds = perf_counter() - start
+            start = perf_counter()
+            boxes = engine.box_summary('income', group_by='segment')
+            box_seconds = perf_counter() - start
+            groups = min(args.rows, 7)
+            assert histogram['count'].sum() == args.rows
+            assert boxes['count'].sum() == args.rows
+            assert histogram.height <= groups * 12
+            assert boxes.height == groups
+            plot = HistogramPlot('Income distribution', 'income', group_by='segment', marginal='box')
+            figure = plot.figure_from_data(histogram, box_frame=boxes)
+            assert all(trace.type in ('bar', 'box') for trace in figure.data)
+            assert all(trace.x is None and trace.boxpoints is False for trace in figure.data if trace.type == 'box')
+            assert sum(len(trace.x) for trace in figure.data if trace.type == 'bar') == histogram.height
+            standalone = BoxPlot('Income boxes', 'income', group_by='segment').figure_from_data(boxes)
+            assert sum(len(trace.q1) for trace in standalone.data) == boxes.height
+            start = perf_counter()
+            assert_frame_equal(engine.histogram('income', group_by='segment', bins=BinSpec(n=10)), histogram)
+            assert_frame_equal(engine.box_summary('income', group_by='segment'), boxes)
+            cached_distribution_seconds = perf_counter() - start
+            distributions = dict(histogram_seconds=round(histogram_seconds, 6),
+                                 box_seconds=round(box_seconds, 6),
+                                 cached_seconds=round(cached_distribution_seconds, 6),
+                                 histogram_rows=histogram.height, box_rows=boxes.height,
+                                 marginal_figure_json_bytes=len(figure.to_json().encode('utf-8')))
+
         single = session()
         start = perf_counter()
         with ThreadPoolExecutor(max_workers=3) as pool:
             concurrent = list(pool.map(session, range(3)))
         print(json.dumps(dict(source_rows=args.rows, parquet_bytes=path.stat().st_size,
-                              single_session=single, control_comparison=control_comparison, concurrent_sessions=concurrent,
+                              single_session=single, control_comparison=control_comparison, distributions=distributions,
+                              concurrent_sessions=concurrent,
                               concurrent_elapsed_seconds=round(perf_counter()-start, 4),
                               process_peak_rss_native_units=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss), indent=2))
 

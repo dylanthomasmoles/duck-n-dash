@@ -4,15 +4,16 @@ from pathlib import Path
 import streamlit as st
 
 from dashboard_engine import (
-    BinSpec, Dashboard, Dataset, Filter, FilterGroup, Metric, OneWayPlot,
-    XYPlot, TimeSeriesPlot, RollingMetric, CalendarWindow, Control, ControlGroup, PlotGroup,
+    BinSpec, Dashboard, Dataset, Filter, FilterGroup, Metric, DerivedMetric, OneWayPlot,
+    XYPlot, TimeSeriesPlot, RollingMetric, CalendarWindow, Control, ControlGroup, PlotGroup, BarPlot, HistogramPlot, BoxPlot,
 )
 
 
 def build_dashboard():
     dataset = Dataset(str(Path(__file__).parent / "data" / "quotes.parquet"),
                       time_column="date", missing_dates="no_activity")
-    nipq = Metric("nipq", "SUM(net_income) / NULLIF(SUM(quotes), 0)", "Net income / quote", ".2f")
+
+    nipq = DerivedMetric("nipq", "income / NULLIF(quotes, 0)", "Net income / quote", ".2f")
     rolling_days = Control("rolling_days", "number", 7, label="Rolling days")
     display_grain = Control("display_grain", "selectbox", "daily",
                             options=("daily", "weekly", "monthly", "annually"))
@@ -41,12 +42,20 @@ def build_dashboard():
                 TimeSeriesPlot("NIPQ and rolling average", x="date", y=("nipq", "nipq_rolling"), grain=display_grain,
                     customise=lambda fig: fig.update_traces(mode="lines", line_shape="spline",
                                                           selector=lambda trace: trace.name.startswith("Net income / quote · "))),
-            ), max_columns=2),
+                XYPlot("Dylans Test Plot A", x="age", y="quotes"),
+                XYPlot("Dylans Test Plot B", x="age", y="quotes"),
+                XYPlot("Dylans Test Plot C", x="age", y="quotes"),
+            ), max_columns=3),
             PlotGroup("Factor diagnostics", (
                 OneWayPlot("Product one-way", x="product", bar="quotes", y="nipq", other_control=True),
                 OneWayPlot("Age one-way", x="age", bar="quotes", y=("nipq", "planned_nipq"), bins=BinSpec(n=10), group_by=("product",), shared_bars=True),
             ), max_columns=2),
-            XYPlot("Dylans Test Plot", x="age", y="quotes"),
+            PlotGroup("Distributions", (
+                BarPlot("Quote volume by age", x="age", y="quotes", bins=BinSpec(n=10), group_by="product"),
+                HistogramPlot("Customer age distribution", x="age", group_by="product",
+                              normalization="probability_density", marginal="box"),
+                BoxPlot("Age summaries by channel", x="age", group_by="channel"),
+            ), max_columns=2),
         ),
     )
 
