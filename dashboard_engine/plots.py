@@ -75,11 +75,13 @@ class TimeSeriesPlot:
         return QuerySpec(metrics=self.y, x=self.x, grain=self.grain, group_by=tuple(self.group_by),
                          filters=tuple(self.filters), start=self.start, end=self.end)
 
+    def data(self, engine, filters=(), *, query=None):
+        query = query or self.query
+        return engine.query(replace(query, filters=tuple(filters) + query.filters))
+
     def figure(self, engine, filters=(), *, query=None):
         query = query or self.query
-        query = replace(query, filters=tuple(filters) + query.filters)
-        frame = engine.query(query)
-        return self.figure_from_data(frame, engine.metrics, query=query,
+        return self.figure_from_data(self.data(engine, filters, query=query), engine.metrics, query=query,
                                      x=query.x or engine.dataset.time_column)
 
     def figure_from_data(self, frame, metrics, *, query=None, x=None):
@@ -114,11 +116,13 @@ class XYPlot:
         return QuerySpec(metrics=self.y, x=self.x, group_by=tuple(self.group_by),
                          filters=tuple(self.filters))
 
+    def data(self, engine, filters=(), *, query=None):
+        query = query or self.query
+        return engine.query(replace(query, filters=tuple(filters) + query.filters))
+
     def figure(self, engine, filters=(), *, query=None):
         query = query or self.query
-        query = replace(query, filters=tuple(filters) + query.filters)
-        frame = engine.query(query)
-        return self.figure_from_data(frame, engine.metrics, query=query,
+        return self.figure_from_data(self.data(engine, filters, query=query), engine.metrics, query=query,
                                      x=query.x or engine.dataset.time_column)
 
     def figure_from_data(self, frame, metrics, *, query=None, x=None):
@@ -141,10 +145,9 @@ class OneWayPlot:
     bins: BinSpec | None = None
     levels: tuple | None = None
     max_categories: int = 20
-    show_other: bool = True
+    display_others: bool | Control = True
     title: str | None = None
     customise: Callable | None = None
-    other_control: bool = False
     group_by: tuple[str, ...] | str = ()
     shared_bars: bool = False
 
@@ -152,17 +155,20 @@ class OneWayPlot:
         self.y = _metric_names(self.y)
         self.group_by = (self.group_by,) if isinstance(self.group_by, str) else tuple(self.group_by)
 
-    def figure(self, engine, filters=(), *, show_other=None):
-        frame = engine.one_way(self.x, self.bar, self.y, filters=filters,
-                               bins=self.bins, levels=self.levels, group_by=self.group_by,
-                               max_categories=self.max_categories,
-                               show_other=self.show_other if show_other is None else show_other)
+    def data(self, engine, filters=(), *, display_others=None):
+        return engine.one_way(self.x, self.bar, self.y, filters=filters,
+                              bins=self.bins, levels=self.levels, group_by=self.group_by,
+                              max_categories=self.max_categories,
+                              show_other=self.display_others if display_others is None else display_others)
+
+    def figure(self, engine, filters=(), *, display_others=None):
+        frame = self.data(engine, filters, display_others=display_others)
         bar_frame = None
         if self.shared_bars and self.group_by:
             bar_frame = engine.one_way(self.x, self.bar, filters=filters,
                                        bins=self.bins, levels=self.levels,
                                        max_categories=self.max_categories,
-                                       show_other=self.show_other if show_other is None else show_other)
+                                       show_other=self.display_others if display_others is None else display_others)
         return self.figure_from_data(frame, engine.metrics, bar_frame=bar_frame)
 
     def figure_from_data(self, frame, metrics, *, bar_frame=None):
@@ -223,10 +229,7 @@ class OneWayPlot:
 
     def render(self, engine, filters=(), *, key=None):
         import streamlit as st
-        show = self.show_other
-        if self.other_control:
-            show = st.checkbox("Show Other", value=show, key=f"{key}:other")
-        st.plotly_chart(self.figure(engine, filters, show_other=show), key=key or self.name)
+        st.plotly_chart(self.figure(engine, filters), key=key or self.name)
 
 
 def _group_columns(value):
@@ -298,11 +301,13 @@ class BarPlot:
             raise ValueError("BarPlot requires one metric name as y")
         self.group_by = _group_columns(self.group_by)
 
+    def data(self, engine, filters=()):
+        return engine.one_way(self.x, self.y, filters=tuple(filters) + tuple(self.filters),
+                              bins=self.bins, group_by=self.group_by, levels=self.levels,
+                              max_categories=self.max_categories, show_other=self.show_other)
+
     def figure(self, engine, filters=()):
-        frame = engine.one_way(self.x, self.y, filters=tuple(filters) + tuple(self.filters),
-                               bins=self.bins, group_by=self.group_by, levels=self.levels,
-                               max_categories=self.max_categories, show_other=self.show_other)
-        return self.figure_from_data(frame, engine.metrics)
+        return self.figure_from_data(self.data(engine, filters), engine.metrics)
 
     def figure_from_data(self, frame, metrics):
         categories = list(dict.fromkeys((r['category'], r['is_other']) for r in frame.to_dicts()))
@@ -353,10 +358,12 @@ class HistogramPlot:
         if self.marginal not in (None, 'box'):
             raise ValueError("Histogram marginal must be None or box")
 
+    def data(self, engine, filters=()):
+        return engine.histogram(self.x, filters=tuple(filters) + tuple(self.filters), bins=self.bins, group_by=self.group_by)
+
     def figure(self, engine, filters=()):
-        filters = tuple(filters) + tuple(self.filters)
-        frame = engine.histogram(self.x, filters=filters, bins=self.bins, group_by=self.group_by)
-        boxes = engine.box_summary(self.x, filters=filters, group_by=self.group_by) if self.marginal else None
+        frame = self.data(engine, filters)
+        boxes = engine.box_summary(self.x, filters=tuple(filters) + tuple(self.filters), group_by=self.group_by) if self.marginal else None
         return self.figure_from_data(frame, box_frame=boxes)
 
     def figure_from_data(self, frame, metrics=None, *, box_frame=None):
@@ -432,9 +439,11 @@ class BoxPlot:
     def __post_init__(self):
         self.group_by = _group_columns(self.group_by)
 
+    def data(self, engine, filters=()):
+        return engine.box_summary(self.x, filters=tuple(filters) + tuple(self.filters), group_by=self.group_by)
+
     def figure(self, engine, filters=()):
-        frame = engine.box_summary(self.x, filters=tuple(filters) + tuple(self.filters), group_by=self.group_by)
-        return self.figure_from_data(frame)
+        return self.figure_from_data(self.data(engine, filters))
 
     def figure_from_data(self, frame, metrics=None):
         partitions = _grouped_frames(frame, self.group_by)
@@ -450,3 +459,154 @@ class BoxPlot:
     def render(self, engine, filters=(), *, key=None):
         import streamlit as st
         st.plotly_chart(self.figure(engine, filters), key=key or self.name)
+
+
+@dataclass
+class HeatmapPlot:
+    name: str
+    x: str
+    y: str
+    z: str
+    x_bins: BinSpec | None = None
+    y_bins: BinSpec | None = None
+    x_levels: tuple | None = None
+    y_levels: tuple | None = None
+    rank_by: str | None = None
+    hover_metrics: tuple[str, ...] | str = ()
+    max_categories: int = 20
+    show_other: bool = True
+    filters: tuple[Predicate, ...] = ()
+    title: str | None = None
+    customise: Callable | None = None
+
+    def __post_init__(self):
+        if self.x == self.y:
+            raise ValueError('Heatmap factors must be distinct')
+        self.hover_metrics = _metric_names(self.hover_metrics)
+        if self.rank_by is None and ((self.x_bins is None and self.x_levels is None) or
+                                     (self.y_bins is None and self.y_levels is None)):
+            raise ValueError('Automatic heatmap categories require an explicit rank_by metric')
+
+    def data(self, engine, filters=()):
+        return engine.heatmap(self.x, self.y, self.z, hover_metrics=self.hover_metrics,
+                             x_bins=self.x_bins, y_bins=self.y_bins, x_levels=self.x_levels, y_levels=self.y_levels,
+                             rank_by=self.rank_by, max_categories=self.max_categories, show_other=self.show_other,
+                             filters=tuple(filters) + tuple(self.filters))
+
+    def figure(self, engine, filters=()):
+        return self.figure_from_data(self.data(engine, filters), engine.metrics)
+
+    def figure_from_data(self, frame, metrics):
+        axes = []
+        for axis in ('x', 'y'):
+            entries = {row[f'{axis}_order']: (row[f'{axis}_category'], row[f'{axis}_is_other'])
+                       for row in frame.to_dicts()}
+            axes.append([(order, 'Other' if other else ('Missing' if category is None else category))
+                         for order, (category, other) in sorted(entries.items())])
+        xs, ys = axes
+        rows = {(row['x_order'], row['y_order']): row for row in frame.to_dicts()}
+        z, custom = [], []
+        for y_order, y_label in ys:
+            z_row, custom_row = [], []
+            for x_order, x_label in xs:
+                row = rows.get((x_order, y_order), {})
+                z_row.append(row.get(self.z))
+                custom_row.append([x_label, y_label] + [row.get(name) for name in self.hover_metrics])
+            z.append(z_row)
+            custom.append(custom_row)
+        metric = metrics[self.z]
+        hover = '%{customdata[0]} · %{customdata[1]}<br>' + metric.label + ': %{z' + (':' + metric.format if metric.format else '') + '}'
+        for index, name in enumerate(self.hover_metrics, 2):
+            m = metrics[name]
+            hover += '<br>' + m.label + ': %{customdata[' + str(index) + ']' + (':' + m.format if m.format else '') + '}'
+        figure = go.Figure()
+        if frame.height:
+            figure.add_heatmap(x=[f'x:{order}' for order, _ in xs], y=[f'y:{order}' for order, _ in ys],
+                               z=z, customdata=custom, hovertemplate=hover + '<extra></extra>', hoverongaps=False,
+                               colorbar=dict(title=metric.label, tickformat=metric.format))
+        figure.update_xaxes(title=self.x, type='category', tickmode='array',
+                            tickvals=[f'x:{order}' for order, _ in xs], ticktext=[label for _, label in xs])
+        figure.update_yaxes(title=self.y, type='category', tickmode='array',
+                            tickvals=[f'y:{order}' for order, _ in ys], ticktext=[label for _, label in ys])
+        _layout(figure, self.title or self.name)
+        if self.customise:
+            self.customise(figure)
+        return figure
+
+    def render(self, engine, filters=(), *, key=None):
+        import streamlit as st
+        st.plotly_chart(self.figure(engine, filters), key=key or self.name)
+
+
+@dataclass
+class DoubleLiftPlot:
+    name: str
+    actual: str
+    base_prediction: str
+    candidate_prediction: str
+    exposure: str | None = None
+    ranking: str = 'ratio'
+    buckets: int = 10
+    filters: tuple[Predicate, ...] = ()
+    title: str | None = None
+    customise: Callable | None = None
+
+    def __post_init__(self):
+        if self.ranking not in ('ratio', 'difference'):
+            raise ValueError('Double lift ranking must be ratio or difference')
+        if isinstance(self.buckets, bool) or not isinstance(self.buckets, int) or self.buckets < 1:
+            raise ValueError('Double lift buckets must be a positive integer')
+
+    def _result(self, engine, filters):
+        return engine.double_lift(self.actual, self.base_prediction, self.candidate_prediction,
+                                  exposure=self.exposure, ranking=self.ranking, buckets=self.buckets,
+                                  filters=tuple(filters) + tuple(self.filters))
+
+    def data(self, engine, filters=()):
+        return self._result(engine, filters).buckets
+
+    def diagnostics(self, engine, filters=()):
+        return self._result(engine, filters).diagnostics
+
+    def figure(self, engine, filters=()):
+        result = self._result(engine, filters)
+        return self.figure_from_data(result.buckets, diagnostics=result.diagnostics)
+
+    def figure_from_data(self, frame, metrics=None, *, diagnostics=None):
+        figure = make_subplots(specs=[[{"secondary_y": True}]])
+        context = frame.select('score_min', 'score_max', 'row_count', 'exposure').rows()
+        exposure_label = 'Exposure' if self.exposure is not None else 'Rows'
+        figure.add_trace(go.Bar(
+            x=frame['bucket'], y=frame['exposure'], name=exposure_label,
+            marker_color='#808080', opacity=.35, customdata=context,
+            hovertemplate='Bucket %{x}<br>Score: %{customdata[0]}–%{customdata[1]}'
+                '<br>Rows: %{customdata[2]}<br>Exposure: %{y}<extra>%{fullData.name}</extra>',
+        ), secondary_y=False)
+        for index, (column, label) in enumerate((('actual', self.actual), ('base_prediction', self.base_prediction),
+                                                 ('candidate_prediction', self.candidate_prediction))):
+            figure.add_trace(go.Scatter(
+                x=frame['bucket'], y=frame[column], name=label, mode='lines+markers',
+                line=dict(color=qualitative.Plotly[index]), customdata=context,
+                hovertemplate='Bucket %{x}<br>Score: %{customdata[0]}–%{customdata[1]}'
+                    '<br>Rows: %{customdata[2]}<br>Exposure: %{customdata[3]}'
+                    '<br>Mean: %{y}<extra>%{fullData.name}</extra>',
+            ), secondary_y=True)
+        figure.update_xaxes(title='Exposure bucket', type='linear')
+        figure.update_yaxes(title=exposure_label, rangemode='tozero', secondary_y=False)
+        figure.update_yaxes(title='Exposure-weighted mean', secondary_y=True)
+        figure.update_layout(meta=dict(diagnostics or {}))
+        _layout(figure, self.title or self.name)
+        if self.customise:
+            self.customise(figure)
+        return figure
+
+    def render(self, engine, filters=(), *, key=None):
+        import streamlit as st
+        result = self._result(engine, filters)
+        figure = self.figure_from_data(result.buckets, diagnostics=result.diagnostics)
+        st.plotly_chart(figure, key=key or self.name)
+        d = result.diagnostics
+        st.caption(f"Eligible rows: {d['eligible_rows']:,} · Excluded rows: {d['excluded_rows']:,} · "
+                   f"Eligible exposure: {d['eligible_exposure']:g} · "
+                   f"Excluded known exposure: {d['excluded_known_exposure']:g} · "
+                   f"Unknown/non-finite exposure rows: {d['unknown_exposure_rows']:,}")

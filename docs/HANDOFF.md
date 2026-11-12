@@ -1,7 +1,7 @@
 # Dashboard engine — project handoff
 
 Current checkpoint: 12 November 2026. The agreed controls and plot-split phase
-and subsequent Streamlit plot-group layouts and distribution plots have been implemented. The user has authorised project changes, environment repairs
+and subsequent Streamlit plot-group layouts, distribution plots and analytical displays have been implemented. The user has authorised project changes, environment repairs
 and documentation updates; the earlier discussion-only instruction no longer
 applies. Further feature work should follow the user's next request.
 
@@ -65,6 +65,46 @@ packaging and deployment remain deferred. Private Git installation with tagged
 releases is the preferred future packaging route. No new release was committed
 or tagged as part of this implementation.
 
+## Completed build: analytical displays
+
+The implementation specification is retained in
+[analytical-displays-plan.md](analytical-displays-plan.md), now marked implemented.
+Existing local handoff/plan content and the previous main.py edits were preserved.
+
+- Exported HeatmapPlot, DataTable, ScenarioTable, KPICard and DoubleLiftPlot.
+  All work in Dashboard/PlotGroup. Sidebar selection is now **Displays**, with
+  existing names/keys and hidden-display query suppression retained.
+- Heatmaps map both factors before row-level metric aggregation. Each axis uses
+  stable bins, explicit levels or independent pooled category ranking (requiring
+  rank_by). Other/Missing identities, scopes, derived ratios and sparse gaps are
+  retained; hover includes supporting metrics.
+- Every plot exposes data(), and DataTable.from_plot resolves controls/filters
+  without rendering its source. Only the primary frame is displayed, excluding
+  shared-bar/marginal auxiliary frames and double-lift diagnostics.
+- Independent tables and overall KPI cards participate in compatible QuerySpec
+  batching. Arrow-backed Streamlit tables retain numeric values and metadata
+  formatting; scenario tables render metric sections for heterogeneous units.
+- Scenario tables align grouped metric aggregates to a named base with null-safe
+  keys. Missing bases remain null, zero bases give null relative differences,
+  and negative bases retain their sign. No deduplication or significance tests.
+- Double lift uses paired numeric per-unit source columns with optional positive
+  exposure, ratio/difference ranking and indivisible score-block midpoint buckets.
+  DoubleLiftResult contains bucket aggregates plus row/exposure diagnostics;
+  unknown/non-finite exposure is reported separately. No calibration or pairing.
+- Heatmap/scenario/KPI results depend on resolved metric definitions; double-lift
+  results are metric independent. Session-local caches and refresh behaviour remain.
+- The demo retains derived NIPQ, the three local age test plots, the side-by-side
+  filter Apply/Clear buttons and existing grids. It adds mixed analytical displays
+  and illustrative paired predictions via preparation SQL.
+- All 86 tests pass. The million-row benchmark verifies heatmap and double-lift
+  totals, weighted means, cache reuse and aggregate-only payloads: 84 heatmap cells
+  (~13 KB), ten lift buckets (~11 KB). See the usage guide for timing/limitations.
+
+The next agreed sequence is a separately specified enhancement wave for existing
+plots (including time-series key-date annotations), then realistic synthetic data
+generation and battle testing across datasets/objectives. Those later waves are
+not implemented. Generic figures, packaging and deployment remain deferred.
+
 ## Environment and validation
 
 The old `.venv` referenced a temporary Python under `/tmp/pricing-python` whose
@@ -82,10 +122,10 @@ uv run --locked python scripts/benchmark.py --rows 1000000
 uv run --locked streamlit run main.py
 ```
 
-The test suite contains 73 passing tests, covering control resolution/widgets,
+The test suite contains 86 passing tests, covering control resolution/widgets,
 independent group application, session isolation, error recovery, engine lifetime,
-cache reuse, distribution endpoints/density/whiskers, grid visibility and existing
-analytical behaviours. The million-row benchmark passes
+cache reuse, distributions, grid visibility, two-factor aggregates, tables/KPIs,
+scenario alignment, double-lift ties/exclusions/conservation and existing behaviour. The million-row benchmark passes
 fixed/control equivalence with floating-point tolerance and verifies same-connection
 window updates and cached switch-back. Timings and limitations are in the guide.
 Streamlit startup and its local health endpoint were also verified, and the
@@ -235,3 +275,14 @@ Initial follow-up validation used a temporary environment; the project .venv
 was subsequently repaired as described in the current checkpoint above. All 57
 tests also pass through the normal project uv command. The one-million-row benchmark passed fixed/control result equivalence
 and connection/cache reuse checks. See the guide for timings and limitations.
+
+Double-lift follow-up: muted grey exposure bars now sit behind the three mean
+lines, with exposure on the left axis and means on the right. Without an exposure
+column the bars show row counts. This reuses existing bucket data without extra
+queries or analytical changes.
+
+One-way follow-up: `display_others=True` replaces the plot-level `show_other` and
+`other_control` settings. It accepts a boolean or Control; there is no per-plot
+checkbox. The demo exposes a shared checkbox in the Display ControlGroup, applied
+with Apply settings. Shared bars and plot-derived tables respect the same value.
+Engine.one_way and the other plot types retain their show_other interfaces.

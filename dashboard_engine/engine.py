@@ -671,3 +671,176 @@ class DuckDBEngine:
                 GROUP BY {', '.join(fields)} {order}'''
             return self._connection.sql(sql, params=params).pl()
         return self._cached(key, compute)
+
+    def _factor_mapping(self, column, *, bins, levels, rank_by, filters, max_categories):
+        """Map a source factor to stable integer identities before cell aggregation."""
+        c = self._column(column)
+        params, cases = [], []
+        if bins is not None:
+            if not self._numeric_column(column):
+                raise ValueError('Numeric factor bins require a numeric column')
+            edges = self.bin_edges(column, bins)
+            labels = []
+            if len(edges) == 1:
+                labels.append((str(edges[0]), False))
+                cases.append(f'WHEN {c} IS NOT NULL THEN 0')
+            for index, (low, high) in enumerate(zip(edges, edges[1:])):
+                final = index == len(edges) - 2
+                labels.append((bins.labels[index] if bins.labels else self._bin_label(column, low, high, final), False))
+                cases.append(f'WHEN {c} >= ? AND {c} {"<=" if final else "<"} ? THEN {index}')
+                params.extend((low, high))
+            outside = len(labels)
+            labels.extend((('Outside bins', False), (None, False)))
+            expression = f'CASE WHEN {c} IS NULL THEN {outside+1} ' + ' '.join(cases) + f' ELSE {outside} END'
+            return expression, params, labels, None
+        if levels is None:
+            if rank_by is None:
+                raise ValueError('Automatic heatmap categories require an explicit rank_by metric')
+            ranking = self.one_way(column, rank_by, filters=filters, max_categories=max_categories, show_other=False)
+            levels = ranking['category'].to_list()
+        else:
+            levels = list(levels)
+        identities = [None if level is None else str(level) for level in levels]
+        if len(set(identities)) != len(identities):
+            raise ValueError('Category levels must be unique')
+        for index, level in enumerate(identities):
+            if level is None:
+                cases.append(f'WHEN {c} IS NULL THEN {index}')
+            else:
+                cases.append(f'WHEN CAST({c} AS VARCHAR) = ? THEN {index}')
+                params.append(level)
+        other = len(identities)
+        expression = ('CASE ' + ' '.join(cases) + f' ELSE {other} END') if cases else str(other)
+        return expression, params, [(label, False) for label in identities] + [('Other', True)], other
+
+    def heatmap(self, x, y, z, *, hover_metrics=(), x_bins=None, y_bins=None,
+                x_levels=None, y_levels=None, rank_by=None, max_categories=20,
+                show_other=True, filters=()):
+        """Two-factor aggregates from original rows, not joined one-way summaries."""
+        if x == y:
+            raise ValueError('Heatmap factors must be distinct')
+        if max_categories < 1:
+            raise ValueError('max_categories must be positive')
+        hover_metrics = (hover_metrics,) if isinstance(hover_metrics, str) else tuple(hover_metrics)
+        names = tuple(dict.fromkeys((z,) + hover_metrics))
+        if set(names).intersection(('x_order', 'y_order', 'x_category', 'y_category', 'x_is_other', 'y_is_other')):
+            raise ValueError('Heatmap metric names conflict with output columns')
+        filters = tuple(filters)
+        with self._lock:
+            key = ('heatmap', x, y, z, hover_metrics, x_bins, y_bins, repr(x_levels), repr(y_levels),
+                   rank_by, max_categories, show_other, repr(filters), repr(self.metrics))
+            def compute():
+                self._set_scopes(filters)
+                if rank_by is not None and rank_by not in self.metrics:
+                    raise ValueError(f'Unknown rank_by metric: {rank_by}')
+                mappings = [self._factor_mapping(column, bins=bins, levels=levels, rank_by=rank_by,
+                            filters=filters, max_categories=max_categories)
+                            for column, bins, levels in ((x, x_bins, x_levels), (y, y_bins, y_levels))]
+                self._set_scopes(filters)  # Ranking may also resolve scoped expressions.
+                where, params = self._where(filters)
+                for mapping in mappings:
+                    params.extend(mapping[1])
+                outputs = ', '.join(f'{self._metric(name, fill=True)} AS {quote(name)}' for name in names)
+                allowed = [f'__de_{axis} != {mapping[3]}' for axis, mapping in zip(('x', 'y'), mappings)
+                           if not show_other and mapping[3] is not None]
+                sql = f'''WITH raw AS (SELECT * FROM prepared WHERE {where}),
+                    mapped AS (SELECT *, {mappings[0][0]} AS __de_x, {mappings[1][0]} AS __de_y FROM raw)
+                    SELECT __de_x AS x_order, __de_y AS y_order, {outputs} FROM mapped
+                    WHERE {' AND '.join(allowed) or 'TRUE'} GROUP BY __de_x, __de_y ORDER BY __de_y, __de_x'''
+                sql, params = self._bind(sql, params)
+                frame = self._connection.sql(sql, params=params).pl()
+                import polars as pl
+                for axis, mapping in zip(('x', 'y'), mappings):
+                    indices = frame[f'{axis}_order'].to_list()
+                    frame = frame.with_columns(
+                        pl.Series(f'{axis}_category', [mapping[2][i][0] for i in indices], dtype=pl.String),
+                        pl.Series(f'{axis}_is_other', [mapping[2][i][1] for i in indices], dtype=pl.Boolean))
+                return frame
+            return self._cached(key, compute)
+
+    def scenario_table(self, scenario_column, base, metrics, *, group_by=(), filters=()):
+        """Align scenario aggregates to a base with null-safe dimension matching."""
+        metrics = (metrics,) if isinstance(metrics, str) else tuple(metrics)
+        group_by = (group_by,) if isinstance(group_by, str) else tuple(group_by)
+        filters = tuple(filters)
+        if scenario_column in group_by or len(set(group_by)) != len(group_by):
+            raise ValueError('Scenario column and grouping dimensions must be distinct')
+        if set(group_by).intersection(('scenario', 'metric', 'scenario_value', 'base_value', 'absolute_difference', 'relative_difference')):
+            raise ValueError('Scenario grouping columns conflict with output columns')
+        with self._lock:
+            key = ('scenario_table', scenario_column, repr(base), metrics, group_by, repr(filters), repr(self.metrics))
+            def compute():
+                frame = self.query(QuerySpec(metrics, group_by=group_by + (scenario_column,), filters=filters))
+                self._connection.from_arrow(frame.to_arrow()).create_view('__de_scenarios', replace=True)
+                scenario = quote(scenario_column)
+                dims = [quote(c) for c in group_by]
+                join = ' AND '.join(f's.{c} IS NOT DISTINCT FROM b.{c}' for c in dims) or 'TRUE'
+                values = ', '.join(f'(?, s.{quote(name)}, b.{quote(name)})' for name in metrics)
+                prefix = ', '.join(f's.{c}' for c in dims)
+                if prefix:
+                    prefix += ', '
+                sql = f'''WITH base_rows AS (SELECT * FROM __de_scenarios WHERE {scenario} IS NOT DISTINCT FROM ?)
+                    SELECT {prefix}s.{scenario} AS scenario, v.metric, v.scenario_value, v.base_value,
+                        v.scenario_value - v.base_value AS absolute_difference,
+                        (v.scenario_value - v.base_value) / NULLIF(v.base_value, 0) AS relative_difference
+                    FROM __de_scenarios s LEFT JOIN base_rows b ON {join}
+                    CROSS JOIN LATERAL (VALUES {values}) AS v(metric, scenario_value, base_value)
+                    WHERE s.{scenario} IS DISTINCT FROM ?
+                    ORDER BY {', '.join([f's.{c} ASC NULLS LAST' for c in dims] + [f's.{scenario} ASC NULLS LAST', 'v.metric'])}'''
+                try:
+                    return self._connection.sql(sql, params=[base, *metrics, base]).pl()
+                finally:
+                    self._connection.execute('DROP VIEW IF EXISTS __de_scenarios')
+            return self._cached(key, compute)
+
+    def double_lift(self, actual, base_prediction, candidate_prediction, *, exposure=None,
+                    ranking='ratio', buckets=10, filters=()):
+        """Paired, exposure-weighted lift buckets with indivisible score ties."""
+        if ranking not in ('ratio', 'difference'):
+            raise ValueError('Double lift ranking must be ratio or difference')
+        if isinstance(buckets, bool) or not isinstance(buckets, int) or buckets < 1:
+            raise ValueError('Double lift buckets must be a positive integer')
+        filters = tuple(filters)
+        key = ('double_lift', actual, base_prediction, candidate_prediction, exposure, ranking, buckets, repr(filters))
+        def compute():
+            if any(f.scope is not None for f in filters):
+                raise ValueError('Double lift does not support scoped predicates')
+            for column in (actual, base_prediction, candidate_prediction) + ((exposure,) if exposure is not None else ()):
+                if not self._numeric_column(column):
+                    raise ValueError('Double lift inputs must be numeric source columns')
+            where, params = self._where(filters)
+            weight = f'CAST({quote(exposure)} AS DOUBLE)' if exposure is not None else '1.0::DOUBLE'
+            score = '__de_candidate / __de_base' if ranking == 'ratio' else '__de_candidate - __de_base'
+            conditions = ' AND __de_base > 0 AND __de_candidate >= 0' if ranking == 'ratio' else ''
+            cte = f'''WITH inputs AS (SELECT CAST({quote(actual)} AS DOUBLE) AS __de_actual,
+                CAST({quote(base_prediction)} AS DOUBLE) AS __de_base,
+                CAST({quote(candidate_prediction)} AS DOUBLE) AS __de_candidate,
+                {weight} AS __de_weight FROM prepared WHERE {where}),
+                scored AS (SELECT *, {score} AS __de_score FROM inputs),
+                classified AS (SELECT *, coalesce(isfinite(__de_actual) AND isfinite(__de_base)
+                    AND isfinite(__de_candidate) AND isfinite(__de_weight) AND __de_weight > 0
+                    AND isfinite(__de_score){conditions}, FALSE) AS __de_eligible FROM scored)'''
+            diagnostics_sql = cte + ''' SELECT count(*) AS total_rows,
+                count(*) FILTER (WHERE __de_eligible) AS eligible_rows,
+                count(*) FILTER (WHERE NOT __de_eligible) AS excluded_rows,
+                coalesce(sum(__de_weight) FILTER (WHERE __de_eligible), 0) AS eligible_exposure,
+                coalesce(sum(__de_weight) FILTER (WHERE isfinite(__de_weight)), 0) AS total_known_exposure,
+                coalesce(sum(__de_weight) FILTER (WHERE NOT __de_eligible AND isfinite(__de_weight)), 0) AS excluded_known_exposure,
+                count(*) FILTER (WHERE __de_weight IS NULL OR NOT isfinite(__de_weight)) AS unknown_exposure_rows,
+                count(*) FILTER (WHERE isfinite(__de_weight) AND __de_weight <= 0) AS non_positive_exposure_rows
+                FROM classified'''
+            diagnostics = self._connection.sql(diagnostics_sql, params=params).pl().row(0, named=True)
+            sql = cte + f''', eligible AS (SELECT * FROM classified WHERE __de_eligible),
+                blocks AS (SELECT __de_score, sum(__de_weight) AS block_exposure FROM eligible GROUP BY __de_score),
+                positioned AS (SELECT __de_score, least({buckets-1}, floor(
+                    (sum(block_exposure) OVER (ORDER BY __de_score ROWS UNBOUNDED PRECEDING) - block_exposure/2)
+                    / sum(block_exposure) OVER () * {buckets}))::INTEGER + 1 AS bucket FROM blocks)
+                SELECT bucket, min(__de_score) AS score_min, max(__de_score) AS score_max,
+                    count(*) AS row_count, sum(__de_weight) AS exposure,
+                    sum(__de_actual * __de_weight)/sum(__de_weight) AS actual,
+                    sum(__de_base * __de_weight)/sum(__de_weight) AS base_prediction,
+                    sum(__de_candidate * __de_weight)/sum(__de_weight) AS candidate_prediction
+                FROM eligible JOIN positioned USING (__de_score) GROUP BY bucket ORDER BY bucket'''
+            from .models import DoubleLiftResult
+            return DoubleLiftResult(self._connection.sql(sql, params=params).pl(), diagnostics)
+        return self._cached(key, compute)

@@ -306,7 +306,7 @@ See Plotly's [scatter reference](https://plotly.com/python/reference/scatter/) f
 ```python
 oneway = OneWayPlot(
     "Product diagnostics", x="product", bar="quotes", y=("nipq",),
-    max_categories=20, show_other=True, other_control=True,
+    max_categories=20, display_others=True,
 )
 ```
 
@@ -316,10 +316,10 @@ Category membership/order are calculated after applied filters using the bar met
 
 ```python
 OneWayPlot("Ordered products", "product", "quotes", ("nipq",),
-           levels=("Motor", "Home"), show_other=True)
+           levels=("Motor", "Home"), display_others=True)
 ```
 
-Explicit levels override automatic selection and ordering; unlisted levels become Other. Listed levels absent from the filtered data have no point. `show_other=False` hides the combined bucket without changing the other metrics. `other_control=True` exposes a viewer checkbox. Nulls are labelled Missing; Other and Missing are display labels, and a real category with either name remains distinct internally.
+Explicit levels override automatic selection and ordering; unlisted levels become Other. Listed levels absent from the filtered data have no point. `display_others=False` hides the combined bucket without changing the other metrics. `display_others` defaults to True and accepts a fixed boolean or a dashboard Control. OneWayPlot no longer creates a checkbox. Nulls are labelled Missing; Other and Missing are display labels, and a real category with either name remains distinct internally.
 
 ### BinSpec: numeric one-way factors
 
@@ -350,7 +350,7 @@ Dashboard(
 ).render()
 ```
 
-`render()` displays filters in the sidebar, a plot-selection multiselect, a Refresh data button, and selected plots. Hidden plots do not execute queries. Engine state is retained across reruns in the browser session. Changing dataset definitions or engine options replaces and closes that session's old engine. Changing resolved metrics updates the existing engine and preserves its connection, metadata and caches. Streamlit session cleanup ultimately releases the connection; for deterministic lifetime outside the UI, use the engine context manager.
+`render()` displays filters in the sidebar, a display-selection multiselect, a Refresh data button, and selected plots. Hidden plots do not execute queries. Engine state is retained across reruns in the browser session. Changing dataset definitions or engine options replaces and closes that session's old engine. Changing resolved metrics updates the existing engine and preserves its connection, metadata and caches. Streamlit session cleanup ultimately releases the connection; for deterministic lifetime outside the UI, use the engine context manager.
 
 ## Validation and production limits
 
@@ -608,7 +608,7 @@ There is no immediate mode or Clear button. Filter Apply/Clear is independent.
 Values and resolved definitions are per browser session.
 
 References are supported in `CalendarWindow.periods`, `CalendarWindow.grain`,
-`NumericWindow.width` and `TimeSeriesPlot.grain`. Authors choose sensible widget
+`NumericWindow.width`, `TimeSeriesPlot.grain` and `OneWayPlot.display_others`. Authors choose sensible widget
 values and combinations; there is no custom control validation framework.
 Concrete model and engine requirements still apply (for example, positive integer
 calendar periods). A failed calculation leaves settings available for correction;
@@ -654,8 +654,8 @@ these numbers do not establish a speed advantage or production capacity.
 Streamlit columns. Supply the group in `Dashboard.plots`, alongside other groups
 or standalone plots. A single PlotGroup is also accepted directly as the dashboard's
 `plots` argument. Within a group, `plots` accepts a single plot, list or tuple.
-Supported members are XYPlot, TimeSeriesPlot, OneWayPlot, BarPlot, HistogramPlot
-and BoxPlot; nested groups are not supported. `max_columns` must be a positive integer.
+Supported members are XYPlot, TimeSeriesPlot, OneWayPlot, BarPlot, HistogramPlot,
+BoxPlot, HeatmapPlot, DoubleLiftPlot, DataTable, ScenarioTable and KPICard; nested groups are not supported. `max_columns` must be a positive integer.
 
 ```python
 from dashboard_engine import PlotGroup
@@ -679,7 +679,7 @@ Dashboard(
 
 The group heading uses `title` if supplied, otherwise `name`. Layout follows the
 author's order across groups and standalone plots, and within each group. The
-sidebar Plots selector lists individual plot names, not group names; its selection
+sidebar Displays selector lists individual plot names, not group names; its selection
 order does not reorder the dashboard.
 
 Only selected plots occupy cells. The group packs them into rows of at most
@@ -713,7 +713,7 @@ BarPlot requires one registered metric name as y. It reuses `engine.one_way()`
 with no line metrics, preserving shared/scoped predicates, derived calculations,
 pooled category ranking, top-N (default 20), Other/Missing identities, stable bins
 and sparse-group gaps. Without bins it aggregates distinct x values. `levels`,
-`max_categories` and `show_other` behave as for OneWayPlot.
+`max_categories` and `show_other` follow one-way aggregation semantics; OneWayPlot names its visibility setting `display_others`.
 
 Grouped bars are side by side by default. `stacked=True` uses Plotly relative
 stacking, with negative values below zero. Authors decide whether stacking a
@@ -837,3 +837,187 @@ Histogram and box queries took about 0.071 s and 0.032 s; the combined histogram
 with box margins serialized to about 22 KB. Payload grows with bins/groups rather
 than source-row count. These are local synthetic, warm-cache measurements, not
 production capacity guarantees.
+
+## Analytical displays and plot data
+
+All plot wrappers now expose `data(engine, filters=...)`, returning their primary
+analytical Polars frame without constructing a figure. `figure()` reuses that
+path. Dashboard filters intersect plot/static filters. Applied control references
+are resolved before calling data/query methods.
+
+`Dashboard.plots` and `PlotGroup` now also accept HeatmapPlot, DoubleLiftPlot,
+DataTable, ScenarioTable and KPICard. The sidebar selector is labelled **Displays**;
+existing keys and globally unique display names are preserved. Hidden displays do
+not query. Compatible independent DataTables and KPI cards share QuerySpec batches
+with XY/time-series plots. Tables derived from plots reuse their analytical caches;
+their source plots need not be in the dashboard or visible.
+
+### HeatmapPlot
+
+```python
+HeatmapPlot("Conversion by age and premium", x="age", y="premium", z="conversion",
+            x_bins=BinSpec(n=10), y_bins=BinSpec(n=10), hover_metrics=("quotes",))
+HeatmapPlot("NIPQ by age and channel", x="age", y="channel", z="nipq",
+            x_bins=BinSpec(n=5), rank_by="quotes", hover_metrics=("quotes",))
+```
+
+The two factors must be distinct source columns. z and optional hover_metrics are
+registered metrics. Both factors are mapped before DuckDB aggregates original
+rows, retaining scopes, correctly recalculated ratios and derived expressions.
+Absent cells are null gaps, including when additive metrics would otherwise use
+zero for an observed empty total. There is no grouping/faceting or automatic
+exposure threshold in this version.
+
+Each axis supports bins or explicit `x_levels` / `y_levels`. Automatic categorical
+selection requires an explicit registered `rank_by`. Each axis is ranked
+independently over the shared-filter population, using that metric and its scopes.
+Defaults are `max_categories=20`, `show_other=True`. Explicit levels bypass ranking
+for that axis. Source-stable numeric bins use the existing one-way factor rules,
+including Missing and explicit Outside bins. Bins take precedence over levels.
+Real labels named Other or Missing retain distinct identities from synthetic
+buckets. Entirely absent axis categories/bins are omitted, matching one-way plots;
+absent combinations of displayed axes remain null.
+
+`engine.heatmap(x, y, z, ...)` and `plot.data(...)` return occupied cells with
+`x_order`, `y_order`, `x_category`, `y_category`, `x_is_other`, `y_is_other` and the
+requested metric columns. `figure_from_data(frame, metrics)` preserves identities
+and order and adds hover context/metric formatting. Heatmap cache keys include
+resolved metric definitions, axis settings and filters.
+
+### DataTable
+
+```python
+DataTable("Weekly trading", query=QuerySpec(
+    ("quotes", "nipq"), grain="weekly", group_by=("product",),
+))
+DataTable.from_plot("Rolling values", rolling_trend)
+```
+
+A table requires exactly one concrete QuerySpec or a source plot definition.
+`data()` independently executes its query or calls the source plot's `data()`;
+`render()` uses Streamlit dataframe facilities with Arrow input. Numeric values
+stay numeric. Metric aliases and common fixed-point, scientific, integer and
+percentage formats are translated into native column configuration; uncommon
+D3-only formats fall back to native display (SI formats use compact notation).
+
+Plot-derived tables use applied controls/filters and the source definition,
+without rendering the source or calling its styling callback. They display only
+the primary frame: grouped one-way data excludes pooled shared bars; histogram
+data contains counts rather than presentation density and excludes box margins;
+double-lift data contains buckets rather than diagnostics. OneWayPlot `display_others` controls are resolved for plot-derived tables as well.
+
+### ScenarioTable
+
+```python
+ScenarioTable("Models versus base", scenario_column="rating_version", base="current",
+              metrics=("quotes", "nipq"), group_by=("product",))
+```
+
+Registered metrics are aggregated by scenario and optional grouping dimensions,
+then aligned to the named base using null-safe dimension matching. Ratios are
+recalculated from each population's totals. `data()` returns a long numeric table:
+group columns, `scenario`, `metric`, `scenario_value`, `base_value`,
+`absolute_difference` and `relative_difference`. The relative difference is
+`(scenario-base)/base`, including the sign of a negative base. Zero bases yield
+null relative differences; absent matching bases retain scenario rows with null
+comparisons. Base-versus-itself rows are omitted, and null scenario values remain
+valid scenarios (a null base can also be selected explicitly).
+
+Rendering uses one section per metric to honour different numeric units/formats
+without converting the numeric columns to strings. There is no automatic
+population pairing, deduplication, significance test, totals row or selector.
+Dashboard and static filters apply before grouped aggregation. Scenario caches
+include resolved metric definitions and reuse grouped query results.
+
+### KPICard
+
+```python
+KPICard("Total quotes", metric="quotes")
+KPICard("NIPQ", metric="nipq", title="Net income per quote")
+```
+
+Each card requests one overall metric under dashboard/static filters, including
+metric scopes. The label uses the resolved metric alias unless title overrides
+it. Common Python-compatible numeric metric formats are honoured; unsupported
+D3-only formats fall back to the value's native string. Null is an em dash. Cards
+use Streamlit metrics and work in PlotGroup, without deltas, baselines or trends.
+`data()` returns the one-row analytical frame.
+
+### DoubleLiftPlot
+
+```python
+DoubleLiftPlot("Candidate versus current", actual="observed_rate",
+               base_prediction="current_prediction",
+               candidate_prediction="candidate_prediction",
+               exposure="exposure", ranking="ratio", buckets=10)
+```
+
+Actual and predictions must be paired numeric per-unit source columns on each
+row. Exposure is optional (default weight 1). Output is exposure-weighted actual,
+base and candidate means in the original units, with no automatic calibration,
+normalisation, deduplication or model pairing. Prepare paired columns upstream.
+
+`ranking="ratio"` sorts ascending by candidate/base and requires base > 0 and
+candidate >= 0. `ranking="difference"` sorts ascending by candidate-base and
+permits negative predictions; no shifting is applied. Rows with null/non-finite
+inputs, non-positive weights or undefined/non-finite scores are excluded. Shared
+and static filters apply first; scoped predicates are rejected.
+
+Each distinct score forms an indivisible exposure block. The block's cumulative
+exposure midpoint determines its 1-based bucket, so ties are never split and
+buckets may be empty or imperfectly balanced. Only occupied buckets are returned,
+in bucket order, with `bucket`, `score_min`, `score_max`, `row_count`, `exposure`,
+`actual`, `base_prediction` and `candidate_prediction`. Muted grey bars show bucket exposure on the left axis (row counts when no
+exposure column is supplied). Three line traces on the right axis show means,
+with score/count/exposure context in hover. customise runs after the whole
+figure is built. No confidence intervals or extra grouping are added.
+
+`engine.double_lift(...)` returns DoubleLiftResult with `buckets` (Polars frame)
+and `diagnostics` (dictionary). `plot.data()` returns buckets;
+`plot.diagnostics()` returns diagnostics. `figure_from_data(frame, metrics=None,
+diagnostics=None)` accepts already aggregated data, and figure metadata stores
+provided diagnostics. Streamlit rendering also shows a diagnostic caption.
+
+Diagnostics include total/eligible/excluded row counts, eligible exposure,
+`total_known_exposure`, `excluded_known_exposure`, `unknown_exposure_rows` and
+`non_positive_exposure_rows`. Known exposure totals include all finite weights,
+including zero/negative excluded weights; unknown/non-finite weights are counted
+separately and never folded into an exposure total. Row and exposure totals refer
+to the population after shared/static filtering. Empty populations retain zero
+counts/exposure diagnostics and empty traces.
+
+Double-lift caches depend on source columns, filters, ranking and bucket count,
+not metric definitions. Dataset refresh/version changes invalidate all analytical
+caches. Cached results are copied on return, including diagnostics.
+
+### Analytical display benchmark
+
+The million-row smoke benchmark checks heatmap exposure totals and cell bounds,
+double-lift eligible row/exposure conservation, weighted-mean equivalence to direct
+DuckDB totals, cache reuse and aggregate-only figure payloads. A local 12 November
+2026 run produced 84 heatmap cells (about 13 KB) and ten double-lift buckets (about
+11 KB), taking approximately 0.045 s and 0.040 s respectively. These synthetic,
+warm-cache runs do not establish production capacity.
+
+Time-series annotations and other existing-plot enhancements remain the next
+separately specified wave. More convincing synthetic datasets and battle testing
+across data shapes/objectives follow that wave; neither is implemented here.
+
+
+### One-way Other visibility control
+
+The former `other_control` widget toggle and `show_other` plot setting have been
+replaced by `display_others=True`. It controls whether the synthetic Other bucket
+is included, and never creates plot-owned widgets. To expose it to viewers:
+
+```python
+others = Control("display_others", "checkbox", True, label="Display others")
+# Register ControlGroup("display", others) in Dashboard.controls.
+plot = OneWayPlot("Products", x="product", bar="quotes", y="nipq",
+                  display_others=others)
+```
+
+The demo shares this control across both one-way plots in the Display group.
+Changes take effect on Apply settings. Grouped lines, shared bars and plot-derived
+tables use the same applied setting. Engine.one_way, BarPlot and HeatmapPlot keep
+their existing `show_other` argument; only the OneWayPlot API changes.

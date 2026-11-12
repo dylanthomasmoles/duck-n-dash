@@ -2,7 +2,14 @@
 from dataclasses import dataclass
 
 from .models import Predicate, Control, resolve_controls
-from .plots import XYPlot, TimeSeriesPlot, OneWayPlot, BarPlot, HistogramPlot, BoxPlot
+from .plots import XYPlot, TimeSeriesPlot, OneWayPlot, BarPlot, HistogramPlot, BoxPlot, HeatmapPlot, DoubleLiftPlot
+from .displays import DataTable, ScenarioTable, KPICard
+
+
+_DISPLAY_TYPES = (XYPlot, TimeSeriesPlot, OneWayPlot, BarPlot, HistogramPlot, BoxPlot,
+                  HeatmapPlot, DoubleLiftPlot, DataTable, ScenarioTable, KPICard)
+Display = (XYPlot | TimeSeriesPlot | OneWayPlot | BarPlot | HistogramPlot | BoxPlot |
+           HeatmapPlot | DoubleLiftPlot | DataTable | ScenarioTable | KPICard)
 
 
 def _collection(value, item_type, argument):
@@ -175,19 +182,18 @@ class ControlGroup:
 class PlotGroup:
     """An ordered set of plots laid out in full-width Streamlit rows."""
     name: str
-    plots: XYPlot | TimeSeriesPlot | OneWayPlot | BarPlot | HistogramPlot | BoxPlot | list | tuple
+    plots: Display | list[Display] | tuple[Display, ...]
     max_columns: int = 2
     title: str | None = None
 
     def __post_init__(self):
-        plot_types = (XYPlot, TimeSeriesPlot, OneWayPlot, BarPlot, HistogramPlot, BoxPlot)
-        self.plots = (self.plots,) if isinstance(self.plots, plot_types) else tuple(self.plots)
+        self.plots = (self.plots,) if isinstance(self.plots, _DISPLAY_TYPES) else tuple(self.plots)
         self.validate()
 
     def validate(self):
         if isinstance(self.max_columns, bool) or not isinstance(self.max_columns, int) or self.max_columns < 1:
             raise ValueError("PlotGroup.max_columns must be a positive integer")
-        if any(not isinstance(p, (XYPlot, TimeSeriesPlot, OneWayPlot, BarPlot, HistogramPlot, BoxPlot)) for p in self.plots):
+        if any(not isinstance(p, _DISPLAY_TYPES) for p in self.plots):
             raise TypeError("PlotGroup.plots must contain only supported plot objects; nested groups are not supported")
 
     def render(self, render_plot, *, selected):
@@ -266,12 +272,12 @@ class Dashboard:
                 engine.refresh()
             applied = tuple(p for group in self.filters for p in group.render(engine, key=f"{self.name}:filter:{group.name}"))
             names = [p.name for p in plots]
-            selected = st.multiselect("Plots", names, default=names, key=f"{self.name}:plots")
+            selected = st.multiselect("Displays", names, default=names, key=f"{self.name}:plots")
         from dataclasses import replace
         visible = [p for p in plots if p.name in selected]
         queries, batches = {}, {}
         for plot in visible:
-            if isinstance(plot, (XYPlot, TimeSeriesPlot)):
+            if isinstance(plot, (XYPlot, TimeSeriesPlot, KPICard)) or (isinstance(plot, DataTable) and plot.source_plot is None):
                 query = plot.query
                 queries[plot.name] = query
                 effective = replace(query, filters=applied + query.filters)
@@ -283,7 +289,7 @@ class Dashboard:
             engine.query(query)
 
         def render_plot(plot):
-            kwargs = {"query": queries[plot.name]} if isinstance(plot, (XYPlot, TimeSeriesPlot)) else {}
+            kwargs = {"query": queries[plot.name]} if plot.name in queries else {}
             plot.render(engine, applied, key=f"{self.name}:plot:{plot.name}", **kwargs)
 
         for item in layout:

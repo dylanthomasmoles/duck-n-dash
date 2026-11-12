@@ -98,6 +98,25 @@ class GroupedOneWayTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.engine.one_way('product', 'quotes', group_by=('missing',))
 
+    def test_display_others_defaults_and_applied_control(self):
+        from dashboard_engine import Control, DataTable
+        from dashboard_engine.models import resolve_controls
+        others = Control('others', 'checkbox', True)
+        source = OneWayPlot('Controlled', 'product', 'quotes', y='conversion',
+                            levels=('Home',), group_by='model', shared_bars=True,
+                            display_others=others)
+        shown = resolve_controls(source, {'others': True})
+        hidden = resolve_controls(source, {'others': False})
+        self.assertTrue(any(shown.data(self.engine)['is_other']))
+        self.assertFalse(any(hidden.data(self.engine)['is_other']))
+        self.assertIn('Other', shown.figure(self.engine).layout.xaxis.ticktext)
+        self.assertNotIn('Other', hidden.figure(self.engine).layout.xaxis.ticktext)
+        self.assertEqual(sum(hidden.figure(self.engine).data[0].y), 32)
+        self.assertFalse(any(DataTable.from_plot('Data', hidden).data(self.engine)['is_other']))
+        self.assertIs(OneWayPlot('Default', 'product', 'quotes').display_others, True)
+        with self.assertRaises(TypeError):
+            OneWayPlot('Removed', 'product', 'quotes', other_control=True)
+
 
 if __name__ == '__main__':
     unittest.main()

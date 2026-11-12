@@ -6,17 +6,25 @@ import streamlit as st
 from dashboard_engine import (
     BinSpec, Dashboard, Dataset, Filter, FilterGroup, Metric, DerivedMetric, OneWayPlot,
     XYPlot, TimeSeriesPlot, RollingMetric, CalendarWindow, Control, ControlGroup, PlotGroup, BarPlot, HistogramPlot, BoxPlot,
+    HeatmapPlot, DoubleLiftPlot, DataTable, ScenarioTable, KPICard, QuerySpec,
 )
 
 
 def build_dashboard():
     dataset = Dataset(str(Path(__file__).parent / "data" / "quotes.parquet"),
-                      time_column="date", missing_dates="no_activity")
+                      time_column="date", missing_dates="no_activity",
+                      preparation_sql="""
+                          SELECT *, net_income / NULLIF(quotes, 0) AS actual_response,
+                              planned_income / NULLIF(quotes, 0) AS current_prediction,
+                              planned_income / NULLIF(quotes, 0) * (1 + (age - 45) / 1000.0) AS candidate_prediction
+                          FROM source
+                      """)
 
     nipq = DerivedMetric("nipq", "income / NULLIF(quotes, 0)", "Net income / quote", ".2f")
     rolling_days = Control("rolling_days", "number", 7, label="Rolling days")
     display_grain = Control("display_grain", "selectbox", "daily",
                             options=("daily", "weekly", "monthly", "annually"))
+    display_others = Control("display_others", "checkbox", True, label="Display others")
     metrics = (
         Metric("quotes", "SUM(quotes)", "Quotes", ",.0f", additive=True),
         Metric("income", "SUM(net_income)", "Net income", ",.0f", additive=True),
@@ -27,6 +35,10 @@ def build_dashboard():
 
     customer_filters = FilterGroup(name="Customer", filters=(Filter("age", label="Age", widget='numeric_range'),), title='Customer Filters')
 
+    rolling_trend = TimeSeriesPlot("NIPQ and rolling average", x="date", y=("nipq", "nipq_rolling"), grain=display_grain,
+                    customise=lambda fig: fig.update_traces(mode="lines", line_shape="spline",
+                                                          selector=lambda trace: trace.name.startswith("Net income / quote · ")))
+
     return Dashboard(
         "Pricing dashboard engine", dataset, metrics,
         filters=(
@@ -35,20 +47,18 @@ def build_dashboard():
             customer_filters,
         ),
         controls=(ControlGroup("smoothing", rolling_days, title="Smoothing"),
-                  ControlGroup("display", display_grain, title="Display")),
+                  ControlGroup("display", (display_grain, display_others), title="Display")),
         plots=(
             PlotGroup("Trading trends", (
                 TimeSeriesPlot("Income per quote", y=("nipq", "planned_nipq"), grain="weekly"),
-                TimeSeriesPlot("NIPQ and rolling average", x="date", y=("nipq", "nipq_rolling"), grain=display_grain,
-                    customise=lambda fig: fig.update_traces(mode="lines", line_shape="spline",
-                                                          selector=lambda trace: trace.name.startswith("Net income / quote · "))),
+                rolling_trend,
                 XYPlot("Dylans Test Plot A", x="age", y="quotes"),
                 XYPlot("Dylans Test Plot B", x="age", y="quotes"),
                 XYPlot("Dylans Test Plot C", x="age", y="quotes"),
             ), max_columns=3),
             PlotGroup("Factor diagnostics", (
-                OneWayPlot("Product one-way", x="product", bar="quotes", y="nipq", other_control=True),
-                OneWayPlot("Age one-way", x="age", bar="quotes", y=("nipq", "planned_nipq"), bins=BinSpec(n=10), group_by=("product",), shared_bars=True),
+                OneWayPlot("Product one-way", x="product", bar="quotes", y="nipq", display_others=display_others, max_categories=2),
+                OneWayPlot("Age one-way", x="age", bar="quotes", y=("nipq", "planned_nipq"), bins=BinSpec(n=10), group_by=("product",), shared_bars=True, display_others=display_others),
             ), max_columns=2),
             PlotGroup("Distributions", (
                 BarPlot("Quote volume by age", x="age", y="quotes", bins=BinSpec(n=10), group_by="product"),
@@ -56,6 +66,19 @@ def build_dashboard():
                               normalization="probability_density", marginal="box"),
                 BoxPlot("Age summaries by channel", x="age", group_by="channel"),
             ), max_columns=2),
+            PlotGroup("Analytical displays", (
+                KPICard("Total quotes", metric="quotes"),
+                KPICard("Overall NIPQ", metric="nipq"),
+                DataTable("Weekly trading", query=QuerySpec(("quotes", "nipq"), grain="weekly")),
+                DataTable.from_plot("Rolling trend data", rolling_trend),
+                ScenarioTable("Products versus Home", scenario_column="product", base="Home",
+                              metrics=("quotes", "nipq"), group_by="channel"),
+                HeatmapPlot("NIPQ by age and channel", x="age", y="channel", z="nipq",
+                            x_bins=BinSpec(n=5), rank_by="quotes", hover_metrics=("quotes",)),
+                DoubleLiftPlot("Illustrative paired predictions", actual="actual_response",
+                               base_prediction="current_prediction", candidate_prediction="candidate_prediction",
+                               exposure="quotes", buckets=4),
+            ), max_columns=1),
         ),
     )
 

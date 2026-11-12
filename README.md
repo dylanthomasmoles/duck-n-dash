@@ -110,6 +110,36 @@ Explicit edges exclude observations outside their range; box margins still
 summarise all eligible filtered observations. Automatic histogram tails use finite
 source bounds. See the guide for bins, normalization and prepared-frame APIs.
 
+## Heatmaps, tables, KPI cards and double lift
+
+```python
+from dashboard_engine import HeatmapPlot, DataTable, ScenarioTable, KPICard, DoubleLiftPlot, QuerySpec
+
+# Each display works standalone or inside PlotGroup.
+HeatmapPlot("NIPQ by age and channel", x="age", y="channel", z="nipq",
+            x_bins=BinSpec(n=5), rank_by="quotes", hover_metrics=("quotes",))
+DataTable("Weekly trading", query=QuerySpec(("quotes", "nipq"), grain="weekly"))
+DataTable.from_plot("Rolling values", rolling_trend)
+ScenarioTable("Models versus base", scenario_column="rating_version", base="current",
+              metrics=("quotes", "nipq"), group_by="product")
+KPICard("Total quotes", metric="quotes")
+DoubleLiftPlot("Paired models", actual="observed_rate", base_prediction="current_prediction",
+               candidate_prediction="candidate_prediction", exposure="exposure")
+```
+
+The sidebar now selects **Displays**. Every plot also exposes `data(engine, filters)`
+for its primary Polars result, so a table can reuse a hidden source plot's data.
+Independent tables/KPIs share compatible query batches. Heatmaps aggregate original
+rows after mapping both axes. Scenario comparisons preserve null grouping keys.
+Double lift uses paired per-unit predictions, exposure-weighted means and tied
+score blocks; it reports exclusions and unknown exposure separately. It supports
+ratio or difference ranking without automatic calibration or pairing.
+
+See the [usage guide](docs/dashboard-engine.md#analytical-displays-and-plot-data)
+for APIs, formatting, diagnostics and limitations. The demo's paired predictions
+are illustrative preparation-SQL columns; realistic synthetic-data battle testing
+and the next plot-enhancement wave remain deferred.
+
 ## Local Python environment
 
 The project targets Python 3.12 (`.python-version` and `pyproject.toml`). Use uv's
@@ -133,7 +163,11 @@ uv sync --locked
 On 12 November 2026, the local environment was rebuilt because its interpreter
 under `/tmp/pricing-python` had lost its standard library. The repaired `.venv`
 uses uv's persistent managed Python 3.12.12. No dependency or lockfile changes
-were needed. The standard uv test command passes all 73 tests; the million-row
+were needed. The standard uv test command passes all 86 tests; the million-row
 benchmark verifies fixed/control result equivalence, connection/cache reuse and
-bounded histogram/box payloads.
+bounded histogram/box, heatmap and double-lift payloads.
 Streamlit startup and its local health endpoint were also verified.
+
+OneWayPlot uses `display_others=True` for Other visibility. Bind it to a checkbox
+Control in an applied ControlGroup to expose the setting; plots no longer create
+their own Show Other checkbox. The demo shares this setting across one-way plots.

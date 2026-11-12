@@ -16,7 +16,7 @@ import duckdb
 from polars.testing import assert_frame_equal
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from dashboard_engine import Dataset, DuckDBEngine, Metric, QuerySpec, RollingMetric, CalendarWindow, Control, BinSpec, HistogramPlot, BoxPlot
+from dashboard_engine import Dataset, DuckDBEngine, Metric, QuerySpec, RollingMetric, CalendarWindow, Control, BinSpec, HistogramPlot, BoxPlot, HeatmapPlot, DoubleLiftPlot
 from dashboard_engine.models import resolve_controls
 
 
@@ -35,7 +35,10 @@ def main():
                 hash(i + 1) AS payload1, hash(i + 2) AS payload2,
                 hash(i + 3) AS payload3, hash(i + 4) AS payload4
                 FROM range({args.rows}) t(i)) TO '{path}' (FORMAT PARQUET)""")
-        dataset = Dataset(str(path), time_column='day', missing_dates='no_activity')
+        dataset = Dataset(str(path), time_column='day', missing_dates='no_activity',
+                          preparation_sql='''SELECT *, 10.0::DOUBLE AS current_prediction,
+                              8.0 + CAST(payload1 % 41 AS DOUBLE)/10 AS candidate_prediction,
+                              CAST(payload2 % 5 + 1 AS DOUBLE) AS exposure FROM source''')
         metrics = (Metric('quotes', 'SUM(quotes)', additive=True),
                    Metric('nipq', 'SUM(income)/NULLIF(SUM(quotes),0)'),
                    RollingMetric('quotes', CalendarWindow(periods=28)),
@@ -116,12 +119,53 @@ def main():
                                  histogram_rows=histogram.height, box_rows=boxes.height,
                                  marginal_figure_json_bytes=len(figure.to_json().encode('utf-8')))
 
+        with DuckDBEngine(dataset, metrics) as engine:
+            heatmap = HeatmapPlot('Income by segment', 'income', 'segment', 'nipq',
+                                  x_bins=BinSpec(n=10), rank_by='quotes', hover_metrics=('quotes',))
+            start = perf_counter()
+            cells = heatmap.data(engine)
+            heatmap_seconds = perf_counter() - start
+            assert cells['quotes'].sum() == args.rows
+            assert cells.height <= 12 * min(args.rows, 7)
+            heat_figure = heatmap.figure_from_data(cells, engine.metrics)
+            lift = DoubleLiftPlot('Paired predictions', 'income', 'current_prediction', 'candidate_prediction',
+                                  exposure='exposure', buckets=10)
+            start = perf_counter()
+            result = engine.double_lift('income', 'current_prediction', 'candidate_prediction', exposure='exposure')
+            lift_seconds = perf_counter() - start
+            assert result.diagnostics['eligible_rows'] == args.rows
+            assert result.diagnostics['excluded_rows'] == 0
+            assert result.buckets['row_count'].sum() == args.rows
+            assert result.buckets.height <= 10
+            totals = engine._connection.sql('''SELECT sum(exposure) AS exposure,
+                sum(income*exposure)/sum(exposure) AS actual,
+                sum(current_prediction*exposure)/sum(exposure) AS base_prediction,
+                sum(candidate_prediction*exposure)/sum(exposure) AS candidate_prediction FROM prepared''').pl().row(0, named=True)
+            from math import isclose
+            assert isclose(result.buckets['exposure'].sum(), totals['exposure'], rel_tol=1e-10)
+            for column in ('actual', 'base_prediction', 'candidate_prediction'):
+                mean = sum(row[column] * row['exposure'] for row in result.buckets.to_dicts()) / totals['exposure']
+                assert isclose(mean, totals[column], rel_tol=1e-10)
+            lift_figure = lift.figure_from_data(result.buckets, diagnostics=result.diagnostics)
+            assert sum(len(trace.x) for trace in lift_figure.data) <= 40
+            assert list(lift_figure.data[0].y) == result.buckets['exposure'].to_list()
+            start = perf_counter()
+            assert_frame_equal(heatmap.data(engine), cells)
+            assert_frame_equal(lift.data(engine), result.buckets)
+            analytical_displays = dict(heatmap_seconds=round(heatmap_seconds, 6),
+                                       double_lift_seconds=round(lift_seconds, 6),
+                                       cached_seconds=round(perf_counter()-start, 6),
+                                       heatmap_cells=cells.height, double_lift_buckets=result.buckets.height,
+                                       heatmap_json_bytes=len(heat_figure.to_json().encode('utf-8')),
+                                       double_lift_json_bytes=len(lift_figure.to_json().encode('utf-8')))
+
         single = session()
         start = perf_counter()
         with ThreadPoolExecutor(max_workers=3) as pool:
             concurrent = list(pool.map(session, range(3)))
         print(json.dumps(dict(source_rows=args.rows, parquet_bytes=path.stat().st_size,
                               single_session=single, control_comparison=control_comparison, distributions=distributions,
+                              analytical_displays=analytical_displays,
                               concurrent_sessions=concurrent,
                               concurrent_elapsed_seconds=round(perf_counter()-start, 4),
                               process_peak_rss_native_units=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss), indent=2))

@@ -92,17 +92,20 @@ Dashboard('Mixed', Dataset('data/quotes.parquet', time_column='date'),
     def test_hidden_grouped_one_way_is_not_queried_and_widgets_keep_keys(self):
         script = '''
 from dashboard_engine import *
+others = Control('others', 'checkbox', True)
 Dashboard('Widgets', Dataset('data/quotes.parquet'), (Metric('quotes', 'SUM(quotes)'),),
+ controls=ControlGroup('display', others),
  plots=(PlotGroup('oneways', (
-    OneWayPlot('A', x='product', bar='quotes', other_control=True),
-    OneWayPlot('B', x='channel', bar='quotes', other_control=True),
+    OneWayPlot('A', x='product', bar='quotes', display_others=others),
+    OneWayPlot('B', x='channel', bar='quotes', display_others=others),
  )) ,)).render()
 '''
         app = AppTest.from_string(script).run()
-        app.checkbox(key='Widgets:plot:B:other').set_value(False).run()
+        app.checkbox(key='Widgets:control:display:others').set_value(False)
+        app.button(key='FormSubmitter:Widgets:control:display:form-Apply settings').click().run()
         app.multiselect(key='Widgets:plots').set_value(['B']).run()
         self.assertFalse(app.exception)
-        self.assertFalse(app.checkbox(key='Widgets:plot:B:other').value)
+        self.assertFalse(app.checkbox(key='Widgets:control:display:others').value)
         self.assert_layout(app, [1])
         with patch.object(DuckDBEngine, 'one_way', side_effect=AssertionError('Hidden one-way queried')):
             app.multiselect(key='Widgets:plots').set_value([]).run()

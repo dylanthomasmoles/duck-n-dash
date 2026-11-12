@@ -58,7 +58,7 @@ class StreamlitTests(unittest.TestCase):
         app.button(key="FormSubmitter:Pricing dashboard engine:filter:products:form-Apply filters").click().run()
         after = self.chart_values(app)
         self.assertNotEqual(before, after)
-        self.assertEqual(len(after), 8)
+        self.assertEqual(len(after), len(before))
         app.multiselect[2].set_value(["Product one-way"]).run()
         self.assertEqual(len(app.get("plotly_chart")), 1)
         self.assertFalse(app.exception)

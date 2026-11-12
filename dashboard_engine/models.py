@@ -216,3 +216,13 @@ class BinSpec:
             raise ValueError("Bin labels must be unique")
         if "Outside bins" in self.labels:
             raise ValueError("Outside bins is a reserved bin label")
+
+
+@dataclass(frozen=True)
+class DoubleLiftResult:
+    """Aggregate buckets plus population diagnostics; no source observations."""
+    buckets: Any
+    diagnostics: dict
+
+    def clone(self):
+        return DoubleLiftResult(self.buckets.clone(), dict(self.diagnostics))
