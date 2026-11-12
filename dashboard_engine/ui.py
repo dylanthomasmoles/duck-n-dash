@@ -2,6 +2,7 @@
 from dataclasses import dataclass
 
 from .models import Predicate, Control, resolve_controls
+from .plots import XYPlot, TimeSeriesPlot, OneWayPlot
 
 
 def _collection(value, item_type, argument):
@@ -167,17 +168,61 @@ class ControlGroup:
         return st.session_state[state_key]
 
 
+@dataclass
+class PlotGroup:
+    """An ordered set of plots laid out in full-width Streamlit rows."""
+    name: str
+    plots: XYPlot | TimeSeriesPlot | OneWayPlot | list | tuple
+    max_columns: int = 2
+    title: str | None = None
+
+    def __post_init__(self):
+        plot_types = (XYPlot, TimeSeriesPlot, OneWayPlot)
+        self.plots = (self.plots,) if isinstance(self.plots, plot_types) else tuple(self.plots)
+        self.validate()
+
+    def validate(self):
+        if isinstance(self.max_columns, bool) or not isinstance(self.max_columns, int) or self.max_columns < 1:
+            raise ValueError("PlotGroup.max_columns must be a positive integer")
+        if any(not isinstance(p, (XYPlot, TimeSeriesPlot, OneWayPlot)) for p in self.plots):
+            raise TypeError("PlotGroup.plots must contain only XYPlot, TimeSeriesPlot or OneWayPlot objects; nested groups are not supported")
+
+    def render(self, render_plot, *, selected):
+        import streamlit as st
+        visible = [plot for plot in self.plots if plot.name in selected]
+        if not visible:
+            return
+        st.subheader(self.title or self.name)
+        for start in range(0, len(visible), self.max_columns):
+            row = visible[start:start + self.max_columns]
+            for column, plot in zip(st.columns(len(row)), row):
+                with column:
+                    render_plot(plot)
+
+
 class Dashboard:
     def __init__(self, name, dataset, metrics, *, filters=(), plots=(), controls=(), engine_options=None):
         self.name, self.dataset = name, dataset
-        self.metrics, self.filters, self.plots = tuple(metrics), _collection(filters, FilterGroup, "Dashboard.filters"), tuple(plots)
+        self.metrics = tuple(metrics)
+        self.filters = _collection(filters, FilterGroup, "Dashboard.filters")
+        self.plots = (plots,) if isinstance(plots, PlotGroup) else tuple(plots)
         self.controls = _collection(controls, ControlGroup, "Dashboard.controls")
         self.engine_options = engine_options or {}
         self.validate()
 
+    @property
+    def leaf_plots(self):
+        """Plots in author order, regardless of their layout container."""
+        return tuple(plot for item in self.plots
+                     for plot in (item.plots if isinstance(item, PlotGroup) else (item,)))
+
     def validate(self):
         from collections import Counter
-        for kind, definitions in (("filter group", self.filters), ("plot", self.plots),
+        for item in self.plots:
+            if isinstance(item, PlotGroup):
+                item.validate()
+        for kind, definitions in (("filter group", self.filters), ("plot", self.leaf_plots),
+                                  ("plot group", tuple(p for p in self.plots if isinstance(p, PlotGroup))),
                                   ("control group", self.controls),
                                   ("control", tuple(c for g in self.controls for c in g.controls))):
             if any(not isinstance(d.name, str) or not d.name.strip() for d in definitions):
@@ -198,7 +243,9 @@ class Dashboard:
                 for group in self.controls:
                     values.update(group.render(key=f"{self.name}:control:{group.name}"))
         metrics = resolve_controls(self.metrics, values)
-        plots = resolve_controls(self.plots, values)
+        layout = resolve_controls(self.plots, values)
+        plots = tuple(plot for item in layout
+                      for plot in (item.plots if isinstance(item, PlotGroup) else (item,)))
 
         # Cache per browser session, never share mutable DuckDB connections across viewers.
         resource_key = f"dashboard:{self.name}:engine"
@@ -218,7 +265,6 @@ class Dashboard:
             names = [p.name for p in plots]
             selected = st.multiselect("Plots", names, default=names, key=f"{self.name}:plots")
         from dataclasses import replace
-        from .plots import XYPlot, TimeSeriesPlot
         visible = [p for p in plots if p.name in selected]
         queries, batches = {}, {}
         for plot in visible:
@@ -232,6 +278,13 @@ class Dashboard:
                     (existing_query.metrics if existing_query else ()) + effective.metrics)))
         for query in batches.values():
             engine.query(query)
-        for plot in visible:
+
+        def render_plot(plot):
             kwargs = {"query": queries[plot.name]} if isinstance(plot, (XYPlot, TimeSeriesPlot)) else {}
             plot.render(engine, applied, key=f"{self.name}:plot:{plot.name}", **kwargs)
+
+        for item in layout:
+            if isinstance(item, PlotGroup):
+                item.render(render_plot, selected=selected)
+            elif item.name in selected:
+                render_plot(item)

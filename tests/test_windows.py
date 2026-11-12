@@ -184,7 +184,7 @@ Dashboard('Rolling UI', Dataset({str(self.path)!r}, time_column='quote_date', mi
         dashboard = build_dashboard()
         values = {c.name: c.default for g in dashboard.controls for c in g.controls}
         with DuckDBEngine(dashboard.dataset, resolve_controls(dashboard.metrics, values)) as engine:
-            figure = resolve_controls(dashboard.plots[1], values).figure(engine)
+            figure = resolve_controls(dashboard.leaf_plots[1], values).figure(engine)
             self.assertEqual([t.mode for t in figure.data], ['lines+markers', 'lines'])
             self.assertEqual(figure.data[1].line.shape, 'spline')
             self.assertNotEqual(figure.data[0].name, figure.data[1].name)

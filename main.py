@@ -5,7 +5,7 @@ import streamlit as st
 
 from dashboard_engine import (
     BinSpec, Dashboard, Dataset, Filter, FilterGroup, Metric, OneWayPlot,
-    XYPlot, TimeSeriesPlot, RollingMetric, CalendarWindow, Control, ControlGroup,
+    XYPlot, TimeSeriesPlot, RollingMetric, CalendarWindow, Control, ControlGroup, PlotGroup,
 )
 
 
@@ -36,12 +36,16 @@ def build_dashboard():
         controls=(ControlGroup("smoothing", rolling_days, title="Smoothing"),
                   ControlGroup("display", display_grain, title="Display")),
         plots=(
-            TimeSeriesPlot("Income per quote", y=("nipq", "planned_nipq"), grain="weekly"),
-            TimeSeriesPlot("NIPQ and rolling average", x="date", y=("nipq", "nipq_rolling"), grain=display_grain,
-                   customise=lambda fig: fig.update_traces(mode="lines", line_shape="spline",
+            PlotGroup("Trading trends", (
+                TimeSeriesPlot("Income per quote", y=("nipq", "planned_nipq"), grain="weekly"),
+                TimeSeriesPlot("NIPQ and rolling average", x="date", y=("nipq", "nipq_rolling"), grain=display_grain,
+                    customise=lambda fig: fig.update_traces(mode="lines", line_shape="spline",
                                                           selector=lambda trace: trace.name.startswith("Net income / quote · "))),
-            OneWayPlot("Product one-way", x="product", bar="quotes", y="nipq", other_control=True),
-            OneWayPlot("Age one-way", x="age", bar="quotes", y=("nipq", "planned_nipq"), bins=BinSpec(n=10), group_by=("product",), shared_bars=True),
+            ), max_columns=2),
+            PlotGroup("Factor diagnostics", (
+                OneWayPlot("Product one-way", x="product", bar="quotes", y="nipq", other_control=True),
+                OneWayPlot("Age one-way", x="age", bar="quotes", y=("nipq", "planned_nipq"), bins=BinSpec(n=10), group_by=("product",), shared_bars=True),
+            ), max_columns=2),
             XYPlot("Dylans Test Plot", x="age", y="quotes"),
         ),
     )

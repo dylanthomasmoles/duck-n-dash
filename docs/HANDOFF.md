@@ -1,7 +1,7 @@
 # Dashboard engine — project handoff
 
 Current checkpoint: 12 November 2026. The agreed controls and plot-split phase
-has been implemented. The user has authorised project changes, environment repairs
+and subsequent Streamlit plot-group layouts have been implemented. The user has authorised project changes, environment repairs
 and documentation updates; the earlier discussion-only instruction no longer
 applies. Further feature work should follow the user's next request.
 
@@ -26,7 +26,12 @@ applies. Further feature work should follow the user's next request.
   the engine; no analytical rollback is implemented.
 - The demo and usage guide show the new API. The pre-existing age-versus-quotes
   test plot remains in main.py. Existing README and handoff content was retained.
-- Generic figures, plot grids and Cloud Run/deployment changes remain deferred.
+- `PlotGroup(name, plots, max_columns=2, title=None)` now provides Streamlit grids.
+  Dashboard.plots can mix groups and standalone plots. Visible members repack in
+  author order; each row fills its width, including incomplete rows. Empty groups
+  disappear. Individual plot selection, widget keys and cross-group query batching
+  are preserved. Nested groups are not supported.
+- Generic figures and Cloud Run/deployment changes remain deferred.
 
 ## Environment and validation
 
@@ -45,7 +50,7 @@ uv run --locked python scripts/benchmark.py --rows 1000000
 uv run --locked streamlit run main.py
 ```
 
-The test suite contains 57 passing tests, covering control resolution/widgets,
+The test suite contains 62 passing tests, covering control resolution/widgets,
 independent group application, session isolation, error recovery, engine lifetime,
 cache reuse and existing analytical behaviours. The million-row benchmark passes
 fixed/control equivalence with floating-point tolerance and verifies same-connection

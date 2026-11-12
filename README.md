@@ -64,6 +64,28 @@ the charts. Draft edits do not affect calculations or other groups.
 bucketing. Use `TimeSeriesPlot` for dates, grain and reporting bounds. The former
 plot `controls` option has been removed. See the guide for migration and examples.
 
+## Plot groups and grids
+
+Mix standalone plots and ordered `PlotGroup` objects in `Dashboard.plots`:
+
+```python
+from dashboard_engine import PlotGroup, TimeSeriesPlot, OneWayPlot
+
+plots = (
+    PlotGroup("Trading", (
+        TimeSeriesPlot("Quotes", y="quotes"),
+        TimeSeriesPlot("Income", y="income"),
+        OneWayPlot("Product", x="product", bar="quotes"),
+    ), max_columns=2),
+)
+# Pass plots=plots to Dashboard.
+```
+
+Groups use Streamlit columns. Each row fills the width: five visible plots with
+`max_columns=3` produce a row of three followed by a row of two equal-width plots.
+Hiding individual plots repacks the group in author order. Empty groups disappear.
+Standalone plots remain full width. See the guide for details.
+
 ## Local Python environment
 
 The project targets Python 3.12 (`.python-version` and `pyproject.toml`). Use uv's
@@ -87,6 +109,6 @@ uv sync --locked
 On 12 November 2026, the local environment was rebuilt because its interpreter
 under `/tmp/pricing-python` had lost its standard library. The repaired `.venv`
 uses uv's persistent managed Python 3.12.12. No dependency or lockfile changes
-were needed. The standard uv test command passes all 57 tests; the million-row
+were needed. The standard uv test command passes all 62 tests; the million-row
 benchmark verifies fixed/control result equivalence and connection/cache reuse.
 Streamlit startup and its local health endpoint were also verified.

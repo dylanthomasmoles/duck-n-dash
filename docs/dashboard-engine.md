@@ -646,3 +646,55 @@ the equivalent control-resolved query, 0.000064 s for definition replacement,
 0.052 s for a changed-window query and 0.00069 s for switching back with cache
 reuse. Runs are sequential and affected by warm caches and timing variation;
 these numbers do not establish a speed advantage or production capacity.
+
+
+## PlotGroup: ordered Streamlit grids
+
+`PlotGroup(name, plots, max_columns=2, title=None)` arranges plot objects using
+Streamlit columns. Supply the group in `Dashboard.plots`, alongside other groups
+or standalone plots. A single PlotGroup is also accepted directly as the dashboard's
+`plots` argument. Within a group, `plots` accepts a single plot, list or tuple.
+Supported members are XYPlot, TimeSeriesPlot and OneWayPlot; nested groups are not
+supported. `max_columns` must be a positive integer.
+
+```python
+from dashboard_engine import PlotGroup
+
+Dashboard(
+    "Trading", source, metrics,
+    plots=(
+        PlotGroup("Trends", (
+            TimeSeriesPlot("Quote trend", y="quotes"),
+            TimeSeriesPlot("NIPQ trend", y="nipq"),
+        ), max_columns=2),
+        OneWayPlot("Product overview", x="product", bar="quotes", y="nipq"),
+        PlotGroup("Factors", (
+            OneWayPlot("Age", x="age", bar="quotes", bins=BinSpec(n=10)),
+            OneWayPlot("Channel", x="channel", bar="quotes"),
+            XYPlot("Quotes by premium", x="quoted_premium", y="quotes"),
+        ), max_columns=2, title="Factor diagnostics"),
+    ),
+).render()
+```
+
+The group heading uses `title` if supplied, otherwise `name`. Layout follows the
+author's order across groups and standalone plots, and within each group. The
+sidebar Plots selector lists individual plot names, not group names; its selection
+order does not reorder the dashboard.
+
+Only selected plots occupy cells. The group packs them into rows of at most
+`max_columns`, creating exactly as many equal-width columns as that row needs.
+For a maximum of three, five visible plots form rows of three and two; four form
+rows of three and one. A single remaining plot takes the full width. No empty
+placeholder cells remain. Hiding all members removes the group's heading and rows.
+
+Plot names must be unique across the entire dashboard, including grouped,
+standalone and hidden plots. Group names must be unique among groups. Existing
+plot keys remain based on the dashboard/plot name, so moving a visible plot to a
+new cell does not change its widget identity. Compatible XY/time-series queries
+still batch across group boundaries, and hidden plots do not query. The grid does
+not combine Plotly figures or change analytical calculations.
+
+Layout validation covers actual Streamlit column counts and equal widths,
+incomplete rows, visibility changes, author ordering, mixed plot types, stable
+widget keys, global names and query batching.
