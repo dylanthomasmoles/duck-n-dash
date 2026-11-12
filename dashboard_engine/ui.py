@@ -1,7 +1,7 @@
 """Streamlit orchestration; analytics live in engine.py."""
 from dataclasses import dataclass
 
-from .models import Predicate
+from .models import Predicate, Control, resolve_controls
 
 
 def _collection(value, item_type, argument):
@@ -128,16 +128,58 @@ class FilterGroup:
         return st.session_state.get(state_key, ())
 
 
+@dataclass
+class ControlGroup:
+    name: str
+    controls: Control | list[Control] | tuple[Control, ...]
+    title: str | None = None
+
+    def __post_init__(self):
+        self.controls = _collection(self.controls, Control, "ControlGroup.controls")
+
+    def render(self, *, key):
+        import streamlit as st
+        state_key = f"{key}:applied"
+        if state_key not in st.session_state:
+            st.session_state[state_key] = {c.name: c.default for c in self.controls}
+        st.subheader(self.title or self.name)
+        with st.form(f"{key}:form"):
+            draft = {}
+            for c in self.controls:
+                label = c.label or c.name.replace("_", " ").title()
+                kwargs = dict(key=f"{key}:{c.name}")
+                if c.widget == "selectbox":
+                    options = list(c.options or ())
+                    value = st.selectbox(label, options, index=options.index(c.default) if c.default in options else None, **kwargs)
+                elif c.widget == "multiselect":
+                    value = st.multiselect(label, list(c.options or ()), default=c.default, **kwargs)
+                elif c.widget == "number":
+                    value = st.number_input(label, value=c.default, **kwargs)
+                elif c.widget == "text":
+                    value = st.text_input(label, value=c.default, **kwargs)
+                elif c.widget == "checkbox":
+                    value = st.checkbox(label, value=c.default, **kwargs)
+                else:
+                    raise ValueError(f"Unknown control widget: {c.widget}")
+                draft[c.name] = value
+            if st.form_submit_button("Apply settings"):
+                st.session_state[state_key] = draft
+        return st.session_state[state_key]
+
+
 class Dashboard:
-    def __init__(self, name, dataset, metrics, *, filters=(), plots=(), engine_options=None):
+    def __init__(self, name, dataset, metrics, *, filters=(), plots=(), controls=(), engine_options=None):
         self.name, self.dataset = name, dataset
         self.metrics, self.filters, self.plots = tuple(metrics), _collection(filters, FilterGroup, "Dashboard.filters"), tuple(plots)
+        self.controls = _collection(controls, ControlGroup, "Dashboard.controls")
         self.engine_options = engine_options or {}
         self.validate()
 
     def validate(self):
         from collections import Counter
-        for kind, definitions in (("filter group", self.filters), ("plot", self.plots)):
+        for kind, definitions in (("filter group", self.filters), ("plot", self.plots),
+                                  ("control group", self.controls),
+                                  ("control", tuple(c for g in self.controls for c in g.controls))):
             if any(not isinstance(d.name, str) or not d.name.strip() for d in definitions):
                 raise ValueError(f"Every {kind} requires a nonempty name")
             duplicates = sorted(name for name, count in Counter(d.name.strip() for d in definitions).items() if count > 1)
@@ -149,30 +191,39 @@ class Dashboard:
         import streamlit as st
         from .engine import DuckDBEngine
 
+        st.title(self.name)
+        values = {}
+        if self.controls:
+            with st.expander("Analysis settings", expanded=False):
+                for group in self.controls:
+                    values.update(group.render(key=f"{self.name}:control:{group.name}"))
+        metrics = resolve_controls(self.metrics, values)
+        plots = resolve_controls(self.plots, values)
+
         # Cache per browser session, never share mutable DuckDB connections across viewers.
         resource_key = f"dashboard:{self.name}:engine"
-        signature = repr((self.dataset, self.metrics, self.engine_options))
+        signature = repr((self.dataset, self.engine_options))
         existing = st.session_state.get(resource_key)
         if existing is None or existing[0] != signature:
             if existing:
                 existing[1].close()
-            existing = (signature, DuckDBEngine(self.dataset, self.metrics, **self.engine_options))
+            existing = (signature, DuckDBEngine(self.dataset, metrics, **self.engine_options))
             st.session_state[resource_key] = existing
         engine = existing[1]
-        st.title(self.name)
+        engine.set_metrics(metrics)
         with st.sidebar:
             if st.button("Refresh data", key=f"{self.name}:refresh"):
                 engine.refresh()
             applied = tuple(p for group in self.filters for p in group.render(engine, key=f"{self.name}:filter:{group.name}"))
-            names = [p.name for p in self.plots]
+            names = [p.name for p in plots]
             selected = st.multiselect("Plots", names, default=names, key=f"{self.name}:plots")
         from dataclasses import replace
-        from .plots import XYPlot
-        visible = [p for p in self.plots if p.name in selected]
+        from .plots import XYPlot, TimeSeriesPlot
+        visible = [p for p in plots if p.name in selected]
         queries, batches = {}, {}
         for plot in visible:
-            if isinstance(plot, XYPlot):
-                query = plot.resolve_query(key=f"{self.name}:plot:{plot.name}")
+            if isinstance(plot, (XYPlot, TimeSeriesPlot)):
+                query = plot.query
                 queries[plot.name] = query
                 effective = replace(query, filters=applied + query.filters)
                 batch_key = repr(replace(effective, metrics=()))
@@ -182,5 +233,5 @@ class Dashboard:
         for query in batches.values():
             engine.query(query)
         for plot in visible:
-            kwargs = {"query": queries[plot.name]} if isinstance(plot, XYPlot) else {}
+            kwargs = {"query": queries[plot.name]} if isinstance(plot, (XYPlot, TimeSeriesPlot)) else {}
             plot.render(engine, applied, key=f"{self.name}:plot:{plot.name}", **kwargs)

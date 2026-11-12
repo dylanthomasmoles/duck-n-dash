@@ -19,42 +19,12 @@ class DuckDBEngine:
     def __init__(self, dataset: Dataset, metrics=(), *, cache_entries=64, threads=2,
                  memory_limit="512MB"):
         self.dataset = dataset
-        metrics = tuple(metrics)
-        if len({m.name for m in metrics}) != len(metrics):
-            raise ValueError("Metric names must be unique")
-        self.metrics = {}
-        def register(metric):
-            existing = self.metrics.get(metric.name)
-            if existing is not None:
-                if existing != metric:
-                    raise ValueError(f"Conflicting metric definitions: {metric.name}")
-                return
-            self.metrics[metric.name] = metric
-            if isinstance(metric, RollingMetric) and isinstance(metric.metric, Metric):
-                register(metric.metric)
-        for metric in metrics:
-            register(metric)
-        for name, metric in list(self.metrics.items()):
-            if isinstance(metric, RollingMetric):
-                source_name = metric.metric.name if isinstance(metric.metric, Metric) else metric.metric
-                source = self.metrics.get(source_name)
-                if source is None:
-                    raise ValueError(f"Unknown rolling source metric: {source_name}")
-                if isinstance(source, RollingMetric):
-                    raise ValueError("Rolling a rolling metric is not supported")
-                window = metric.window
-                description = (f"{window.periods}-{window.grain[:-1]} rolling" if isinstance(window, CalendarWindow)
-                               else f"{window.width:g}-unit rolling")
-                self.metrics[name] = replace(metric, metric=source_name,
-                    alias=metric.alias or f"{source.label} · {description}",
-                    format=metric.format if metric.format is not None else source.format,
-                    null_value=metric.null_value if metric.null_value is not None else source.null_value,
-                    additive=metric.additive if metric.additive is not None else source.additive)
+        self._lock = RLock()
+        self.set_metrics(metrics)
         self.cache_entries = cache_entries
         if cache_entries < 1:
             raise ValueError("cache_entries must be positive")
         self._cache = OrderedDict()
-        self._lock = RLock()
         self._connection = duckdb.connect(config={"threads": threads, "memory_limit": memory_limit})
         self._version = None
         self._scope_params = {}
@@ -64,6 +34,48 @@ class DuckDBEngine:
         except Exception:
             self._connection.close()
             raise
+
+    def set_metrics(self, metrics):
+        """Replace definitions while retaining connection, metadata and cached results."""
+        with self._lock:
+            registry = self._normalise_metrics(metrics)
+            if registry != getattr(self, "metrics", None):
+                self.metrics = registry
+
+    @staticmethod
+    def _normalise_metrics(metrics):
+        metrics = tuple(metrics)
+        if len({m.name for m in metrics}) != len(metrics):
+            raise ValueError("Metric names must be unique")
+        registry = {}
+        def register(metric):
+            existing = registry.get(metric.name)
+            if existing is not None:
+                if existing != metric:
+                    raise ValueError(f"Conflicting metric definitions: {metric.name}")
+                return
+            registry[metric.name] = metric
+            if isinstance(metric, RollingMetric) and isinstance(metric.metric, Metric):
+                register(metric.metric)
+        for metric in metrics:
+            register(metric)
+        for name, metric in list(registry.items()):
+            if isinstance(metric, RollingMetric):
+                source_name = metric.metric.name if isinstance(metric.metric, Metric) else metric.metric
+                source = registry.get(source_name)
+                if source is None:
+                    raise ValueError(f"Unknown rolling source metric: {source_name}")
+                if isinstance(source, RollingMetric):
+                    raise ValueError("Rolling a rolling metric is not supported")
+                window = metric.window
+                description = (f"{window.periods}-{window.grain[:-1]} rolling" if isinstance(window, CalendarWindow)
+                               else f"{window.width:g}-unit rolling")
+                registry[name] = replace(metric, metric=source_name,
+                    alias=metric.alias or f"{source.label} · {description}",
+                    format=metric.format if metric.format is not None else source.format,
+                    null_value=metric.null_value if metric.null_value is not None else source.null_value,
+                    additive=metric.additive if metric.additive is not None else source.additive)
+        return registry
 
     def __enter__(self):
         return self
@@ -425,8 +437,8 @@ class DuckDBEngine:
     def query(self, spec: QuerySpec):
         if not spec.metrics or len(set(spec.metrics)) != len(spec.metrics):
             raise ValueError("Request at least one metric, without duplicates")
-        key = ("query", repr(replace(spec, metrics=())), repr(self.metrics), spec.metrics)
         with self._lock:
+            key = ("query", repr(replace(spec, metrics=())), repr(self.metrics), spec.metrics)
             self._refresh()
             for cached_key, frame in list(self._cache.items()):
                 if cached_key[:3] == key[:3] and set(spec.metrics).issubset(cached_key[3]):
@@ -483,68 +495,69 @@ class DuckDBEngine:
 
     def one_way(self, factor, bar, lines=(), *, filters=(), bins=None,
                 levels=None, max_categories=20, show_other=True, group_by=()):
-        if max_categories < 1:
-            raise ValueError("max_categories must be positive")
-        group_by = (group_by,) if isinstance(group_by, str) else tuple(group_by)
-        if len(set(group_by)) != len(group_by):
-            raise ValueError("Duplicate grouping columns")
-        if factor in group_by or set(group_by).intersection(("category", "is_other", bar) + tuple(lines)):
-            raise ValueError("Grouping columns must differ from factor, metrics and output columns")
-        key = ("one_way", group_by, factor, bar, tuple(lines), repr(filters), bins,
-               tuple(levels) if levels is not None else None, max_categories, show_other, repr(self.metrics))
-        def compute():
-            self._set_scopes(filters)
-            c = self._column(factor)
-            groups = [self._column(column) for column in group_by]
-            where, params = self._where(filters)
-            bucket = f"CAST({c} AS VARCHAR)"
-            ordered = list(levels) if levels is not None else None
-            if ordered is not None and len(set(map(str, ordered))) != len(ordered):
-                raise ValueError("Category levels must be unique")
-            if bins:
-                edges = self.bin_edges(factor, bins)
-                cases, labels = [], []
-                if len(edges) == 1:
-                    labels = [str(edges[0])]
-                    cases = [f"WHEN {c} IS NOT NULL THEN ?"]
-                for i, (lo, hi) in enumerate(zip(edges, edges[1:])):
-                    label = bins.labels[i] if bins.labels else self._bin_label(factor, lo, hi, i == len(edges)-2)
-                    labels.append(label)
-                    op = "<=" if i == len(edges)-2 else "<"
-                    cases.append(f"WHEN {c} >= {lo} AND {c} {op} {hi} THEN ?".replace("-inf", "'-Infinity'::DOUBLE").replace(" inf", " 'Infinity'::DOUBLE"))
-                # Values outside explicit edges are retained as a named overflow bucket.
-                bucket = "CASE WHEN " + c + " IS NULL THEN NULL " + " ".join(cases) + " ELSE 'Outside bins' END"
-                if not cases:
-                    bucket = f"CASE WHEN {c} IS NULL THEN NULL ELSE 'Outside bins' END"
-                params = labels + params
-                ordered = labels + ["Outside bins", None]
-            sql = f"WITH rows AS (SELECT *, {bucket} AS __de_category FROM prepared WHERE {where})"
-            names = tuple(dict.fromkeys((bar,) + tuple(lines)))
-            # Rank on aggregates, but form Other from original rows before reaggregation.
-            if ordered is None:
-                rank_sql, rank_params = self._bind(sql + f" SELECT __de_category, {self._metric(bar)} AS __de_rank FROM rows GROUP BY 1 ORDER BY __de_rank DESC NULLS LAST, __de_category", params)
-                ranking = self._connection.sql(rank_sql, params=rank_params).fetchall()
-                ordered = [r[0] for r in ranking[:max_categories]]
-            string_levels = [str(v) for v in ordered if v is not None]
-            keep_null = None in ordered
-            membership = "__de_category IN (" + ",".join("?" for _ in string_levels) + ")" if string_levels else "FALSE"
-            if keep_null:
-                membership += " OR __de_category IS NULL"
-            sql += f", mapped AS (SELECT *, CASE WHEN {membership} THEN __de_category ELSE 'Other' END AS __de_label, NOT coalesce(({membership}), FALSE) AS __de_other FROM rows)"
-            params += string_levels + string_levels
-            selections = [f"{self._metric(m, fill=True)} AS {quote(m)}" for m in names]
-            sql += f" SELECT __de_label AS category, __de_other AS is_other, {', '.join(groups + selections)} FROM mapped"
-            if not show_other:
-                sql += " WHERE NOT __de_other"
-            sql += " GROUP BY " + ", ".join(["__de_label", "__de_other"] + groups)
-            if groups:
-                sql += " ORDER BY " + ", ".join(groups)
-            sql, params = self._bind(sql, params)
-            frame = self._connection.sql(sql, params=params).pl()
-            # Sorting only arranges final plot rows; all aggregation stays in DuckDB.
-            rows = frame.to_dicts()
-            order = {str(v) if v is not None else None: i for i, v in enumerate(ordered)}
-            rows.sort(key=lambda r: (r['is_other'], order.get(r['category'], len(order))))
-            import polars as pl
-            return pl.DataFrame(rows, schema=frame.schema) if rows else frame
-        return self._cached(key, compute)
+        with self._lock:
+            if max_categories < 1:
+                raise ValueError("max_categories must be positive")
+            group_by = (group_by,) if isinstance(group_by, str) else tuple(group_by)
+            if len(set(group_by)) != len(group_by):
+                raise ValueError("Duplicate grouping columns")
+            if factor in group_by or set(group_by).intersection(("category", "is_other", bar) + tuple(lines)):
+                raise ValueError("Grouping columns must differ from factor, metrics and output columns")
+            key = ("one_way", group_by, factor, bar, tuple(lines), repr(filters), bins,
+                   tuple(levels) if levels is not None else None, max_categories, show_other, repr(self.metrics))
+            def compute():
+                self._set_scopes(filters)
+                c = self._column(factor)
+                groups = [self._column(column) for column in group_by]
+                where, params = self._where(filters)
+                bucket = f"CAST({c} AS VARCHAR)"
+                ordered = list(levels) if levels is not None else None
+                if ordered is not None and len(set(map(str, ordered))) != len(ordered):
+                    raise ValueError("Category levels must be unique")
+                if bins:
+                    edges = self.bin_edges(factor, bins)
+                    cases, labels = [], []
+                    if len(edges) == 1:
+                        labels = [str(edges[0])]
+                        cases = [f"WHEN {c} IS NOT NULL THEN ?"]
+                    for i, (lo, hi) in enumerate(zip(edges, edges[1:])):
+                        label = bins.labels[i] if bins.labels else self._bin_label(factor, lo, hi, i == len(edges)-2)
+                        labels.append(label)
+                        op = "<=" if i == len(edges)-2 else "<"
+                        cases.append(f"WHEN {c} >= {lo} AND {c} {op} {hi} THEN ?".replace("-inf", "'-Infinity'::DOUBLE").replace(" inf", " 'Infinity'::DOUBLE"))
+                    # Values outside explicit edges are retained as a named overflow bucket.
+                    bucket = "CASE WHEN " + c + " IS NULL THEN NULL " + " ".join(cases) + " ELSE 'Outside bins' END"
+                    if not cases:
+                        bucket = f"CASE WHEN {c} IS NULL THEN NULL ELSE 'Outside bins' END"
+                    params = labels + params
+                    ordered = labels + ["Outside bins", None]
+                sql = f"WITH rows AS (SELECT *, {bucket} AS __de_category FROM prepared WHERE {where})"
+                names = tuple(dict.fromkeys((bar,) + tuple(lines)))
+                # Rank on aggregates, but form Other from original rows before reaggregation.
+                if ordered is None:
+                    rank_sql, rank_params = self._bind(sql + f" SELECT __de_category, {self._metric(bar)} AS __de_rank FROM rows GROUP BY 1 ORDER BY __de_rank DESC NULLS LAST, __de_category", params)
+                    ranking = self._connection.sql(rank_sql, params=rank_params).fetchall()
+                    ordered = [r[0] for r in ranking[:max_categories]]
+                string_levels = [str(v) for v in ordered if v is not None]
+                keep_null = None in ordered
+                membership = "__de_category IN (" + ",".join("?" for _ in string_levels) + ")" if string_levels else "FALSE"
+                if keep_null:
+                    membership += " OR __de_category IS NULL"
+                sql += f", mapped AS (SELECT *, CASE WHEN {membership} THEN __de_category ELSE 'Other' END AS __de_label, NOT coalesce(({membership}), FALSE) AS __de_other FROM rows)"
+                params += string_levels + string_levels
+                selections = [f"{self._metric(m, fill=True)} AS {quote(m)}" for m in names]
+                sql += f" SELECT __de_label AS category, __de_other AS is_other, {', '.join(groups + selections)} FROM mapped"
+                if not show_other:
+                    sql += " WHERE NOT __de_other"
+                sql += " GROUP BY " + ", ".join(["__de_label", "__de_other"] + groups)
+                if groups:
+                    sql += " ORDER BY " + ", ".join(groups)
+                sql, params = self._bind(sql, params)
+                frame = self._connection.sql(sql, params=params).pl()
+                # Sorting only arranges final plot rows; all aggregation stays in DuckDB.
+                rows = frame.to_dicts()
+                order = {str(v) if v is not None else None: i for i, v in enumerate(ordered)}
+                rows.sort(key=lambda r: (r['is_other'], order.get(r['category'], len(order))))
+                import polars as pl
+                return pl.DataFrame(rows, schema=frame.schema) if rows else frame
+            return self._cached(key, compute)

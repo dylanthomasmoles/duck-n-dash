@@ -1,0 +1,199 @@
+# Dashboard engine — project handoff
+
+Current checkpoint: 12 November 2026. The agreed controls and plot-split phase
+has been implemented. The user has authorised project changes, environment repairs
+and documentation updates; the earlier discussion-only instruction no longer
+applies. Further feature work should follow the user's next request.
+
+## Current state
+
+- `Control` and `ControlGroup` expose author variables through independent Apply
+  forms in a collapsed Analysis settings section above the charts. Filters remain
+  separate. There is no custom control-value or combination-validation framework;
+  concrete model/engine checks remain.
+- Supported widgets: selectbox, multiselect, number, text and checkbox. Control
+  references configure calendar periods/units, numeric window width and display
+  grain. Configurable rolling metrics require explicit stable names.
+- `TimeSeriesPlot` owns calendar grain and reporting bounds; default grain is
+  daily. `XYPlot` requires explicit x and performs overall aggregation. The old
+  plot `controls` property is removed. OneWayPlot keeps its existing behaviour.
+- Applied metric changes update the session engine in place. The connection,
+  prepared views, metadata and bounded caches survive. Full metric-registry cache
+  fingerprints prevent stale results and allow switching back to retained results.
+  Changes can still cause unrelated queries to miss cache; finer caching is deferred.
+- Author definitions are copied during resolution. Viewer settings and engines
+  remain per session. Invalid applied settings can be corrected without rebuilding
+  the engine; no analytical rollback is implemented.
+- The demo and usage guide show the new API. The pre-existing age-versus-quotes
+  test plot remains in main.py. Existing README and handoff content was retained.
+- Generic figures, plot grids and Cloud Run/deployment changes remain deferred.
+
+## Environment and validation
+
+The old `.venv` referenced a temporary Python under `/tmp/pricing-python` whose
+standard library was missing. It was backed up outside the project, and `.venv`
+was recreated from `uv.lock` with Python 3.12.12 installed in uv's persistent
+managed location (`~/.local/share/uv/python`). No dependency or lockfile changes
+were required. README documents normal setup and environment recovery.
+
+Validation uses the normal project commands:
+
+```sh
+uv sync --locked
+uv run --locked python -m unittest discover -s tests
+uv run --locked python scripts/benchmark.py --rows 1000000
+uv run --locked streamlit run main.py
+```
+
+The test suite contains 57 passing tests, covering control resolution/widgets,
+independent group application, session isolation, error recovery, engine lifetime,
+cache reuse and existing analytical behaviours. The million-row benchmark passes
+fixed/control equivalence with floating-point tolerance and verifies same-connection
+window updates and cached switch-back. Timings and limitations are in the guide.
+Streamlit startup and its local health endpoint were also verified, and the
+smoke-test server was stopped afterwards. Docker is still unavailable locally,
+so no container build has been verified.
+
+## First-day checkpoint (historical)
+
+The remaining first-day notes record the original design and roadmap discussion.
+Where they mention the old XYPlot API or discussion-only status, the current
+checkpoint above and updated usage guide take precedence.
+
+## Start here
+
+Read these files, in order:
+
+1. [README.md](../README.md): setup, minimal example and deployment notes.
+2. [dashboard-engine.md](dashboard-engine.md): class guide, analytical semantics, examples, styling, scopes, grouping and rolling windows.
+3. [main.py](../main.py): the current runnable demonstration; inspect local edits before changing it.
+
+The repository is the source of truth for the implementation. This handoff records intent and accepted decisions; it does not replace checking current code. A new chat should explicitly read these files rather than assume the previous conversation is available.
+
+## Goal and architecture
+
+A lightweight, code-first Streamlit dashboarding engine for pricing and trading teams. Authors configure reusable Python objects and retain access to Plotly graph_objects for customisation.
+
+Pipeline: local Parquet → DuckDB reading/filtering/aggregation → Polars result dataframes → Plotly figures → Streamlit.
+
+- One analytical backend: DuckDB. Polars is a result container, not a second query backend.
+- No project-authored pandas processing or direct pandas dependency; Streamlit still installs pandas transitively.
+- One prepared analytical dataset per dashboard, optionally defined with preparation SQL over Parquet.
+- Dataset.time_column is a default, not the only date column permitted.
+- The former pricing/BigQuery example remains as legacy code, outside the new engine. Do not treat it as the intended architecture for new features.
+
+Implementation modules:
+
+- `dashboard_engine/models.py`: Dataset, Metric, DerivedMetric, RollingMetric, CalendarWindow, NumericWindow, Predicate, QuerySpec and BinSpec.
+- `dashboard_engine/engine.py`: DuckDB execution, dependency resolution, parameter binding, metadata/result caches, bins, categorical ranking and grouped/rolling aggregation.
+- `dashboard_engine/plots.py`: independent XYPlot and OneWayPlot convenience wrappers over Plotly, plus shared layout helpers.
+- `dashboard_engine/ui.py`: Filter, FilterGroup and Dashboard; widget/application state and compatible XY query batching.
+
+## Accepted API and analytical decisions
+
+### Metrics and filters
+
+- Metric formulas are trusted aggregate SQL authored by developers. DerivedMetric combines registered metric names.
+- Ratios are recalculated from totals at every aggregation/window: SUM(numerator) / SUM(denominator), not averages of period ratios.
+- Shared filters restrict every metric's population. Named scope filters apply only inside base metrics with matching scopes; scope names have no built-in meaning or hierarchy.
+- Example: an unrestricted shared clicked-product filter plus a Home selection in a clicked scope gives Home clicks / all quotes. Applying a shared clicked-product filter instead changes the denominator population too.
+- Independent clicked/sold scopes are sufficient for now. Hierarchical scopes were explicitly deferred.
+- Filter display names use `label`. The redundant Filter.alias was removed; Metric.alias remains.
+- Multiselect widgets start empty and empty means unrestricted. A programmatic Predicate with an empty `in` tuple is still an explicit no-match condition.
+- Source-derived filter options and bin edges are stable/cached, not cascaded after filter changes.
+- Filter groups have independent Apply and Clear buttons. Clear immediately clears that group's draft/applied state while preserving other groups.
+- `slider` is the draggable numeric range. `numeric_range` is paired min/max text inputs, initially populated from source bounds (or author defaults), with source-range hints. Cleared text endpoints are unrestricted.
+- A single Filter, list or tuple is accepted by FilterGroup; a single FilterGroup, list or tuple is accepted by Dashboard.filters.
+
+### Plots
+
+- Every plot requires a unique, nonempty name across both plot types; hidden plots are also validated. Duplicate names produce a configuration error.
+- XYPlot is a working name; renaming it was explicitly deferred.
+- Authors specify `x`, `y`, grouping and display grain directly; XYPlot constructs QuerySpec internally.
+- OneWayPlot uses `x`, `y` and `bar`. Both wrappers accept one y metric name or a collection, expose figure()/figure_from_data(), and return go.Figure.
+- Both remain independent Plotly wrappers. Do not introduce inheritance or make one call the other simply to share rendering code.
+- `customise(fig)` is the accepted styling extension point. The guide documents scatter, lines, markers, splines, trace selectors and layout changes.
+- Compatible visible XY requests combine metric selections into one query result, reused by the individual figures. Hidden plots do not query.
+- One-way grouping supports model/version/species comparisons. Bars and lines are calculated per grouping combination, with aligned categories/bins and gaps for absent combinations.
+- `shared_bars=True` displays one pooled background bar series while retaining grouped lines. Shared bars are recalculated from source rows, not summed group ratios. Overall does not automatically mean distinct quotes when source records repeat across versions.
+
+### One-way factors
+
+- Categorical defaults: all levels up to 20; otherwise pooled top 20 by the filtered bar metric, plus Other. Descending metric order, deterministic label tie-breaking, Other last.
+- Explicit levels/order override automatic category selection. Unlisted categories combine into Other, which can be hidden.
+- Groups share selection/order; Other is reaggregated from original rows independently within each group.
+- Numeric factors support equal-width interior bins plus tails outside the central 98%, quantile bins, or explicit edges/labels.
+- Integer labels are readable ranges such as 21-26 and 75+; continuous labels retain precise boundaries.
+
+### Rolling metrics — latest feature
+
+```python
+nipq = Metric("nipq", "SUM(net_income) / NULLIF(SUM(quotes), 0)",
+              alias="NIPQ", format=".2f")
+smoothed = RollingMetric(nipq, CalendarWindow(), alias="NIPQ · 7DMA")
+# Generated name: nipq_7d
+```
+
+- RollingMetric accepts a normal/derived metric instance or a registered name. Instance sources register automatically; named dependencies of a derived source must be registered separately.
+- CalendarWindow defaults: days=7, weeks=4, months=3, years=2. Override with `periods=`; optionally specify `column=`.
+- Calendar windows include the current period and preceding N−1 periods, through the evaluation date. Weeks start Monday. Three months at 15 March starts 1 January. Missing rows never extend windows.
+- NumericWindow selects an inclusive numeric-distance interval [x-width, x], not a row count or accumulated quantity.
+- Calculation windows are independent of display grain. Plot controls change display grain only.
+- Rolling windows preserve pre-reporting history. Alternate date columns are supported; the guide explains reporting bounds versus shared cohort filters.
+- Formatting, null replacement and additive behaviour inherit from the source. Source filter scopes are retained. Final null replacements are not rolled as observations.
+- Raw metrics, multiple rolling variants and derived expressions combining them can be queried together. Dependency cycles and rolling a rolling metric are rejected.
+- Rolling metrics require ordered XY queries; one-way category/bin aggregation rejects them.
+- Plot-wide and QuerySpec rolling_days/rolling_periods arguments were removed. Migrate to RollingMetric definitions.
+- The demo includes normal NIPQ as lines+markers and 7DMA as a spline without markers, with separate legend toggles. Preserve this use case.
+
+## Validation and practical limits
+
+```sh
+uv sync --locked
+uv run --locked streamlit run main.py
+uv run --locked python -m unittest discover -s tests
+uv run python scripts/benchmark.py --rows 1000000
+```
+
+- Last verified after RollingMetric implementation: 49 tests passed. Later local edits may require revalidation.
+- Tests cover aggregation, filters/scopes, UI application/reset, query reuse, grouped one-way comparisons, shared bars, rolling windows, multiple date columns and figure styles.
+- The migrated one-million-row benchmark completed successfully. An earlier synthetic ~1 GB benchmark is documented; it is not a production guarantee for the latest implementation or for 1–20 GB real workloads.
+- Caches and connection resources are per session; total memory grows with viewers. Cache limits are entry counts, not byte limits.
+- Rolling queries use correlated aggregate subqueries; assess actual plans/performance for representative cardinalities, windows and concurrency.
+- Local Parquet paths/globs only; no built-in remote ingestion. Automatic version tracking covers declared paths, not undeclared files referenced by preparation SQL.
+- Date calculations use calendar dates. Prepare business dates/timezones explicitly when starting from timestamps.
+- Docker configuration was updated, but Docker was unavailable during initial development, so no container build was verified then.
+
+At handoff creation, `git status --short` showed an existing modification to `main.py`. Preserve and inspect it; do not assume all changes are committed or overwrite it from this summary.
+
+## Roadmap discussion — not an implementation queue
+
+No next milestone has been selected. Useful topics to prioritise with the user:
+
+- Which pricing/trading questions the next plot templates should answer.
+- Real-data validation, representative performance and memory/concurrency limits.
+- Dashboard layout/navigation, author ergonomics and viewer interactions.
+- Packaging, dependency cleanup, deployment and operational readiness.
+- Metadata, metric lineage, schema validation and clearer author-facing errors.
+
+Do not implement these merely because they appear here. Discuss intended outcomes and trade-offs first, and record accepted decisions in repository documentation.
+
+## Suggested opening message for a new chat
+
+> This is the roadmap discussion for our code-first dashboard engine after its first day of development. Read docs/HANDOFF.md, README.md and docs/dashboard-engine.md, then inspect the current implementation as needed. Preserve existing local edits. Help me explore and prioritise what comes next. Discussion only: do not modify repository files or start implementation unless I explicitly ask.
+
+
+## Follow-up implementation — 12 November 2026
+
+The next phase adds Control/ControlGroup analysis variables with independent Apply
+forms above the charts; see the guide's Controls section. TimeSeriesPlot now owns
+calendar grain/reporting bounds, and XYPlot requires explicit x with overall
+aggregation. Plot-owned `controls` was removed. Resolved metric changes preserve
+the session engine and cache entries. Generic figures, grids and deployment work
+remain deferred. Earlier API descriptions in this first-day checkpoint are
+historical; use the updated guide and code for current interfaces.
+
+Initial follow-up validation used a temporary environment; the project .venv
+was subsequently repaired as described in the current checkpoint above. All 57
+tests also pass through the normal project uv command. The one-million-row benchmark passed fixed/control result equivalence
+and connection/cache reuse checks. See the guide for timings and limitations.

@@ -1,8 +1,8 @@
 """Code-first Streamlit dashboards, powered by DuckDB."""
-from .models import BinSpec, Dataset, Metric, DerivedMetric, RollingMetric, CalendarWindow, NumericWindow, Predicate, QuerySpec
+from .models import Control, BinSpec, Dataset, Metric, DerivedMetric, RollingMetric, CalendarWindow, NumericWindow, Predicate, QuerySpec
 from .engine import DuckDBEngine
-from .plots import OneWayPlot, XYPlot
-from .ui import Dashboard, Filter, FilterGroup
+from .plots import OneWayPlot, XYPlot, TimeSeriesPlot
+from .ui import Dashboard, Filter, FilterGroup, ControlGroup
 
 __all__ = ["Dataset", "Metric", "DerivedMetric", "RollingMetric", "CalendarWindow", "NumericWindow", "Predicate", "QuerySpec", "BinSpec", "DuckDBEngine",
-           "XYPlot", "OneWayPlot", "Filter", "FilterGroup", "Dashboard"]
+           "Control", "ControlGroup", "TimeSeriesPlot", "XYPlot", "OneWayPlot", "Filter", "FilterGroup", "Dashboard"]

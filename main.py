@@ -5,7 +5,7 @@ import streamlit as st
 
 from dashboard_engine import (
     BinSpec, Dashboard, Dataset, Filter, FilterGroup, Metric, OneWayPlot,
-    XYPlot, RollingMetric, CalendarWindow,
+    XYPlot, TimeSeriesPlot, RollingMetric, CalendarWindow, Control, ControlGroup,
 )
 
 
@@ -13,11 +13,14 @@ def build_dashboard():
     dataset = Dataset(str(Path(__file__).parent / "data" / "quotes.parquet"),
                       time_column="date", missing_dates="no_activity")
     nipq = Metric("nipq", "SUM(net_income) / NULLIF(SUM(quotes), 0)", "Net income / quote", ".2f")
+    rolling_days = Control("rolling_days", "number", 7, label="Rolling days")
+    display_grain = Control("display_grain", "selectbox", "daily",
+                            options=("daily", "weekly", "monthly", "annually"))
     metrics = (
         Metric("quotes", "SUM(quotes)", "Quotes", ",.0f", additive=True),
         Metric("income", "SUM(net_income)", "Net income", ",.0f", additive=True),
         nipq,
-        RollingMetric(nipq, CalendarWindow(), alias="NIPQ · 7DMA"),
+        RollingMetric(nipq, CalendarWindow(periods=rolling_days), name="nipq_rolling"),
         Metric("planned_nipq", "SUM(planned_income) / NULLIF(SUM(quotes), 0)", "Planned income / quote", ".2f"),
     )
 
@@ -30,13 +33,16 @@ def build_dashboard():
             FilterGroup("reporting", (Filter("date", "date_range"),), title="Reporting period"),
             customer_filters,
         ),
+        controls=(ControlGroup("smoothing", rolling_days, title="Smoothing"),
+                  ControlGroup("display", display_grain, title="Display")),
         plots=(
-            XYPlot("Income per quote", y=("nipq", "planned_nipq"), grain="weekly", controls=True),
-            XYPlot("NIPQ and 7DMA", x="date", y=("nipq", "nipq_7d"), grain="daily", controls=True,
+            TimeSeriesPlot("Income per quote", y=("nipq", "planned_nipq"), grain="weekly"),
+            TimeSeriesPlot("NIPQ and rolling average", x="date", y=("nipq", "nipq_rolling"), grain=display_grain,
                    customise=lambda fig: fig.update_traces(mode="lines", line_shape="spline",
-                                                          selector=dict(name="NIPQ · 7DMA"))),
+                                                          selector=lambda trace: trace.name.startswith("Net income / quote · "))),
             OneWayPlot("Product one-way", x="product", bar="quotes", y="nipq", other_control=True),
             OneWayPlot("Age one-way", x="age", bar="quotes", y=("nipq", "planned_nipq"), bins=BinSpec(n=10), group_by=("product",), shared_bars=True),
+            XYPlot("Dylans Test Plot", x="age", y="quotes"),
         ),
     )
 

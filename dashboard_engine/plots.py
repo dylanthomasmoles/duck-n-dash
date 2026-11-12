@@ -6,7 +6,7 @@ import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 from plotly.colors import qualitative
 
-from .models import BinSpec, Predicate, QuerySpec
+from .models import BinSpec, Predicate, QuerySpec, Control
 from datetime import date
 
 
@@ -25,23 +25,49 @@ def _layout(figure, title):
     figure.update_yaxes(automargin=True)
 
 
+def _xy_figure_from_data(plot, frame, metrics, *, query=None, x=None):
+    """Build a figure from precomputed Polars data; no queries are executed."""
+    query = query or plot.query
+    fig = go.Figure()
+    x = x or query.x
+    if not x:
+        raise ValueError("Plot requires an x column or dataset time_column")
+    groups = frame.partition_by(list(query.group_by), as_dict=True) if query.group_by else {(): frame}
+    for group, data in groups.items():
+        suffix = " · ".join("Missing" if v is None else str(v) for v in group)
+        for name in query.metrics:
+            metric = metrics[name]
+            fig.add_scatter(x=data[x], y=data[name], mode="lines+markers", connectgaps=False,
+                            name=metric.label + (f" · {suffix}" if suffix else ""),
+                            hovertemplate=("%{x}<br>%{y:" + metric.format + "}<extra>%{fullData.name}</extra>") if metric.format else None)
+    fig.update_xaxes(title=x)
+    if len(query.metrics) == 1 and metrics[query.metrics[0]].format:
+        fig.update_yaxes(tickformat=metrics[query.metrics[0]].format)
+    _layout(fig, plot.title or plot.name)
+    if plot.customise:
+        plot.customise(fig)
+    return fig
+
+
 @dataclass
-class XYPlot:
+class TimeSeriesPlot:
     name: str
     x: str | None = None
     y: tuple[str, ...] | str = ()
-    grain: str = "overall"
+    grain: str | Control = "daily"
     group_by: tuple[str, ...] = ()
     filters: tuple[Predicate, ...] = ()
     start: date | None = None
     end: date | None = None
     title: str | None = None
-    controls: bool = False
     customise: Callable | None = None
 
     def __post_init__(self):
         self.y = _metric_names(self.y, required=True)
-        self.query  # validate query settings at construction
+        if not isinstance(self.grain, Control):
+            if self.grain == "overall":
+                raise ValueError("TimeSeriesPlot requires a calendar grain; use XYPlot for overall aggregation")
+            self.query  # validate concrete settings
 
     @property
     def query(self):
@@ -57,42 +83,53 @@ class XYPlot:
                                      x=query.x or engine.dataset.time_column)
 
     def figure_from_data(self, frame, metrics, *, query=None, x=None):
-        """Build a figure from precomputed Polars data; no queries are executed."""
-        query = query or self.query
-        fig = go.Figure()
-        x = x or query.x
-        if not x:
-            raise ValueError("XYPlot requires an x column or dataset time_column")
-        groups = frame.partition_by(list(query.group_by), as_dict=True) if query.group_by else {(): frame}
-        for group, data in groups.items():
-            suffix = " · ".join("Missing" if v is None else str(v) for v in group)
-            for name in query.metrics:
-                metric = metrics[name]
-                fig.add_scatter(x=data[x], y=data[name], mode="lines+markers", connectgaps=False,
-                                name=metric.label + (f" · {suffix}" if suffix else ""),
-                                hovertemplate=("%{x}<br>%{y:" + metric.format + "}<extra>%{fullData.name}</extra>") if metric.format else None)
-        fig.update_xaxes(title=x)
-        if len(query.metrics) == 1 and metrics[query.metrics[0]].format:
-            fig.update_yaxes(tickformat=metrics[query.metrics[0]].format)
-        _layout(fig, self.title or self.name)
-        if self.customise:
-            self.customise(fig)
-        return fig
-
-    def resolve_query(self, *, key=None):
-        import streamlit as st
-        query = self.query
-        if self.controls:
-            with st.expander(f"{self.title or self.name} settings"):
-                grains = ["daily", "weekly", "monthly", "annually"]
-                grain = st.selectbox("Time grain", grains, index=grains.index(query.grain) if query.grain in grains else 0, key=f"{key}:grain")
-                query = replace(query, grain=grain)
-        return query
+        """Build from aggregated data without executing queries."""
+        return _xy_figure_from_data(self, frame, metrics, query=query, x=x)
 
     def render(self, engine, filters=(), *, key=None, query=None):
         import streamlit as st
-        query = query or self.resolve_query(key=key)
+        query = query or self.query
         st.plotly_chart(self.figure(engine, filters, query=query), key=key or self.name)
+
+
+@dataclass
+class XYPlot:
+    """Aggregate metrics by an explicit, non-calendar-bucketed x axis."""
+    name: str
+    x: str
+    y: tuple[str, ...] | str = ()
+    group_by: tuple[str, ...] = ()
+    filters: tuple[Predicate, ...] = ()
+    title: str | None = None
+    customise: Callable | None = None
+
+    def __post_init__(self):
+        if not self.x:
+            raise ValueError("XYPlot requires an explicit x column")
+        self.y = _metric_names(self.y, required=True)
+        self.query
+
+    @property
+    def query(self):
+        return QuerySpec(metrics=self.y, x=self.x, group_by=tuple(self.group_by),
+                         filters=tuple(self.filters))
+
+    def figure(self, engine, filters=(), *, query=None):
+        query = query or self.query
+        query = replace(query, filters=tuple(filters) + query.filters)
+        frame = engine.query(query)
+        return self.figure_from_data(frame, engine.metrics, query=query,
+                                     x=query.x or engine.dataset.time_column)
+
+    def figure_from_data(self, frame, metrics, *, query=None, x=None):
+        """Build from aggregated data without executing queries."""
+        return _xy_figure_from_data(self, frame, metrics, query=query, x=x)
+
+    def render(self, engine, filters=(), *, key=None, query=None):
+        import streamlit as st
+        query = query or self.query
+        st.plotly_chart(self.figure(engine, filters, query=query), key=key or self.name)
+
 
 
 @dataclass

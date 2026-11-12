@@ -55,11 +55,10 @@ class StreamlitTests(unittest.TestCase):
         before = self.chart_values(app)
         app.multiselect[0].set_value(["Home"])
         self.assertEqual(self.chart_values(app), before)
-        # Refresh is button 0, product-group Apply is button 1.
-        app.button[1].click().run()
+        app.button(key="FormSubmitter:Pricing dashboard engine:filter:products:form-Apply filters").click().run()
         after = self.chart_values(app)
         self.assertNotEqual(before, after)
-        self.assertEqual(len(after), 4)
+        self.assertEqual(len(after), 5)
         app.multiselect[2].set_value(["Product one-way"]).run()
         self.assertEqual(len(app.get("plotly_chart")), 1)
         self.assertFalse(app.exception)
@@ -67,10 +66,10 @@ class StreamlitTests(unittest.TestCase):
     def test_empty_selection_and_independent_groups(self):
         app = AppTest.from_file(str(APP_PATH)).run()
         app.multiselect[0].set_value([])
-        app.button[1].click().run()
+        app.button(key="FormSubmitter:Pricing dashboard engine:filter:products:form-Apply filters").click().run()
         self.assertFalse(app.exception)
         # Submitting the reporting group must preserve the product group's empty selection.
-        app.button[3].click().run()
+        app.button(key="FormSubmitter:Pricing dashboard engine:filter:reporting:form-Apply filters").click().run()
         self.assertEqual(app.session_state["Pricing dashboard engine:filter:products:applied"][0].value, None)
         self.assertFalse(app.exception)
 
@@ -80,9 +79,9 @@ class StreamlitTests(unittest.TestCase):
         self.assertEqual(app.multiselect[0].value, [])
         before = self.chart_values(app)
         app.multiselect[0].set_value(['Home'])
-        app.button[1].click().run()
+        app.button(key="FormSubmitter:Pricing dashboard engine:filter:products:form-Apply filters").click().run()
         self.assertNotEqual(self.chart_values(app), before)
-        app.button[2].click().run()
+        app.button(key="FormSubmitter:Pricing dashboard engine:filter:products:form-Clear filters").click().run()
         self.assertEqual(app.multiselect[0].value, [])
         self.assertEqual(app.session_state['Pricing dashboard engine:filter:products:applied'], ())
         self.assertEqual(self.chart_values(app), before)
@@ -99,8 +98,8 @@ class StreamlitTests(unittest.TestCase):
 from dashboard_engine import *
 Dashboard('Batching', Dataset('data/quotes.parquet', time_column='date', missing_dates='no_activity'),
     (Metric('quotes', 'SUM(quotes)'), Metric('income', 'SUM(net_income)')),
-    plots=(XYPlot('Quotes', y=('quotes',), grain='monthly'),
-           XYPlot('Income', y=('income',), grain='monthly'))).render()
+    plots=(TimeSeriesPlot('Quotes', y=('quotes',), grain='monthly'),
+           TimeSeriesPlot('Income', y=('income',), grain='monthly'))).render()
 """
         with patch.object(DuckDBEngine, '_compile', compile_query):
             app = AppTest.from_string(script).run()

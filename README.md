@@ -10,13 +10,15 @@ uv run --locked python -m unittest discover -s tests
 
 The bundled demo contains synthetic daily pricing data. Regenerate it with `uv run python fixtures.py`.
 
-See **[the v1 class and usage guide](docs/dashboard-engine.md)** for complete examples, filter behaviour, time semantics, bins and extension points. The example app in [main.py](main.py) uses both plot templates and independent filter groups.
+See **[the v1 class and usage guide](docs/dashboard-engine.md)** for complete examples, filter behaviour, time semantics, bins and extension points. The example app in [main.py](main.py) uses XY, time-series and one-way plots, independent filter groups and applied control groups.
+
+For current project status, accepted decisions and remaining work, read [the handoff](docs/HANDOFF.md).
 
 ## Minimal dashboard
 
 ```python
 from dashboard_engine import (
-    Dashboard, Dataset, Metric, Filter, FilterGroup, XYPlot, RollingMetric, CalendarWindow,
+    Dashboard, Dataset, Metric, Filter, FilterGroup, TimeSeriesPlot, RollingMetric, CalendarWindow,
 )
 
 Dashboard(
@@ -28,7 +30,7 @@ Dashboard(
         RollingMetric("nipq", CalendarWindow(periods=28)),
     ),
     filters=(FilterGroup("Products", (Filter("product"),)),),
-    plots=(XYPlot("Rolling NIPQ", x="date", y=("nipq", "nipq_28d"), grain="daily"),),
+    plots=(TimeSeriesPlot("Rolling NIPQ", x="date", y=("nipq", "nipq_28d"), grain="daily"),),
 ).render()
 ```
 
@@ -50,3 +52,41 @@ The app accepts Cloud Run's `PORT` environment variable. This v1 reads bundled/l
 ## Current limits
 
 Local paths/globs only, one prepared dataset, trusted author SQL, calendar-date resolution and one query at a time per dashboard session. Use UTC/business-date preparation SQL for timestamp inputs. Benchmark your own data before selecting production memory and concurrency settings; no claim of production validation across 1–20 GB is made.
+
+## Analysis settings
+
+Use `Control` variables in window parameters or `TimeSeriesPlot.grain`, and expose
+those variables through `ControlGroup` objects in `Dashboard.controls`. Each group
+has its own Apply button in the collapsible **Analysis settings** section above
+the charts. Draft edits do not affect calculations or other groups.
+
+`XYPlot` now requires an explicit x and aggregates by its values without calendar
+bucketing. Use `TimeSeriesPlot` for dates, grain and reporting bounds. The former
+plot `controls` option has been removed. See the guide for migration and examples.
+
+## Local Python environment
+
+The project targets Python 3.12 (`.python-version` and `pyproject.toml`). Use uv's
+persistent managed interpreter rather than an interpreter unpacked under `/tmp`:
+
+```sh
+uv python install 3.12
+uv sync --locked
+```
+
+If an existing `.venv` points to a missing or incomplete interpreter, recreate it
+and restore the exact locked dependencies (this replaces the virtual environment,
+not project source files):
+
+```sh
+uv python install 3.12
+uv venv --clear --managed-python --python 3.12
+uv sync --locked
+```
+
+On 12 November 2026, the local environment was rebuilt because its interpreter
+under `/tmp/pricing-python` had lost its standard library. The repaired `.venv`
+uses uv's persistent managed Python 3.12.12. No dependency or lockfile changes
+were needed. The standard uv test command passes all 57 tests; the million-row
+benchmark verifies fixed/control result equivalence and connection/cache reuse.
+Streamlit startup and its local health endpoint were also verified.

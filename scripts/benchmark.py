@@ -13,9 +13,11 @@ import tempfile
 from time import perf_counter
 
 import duckdb
+from polars.testing import assert_frame_equal
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from dashboard_engine import Dataset, DuckDBEngine, Metric, QuerySpec, RollingMetric, CalendarWindow
+from dashboard_engine import Dataset, DuckDBEngine, Metric, QuerySpec, RollingMetric, CalendarWindow, Control
+from dashboard_engine.models import resolve_controls
 
 
 def main():
@@ -51,12 +53,46 @@ def main():
                 warm = perf_counter() - start
                 return dict(query_seconds=round(cold, 4), cached_seconds=round(warm, 4), result_rows=result.height)
 
+        period = Control('period', 'number', 28)
+        configurable = metrics[:2] + (
+            RollingMetric('quotes', CalendarWindow(periods=period), name='quotes_28d'),
+            RollingMetric('nipq', CalendarWindow(periods=period), name='nipq_28d'),
+        )
+        with DuckDBEngine(dataset, metrics) as engine:
+            start = perf_counter()
+            fixed_result = engine.query(query)
+            fixed_seconds = perf_counter() - start
+        with DuckDBEngine(dataset, resolve_controls(configurable, {'period': 28})) as engine:
+            start = perf_counter()
+            configurable_result = engine.query(query)
+            configurable_seconds = perf_counter() - start
+            assert_frame_equal(fixed_result, configurable_result, rel_tol=1e-10, abs_tol=1e-10)
+            connection = engine._connection
+            start = perf_counter()
+            engine.set_metrics(resolve_controls(configurable, {'period': 14}))
+            update_seconds = perf_counter() - start
+            start = perf_counter()
+            engine.query(query)
+            changed_seconds = perf_counter() - start
+            start = perf_counter()
+            engine.set_metrics(resolve_controls(configurable, {'period': 28}))
+            assert_frame_equal(engine.query(query), fixed_result, rel_tol=1e-10, abs_tol=1e-10)
+            switch_back_seconds = perf_counter() - start
+            assert engine._connection is connection
+        control_comparison = dict(
+            fixed_seconds=round(fixed_seconds, 6),
+            configurable_seconds=round(configurable_seconds, 6),
+            definition_update_seconds=round(update_seconds, 6),
+            changed_window_query_seconds=round(changed_seconds, 6),
+            switch_back_cached_seconds=round(switch_back_seconds, 6),
+        )
+
         single = session()
         start = perf_counter()
         with ThreadPoolExecutor(max_workers=3) as pool:
             concurrent = list(pool.map(session, range(3)))
         print(json.dumps(dict(source_rows=args.rows, parquet_bytes=path.stat().st_size,
-                              single_session=single, concurrent_sessions=concurrent,
+                              single_session=single, control_comparison=control_comparison, concurrent_sessions=concurrent,
                               concurrent_elapsed_seconds=round(perf_counter()-start, 4),
                               process_peak_rss_native_units=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss), indent=2))
 

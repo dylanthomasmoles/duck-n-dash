@@ -6,7 +6,7 @@ import unittest
 import polars as pl
 
 from dashboard_engine import (RollingMetric, CalendarWindow, BinSpec, Dataset, DuckDBEngine, Metric, OneWayPlot,
-                              Predicate, QuerySpec, XYPlot)
+                              Predicate, QuerySpec, XYPlot, TimeSeriesPlot)
 
 
 class EngineTests(unittest.TestCase):
@@ -136,14 +136,14 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(self.engine._bin_label('quotes', 75, float('inf'), True), '75+')
         query = QuerySpec(('quotes',), x='species')
         frame = self.engine.query(query)
-        plot = XYPlot('Prepared', x=query.x, y=query.metrics, grain=query.grain, group_by=query.group_by)
+        plot = XYPlot('Prepared', x=query.x, y=query.metrics, group_by=query.group_by)
         fig = plot.figure_from_data(frame, self.engine.metrics)
         self.assertEqual(len(fig.data), 1)
         self.assertLess(fig.layout.legend.y, -.2)
 
     def test_direct_xy_configuration_and_unique_plot_names(self):
         from dashboard_engine import Dashboard
-        plot = XYPlot('Direct', x='day', y='nipq', grain='weekly', group_by=('species',))
+        plot = TimeSeriesPlot('Direct', x='day', y='nipq', grain='weekly', group_by=('species',))
         self.assertEqual(plot.query.metrics, ('nipq',))
         self.assertEqual(len(plot.figure(self.engine).data), 4)
         with self.assertRaisesRegex(ValueError, 'Duplicate plot names: Direct'):
@@ -158,7 +158,7 @@ class EngineTests(unittest.TestCase):
             Dashboard('Blank', self.engine.dataset, self.metrics,
                       plots=(OneWayPlot(' ', 'species', 'quotes'),))
         with self.assertRaisesRegex(ValueError, 'unique metric'):
-            XYPlot('Empty', x='day')
+            TimeSeriesPlot('Empty', x='day')
 
     def test_aligned_plot_api_and_precomputed_one_way(self):
         from unittest.mock import patch
@@ -182,7 +182,7 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(Filter('species', label='Species').label, 'Species')
 
     def test_figures_and_validation(self):
-        self.assertEqual(len(XYPlot('x', y=('nipq',), grain='daily', group_by=('species',)).figure(self.engine).data), 4)
+        self.assertEqual(len(TimeSeriesPlot('x', y=('nipq',), grain='daily', group_by=('species',)).figure(self.engine).data), 4)
         fig = OneWayPlot('one', 'species', 'quotes', ('nipq',)).figure(self.engine)
         self.assertEqual(fig.data[1].yaxis, 'y2')
         with self.assertRaises(ValueError):

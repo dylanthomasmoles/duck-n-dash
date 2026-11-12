@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 import polars as pl
 from dashboard_engine import (Dataset, Metric, DerivedMetric, RollingMetric, CalendarWindow,
-                              NumericWindow, DuckDBEngine, QuerySpec, Predicate, XYPlot)
+                              NumericWindow, DuckDBEngine, QuerySpec, Predicate, XYPlot, TimeSeriesPlot)
 
 
 class WindowTests(unittest.TestCase):
@@ -161,10 +161,11 @@ class WindowTests(unittest.TestCase):
         script = f"""
 from dashboard_engine import *
 q = Metric('quotes', 'SUM(quotes)', additive=True)
+grain = Control('grain', 'selectbox', 'daily', options=('daily', 'weekly'))
 Dashboard('Rolling UI', Dataset({str(self.path)!r}, time_column='quote_date', missing_dates='no_activity'),
-    (q, RollingMetric(q)), plots=(
-        XYPlot('Raw', y='quotes', grain='daily', controls=True),
-        XYPlot('Smoothed', y='quotes_7d', grain='daily'),
+    (q, RollingMetric(q)), controls=ControlGroup('display', grain), plots=(
+        TimeSeriesPlot('Raw', y='quotes', grain=grain),
+        TimeSeriesPlot('Smoothed', y='quotes_7d', grain='daily'),
     )).render()
 """
         with patch.object(DuckDBEngine, '_compile', compile_query):
@@ -173,20 +174,23 @@ Dashboard('Rolling UI', Dataset({str(self.path)!r}, time_column='quote_date', mi
         self.assertEqual(len(app.number_input), 0)
         self.assertEqual(len(calls), 1)
         self.assertEqual(calls[0].metrics, ('quotes', 'quotes_7d'))
-        app.selectbox[0].set_value('weekly').run()
+        app.selectbox[0].set_value('weekly')
+        app.button[0].click().run()
         self.assertFalse(app.exception)
 
     def test_example_plot_and_no_plot_wide_rolling(self):
         from main import build_dashboard
+        from dashboard_engine.models import resolve_controls
         dashboard = build_dashboard()
-        with DuckDBEngine(dashboard.dataset, dashboard.metrics) as engine:
-            figure = dashboard.plots[1].figure(engine)
+        values = {c.name: c.default for g in dashboard.controls for c in g.controls}
+        with DuckDBEngine(dashboard.dataset, resolve_controls(dashboard.metrics, values)) as engine:
+            figure = resolve_controls(dashboard.plots[1], values).figure(engine)
             self.assertEqual([t.mode for t in figure.data], ['lines+markers', 'lines'])
             self.assertEqual(figure.data[1].line.shape, 'spline')
             self.assertNotEqual(figure.data[0].name, figure.data[1].name)
             self.assertTrue(all(not t.legendgroup for t in figure.data))
         with self.assertRaises(TypeError):
-            XYPlot('Old', y='quotes', rolling_periods=7)
+            TimeSeriesPlot('Old', y='quotes', rolling_periods=7)
 
 
 if __name__ == '__main__':

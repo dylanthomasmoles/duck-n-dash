@@ -10,7 +10,7 @@ Run the complete example with `uv run streamlit run main.py`. `main.py` is also 
 from dashboard_engine import (
     Dataset, Metric, DerivedMetric, RollingMetric, CalendarWindow, NumericWindow,
     Predicate, QuerySpec, BinSpec, DuckDBEngine,
-    Filter, FilterGroup, XYPlot, OneWayPlot, Dashboard,
+    Filter, FilterGroup, Control, ControlGroup, XYPlot, TimeSeriesPlot, OneWayPlot, Dashboard,
 )
 
 source = Dataset(
@@ -149,7 +149,7 @@ def style_nipq(fig):
     fig.update_traces(mode="lines+markers", selector=dict(name="Net income per quote"))
     fig.update_traces(mode="lines", line_shape="spline", selector=dict(name="NIPQ · 7DMA"))
 
-XYPlot(
+TimeSeriesPlot(
     name="NIPQ and 7DMA", x="date", y=("nipq", "nipq_7d"),
     grain="daily", customise=style_nipq,
 )
@@ -194,19 +194,18 @@ Widgets are `multiselect`, `selectbox`, `slider`, `numeric_range`, `date_range`,
 
 `FilterGroup.render(engine, key=...)` returns applied predicates. Each group has its own Streamlit form and Apply button. Draft changes do not affect queries; submitting one group preserves all others. Set `apply_button=False` for immediate application. Clear filters immediately clears both draft and applied values for that group, without changing other groups. It clears categorical/boolean selections and restores ranges to their full source bounds, rather than restoring author defaults. Names and keys must be stable and unique. Changing source data refreshes cached metadata; existing applied selections are retained until changed by the viewer.
 
-## XYPlot: shared-x multi-series template
+## XYPlot and TimeSeriesPlot: shared-x multi-series templates
 
 ```python
-trend = XYPlot(
+trend = TimeSeriesPlot(
     "Income and quote volume",
     x="date", y=("income", "quotes"), grain="monthly", group_by=("product",),
     title="Monthly trading measures",
-    controls=True,
     customise=lambda fig: fig.update_layout(height=450),
 )
 ```
 
-Every metric/group combination becomes a separate trace. The x grain is shared; traces can contain different missing values. All metrics use a shared y axis, so select compatible units or customise the figure. `controls=True` exposes display-grain controls for time plots; rolling windows belong to metrics, not plots. Use `figure(engine, filters=...)` outside Streamlit or `render(...)` inside it. `customise(fig)` runs after the template builds the figure; mutate the figure in the callback.
+Every metric/group combination becomes a separate trace. The x grain is shared; traces can contain different missing values. All metrics use a shared y axis, so select compatible units or customise the figure. `TimeSeriesPlot` defaults to daily grain; a fixed grain or dashboard Control can set display frequency. Rolling windows belong to metrics, not plots. `XYPlot` requires an explicit x, uses overall aggregation and accepts no grain or reporting-bound arguments. Use `figure(engine, filters=...)` outside Streamlit or `render(...)` inside it. `customise(fig)` runs after the template builds the figure; mutate the figure in the callback.
 
 ## Plot styling with customise
 
@@ -215,7 +214,7 @@ Both wrappers accept `customise(fig)`, called after traces, axes and layout defa
 ### Scatter, lines and splines
 
 ```python
-XYPlot(
+TimeSeriesPlot(
     name="Weekly conversion",
     x="date",
     y="conversion",
@@ -259,7 +258,7 @@ def style_conversion(fig):
     )
     fig.update_layout(height=600, hovermode="x unified")
 
-plot = XYPlot(
+plot = TimeSeriesPlot(
     "Conversion", x="date", y="conversion", grain="weekly",
     customise=style_conversion,
 )
@@ -351,11 +350,11 @@ Dashboard(
 ).render()
 ```
 
-`render()` displays filters in the sidebar, a plot-selection multiselect, a Refresh data button, and selected plots. Hidden plots do not execute queries. Engine state is retained across reruns in the browser session. Changing dataset/metric definitions replaces and closes that session's old engine. Streamlit session cleanup ultimately releases the connection; for deterministic lifetime outside the UI, use the engine context manager.
+`render()` displays filters in the sidebar, a plot-selection multiselect, a Refresh data button, and selected plots. Hidden plots do not execute queries. Engine state is retained across reruns in the browser session. Changing dataset definitions or engine options replaces and closes that session's old engine. Changing resolved metrics updates the existing engine and preserves its connection, metadata and caches. Streamlit session cleanup ultimately releases the connection; for deterministic lifetime outside the UI, use the engine context manager.
 
 ## Validation and production limits
 
-Run `uv run python -m unittest discover -s tests`. Tests cover calendar windows and missing days, group isolation, history before reporting bounds, ratios and null replacement, category ranking/Other, bins, cache invalidation, Plotly figure construction and Streamlit group/plot controls.
+Run `uv run python -m unittest discover -s tests`. Tests cover calendar windows and missing days, group isolation, history before reporting bounds, ratios and null replacement, category ranking/Other, bins, cache invalidation, Plotly figure construction and Streamlit filter/control groups and plot selection.
 
 The engine is an initial local-library implementation, not a distributed query service. Time queries use DuckDB correlated aggregate subqueries that its optimiser may decorrelate; evaluate large numbers of groups, rolling points and metrics on representative data. Caches are per session; total process usage increases with viewers. Memory limits are query-engine settings and do not bound Python/Polars/Plotly or cache memory. No production-scale 1–20 GB performance guarantee is implied by the demo.
 
@@ -422,15 +421,15 @@ Use `Filter("product", label="Product line")` for display names. Without a label
 
 Numeric bin labels preserve actual membership: integer factors show labels such as `21-26`, `27-31` and `75+`. Continuous factors use labels such as `21–<26.4` so the text does not imply incorrect rounded boundaries. Explicit author labels take precedence. Plot legends sit beneath the x-axis title with reserved bottom margin.
 
-Rolling controls have been removed from plotting classes. Define a named RollingMetric with a CalendarWindow or NumericWindow; plot controls only change display grain, never a metric's window.
+Plots do not own analysis widgets. Define a named RollingMetric with a CalendarWindow or NumericWindow, and optionally connect its parameters or a TimeSeriesPlot display grain to dashboard Controls.
 
-`XYPlot` constructs its QuerySpec internally from x, y and aggregation settings; authors do not need to construct one. The engine owns all analytical execution. `Dashboard` resolves visible XY settings, combines metric requests with identical filters, x, grain, grouping, reporting bounds and rolling duration, and executes one combined request per compatible group. Individual plots reuse projections of cached results. Different grouping dimensions require separate queries even at the same display grain; metrics with different rolling windows can be returned together. Hidden plots are excluded. One-way queries remain separate because their binning/top-N/Other transformations have different semantics.
+`XYPlot` and `TimeSeriesPlot` construct QuerySpec internally from x, y and aggregation settings; authors do not need to construct one. The engine owns all analytical execution. `Dashboard` resolves visible XY/time-series settings, combines metric requests with identical filters, x, grain, grouping and reporting bounds, and executes one combined request per compatible group. Individual plots reuse projections of cached results. Different grouping dimensions require separate queries even at the same display grain; metrics with different rolling windows can be returned together. Hidden plots are excluded. One-way queries remain separate because their binning/top-N/Other transformations have different semantics.
 
 You can also render already prepared Polars data without executing a query:
 
 ```python
 query = QuerySpec(("nipq",), x="date", grain="weekly")
-plot = XYPlot("Prepared results", x="date", y="nipq", grain="weekly")
+plot = TimeSeriesPlot("Prepared results", x="date", y="nipq", grain="weekly")
 frame = engine.query(query)
 figure = plot.figure_from_data(frame, engine.metrics)
 # Streamlit: st.plotly_chart(figure)
@@ -453,34 +452,33 @@ Changing display grain does not change a rolling metric's calendar grain or wind
 `OneWayPlot` supports additional `group_by` dimensions, like `XYPlot`. Each grouping combination produces its own bar and line traces on a shared category/bin axis. See grouped comparisons below.
 
 
-## Plot names and direct XY configuration
+## Plot names and direct time-series configuration
 
 Every plot in a Dashboard must have a unique, nonempty `name`, across both XY and one-way plots. Validation runs at construction and again at render time, including plots hidden by the viewer. Duplicate names raise a ValueError naming the duplicates; the demo shows it as a dashboard configuration error. Leading/trailing whitespace does not distinguish names. `title` is an optional display override and does not replace the unique name.
 
 ```python
-XYPlot(
+TimeSeriesPlot(
     name="Weekly NIPQ by product",
     x="date",                         # source column; defaults to Dataset.time_column
     y=("nipq", "planned_nipq"),         # registered metric names; a single string also works
     grain="weekly",
     group_by=("product",),
-    controls=True,
 )
 ```
 
-Other supported query options are `filters`, `start`, and `end`. These are translated into an internal QuerySpec, preserving query batching and cache reuse. `QuerySpec` remains available for direct engine requests; passing it as XYPlot's second argument is replaced by the x/y API.
+Other supported query options are `filters`, `start`, and `end`. These are translated into an internal QuerySpec, preserving query batching and cache reuse. `QuerySpec` remains available for direct engine requests; plot wrappers use the x/y API.
 
 
 ## Aligned plot wrapper API
 
-Both wrappers use `name`, `x`, `y`, `title`, and `customise`. `y` accepts a single registered metric name or a tuple/list of unique metric names. OneWayPlot also requires `bar` and permits empty `y` for a bar-only plot. XYPlot requires at least one y metric. The wrappers are independent Plotly figure builders, with a small shared internal layout helper.
+All plot wrappers use `name`, `x`, `y`, `title`, and `customise`. `y` accepts a single registered metric name or a tuple/list of unique metric names. OneWayPlot also requires `bar` and permits empty `y` for a bar-only plot. XYPlot and TimeSeriesPlot require at least one y metric. The wrappers are independent Plotly figure builders, with a small shared internal layout helper.
 
 ```python
-XYPlot("Trend", x="date", y="nipq", grain="weekly")
+TimeSeriesPlot("Trend", x="date", y="nipq", grain="weekly")
 OneWayPlot("Age profile", x="age", y="nipq", bar="quotes", bins=BinSpec(n=10))
 ```
 
-For both classes, `figure(engine, filters=...)` prepares data and delegates to `figure_from_data(frame, metrics)`. Here `metrics` is the name-to-Metric mapping exposed by `engine.metrics`. Both return a `go.Figure`, and apply `customise` after layout defaults. Each class retains its own data preparation and rendering logic.
+For all three classes, `figure(engine, filters=...)` prepares data and delegates to `figure_from_data(frame, metrics)`. Here `metrics` is the name-to-Metric mapping exposed by `engine.metrics`. All return a `go.Figure`, and apply `customise` after layout defaults. Each class retains its own data preparation and rendering logic.
 
 ```python
 plot = OneWayPlot("Product profile", x="product", bar="quotes", y="nipq")
@@ -572,3 +570,79 @@ figure = plot.figure_from_data(grouped, engine.metrics, bar_frame=overall)
 ```
 
 A grouped shared-bar figure requires an ungrouped `bar_frame`, with one row per category, to avoid silently summing group ratios. `figure(engine)` supplies it automatically.
+
+
+## Controls and ControlGroup: applied analysis variables
+
+A Control is an author variable exposed to viewers. Filters select source
+populations; controls configure calculations and presentation. Fixed parameter
+values remain supported.
+
+```python
+period = Control("rolling_days", "number", 7, label="Rolling days")
+grain = Control("display_grain", "selectbox", "daily",
+                options=("daily", "weekly", "monthly"))
+smoothed = RollingMetric(nipq, CalendarWindow(periods=period), name="nipq_rolling")
+trend = TimeSeriesPlot("NIPQ", y=("nipq", "nipq_rolling"), grain=grain)
+
+Dashboard(
+    "Trading", source, metrics=(nipq, smoothed), plots=(trend,),
+    controls=(
+        ControlGroup("smoothing", period, title="Smoothing"),
+        ControlGroup("display", grain, title="Display"),
+    ),
+).render()
+```
+
+Supported widgets are `selectbox`, `multiselect`, `number`, `text` and `checkbox`.
+Specify `default`, optional `label`, and `options` for categorical widgets.
+`ControlGroup.controls` accepts a single Control, list or tuple;
+`Dashboard.controls` accepts a single ControlGroup or collection. Group names
+must be unique, and control names must be unique across the dashboard. Referenced
+controls must be registered in a group.
+
+Groups appear as separate forms in a collapsed **Analysis settings** expander
+above the charts. Each has an Apply settings button. Draft edits do not affect
+queries; applying one group preserves other groups' applied settings and drafts.
+There is no immediate mode or Clear button. Filter Apply/Clear is independent.
+Values and resolved definitions are per browser session.
+
+References are supported in `CalendarWindow.periods`, `CalendarWindow.grain`,
+`NumericWindow.width` and `TimeSeriesPlot.grain`. Authors choose sensible widget
+values and combinations; there is no custom control validation framework.
+Concrete model and engine requirements still apply (for example, positive integer
+calendar periods). A failed calculation leaves settings available for correction;
+there is no automatic rollback to the previous analysis.
+
+Configurable rolling metrics require explicit stable names. Automatic labels
+reflect applied windows; explicit aliases remain as authored. Definitions are
+copied and resolved before execution, without mutating author objects. For direct
+non-UI execution, `dashboard_engine.models.resolve_controls(definitions, values)`
+returns concrete copies, with values keyed by control name.
+
+Metric changes use `engine.set_metrics(metrics)` without rebuilding the connection
+or dataset views. XY and one-way result caches include the complete resolved
+metric registry. Switching back to earlier definitions can reuse cached results
+until LRU eviction or dataset refresh. A change to any metric may cause misses
+for unrelated queries; dependency-specific caching is deferred. New windows still
+require analytical execution.
+
+### Migration
+
+Replace time-based `XYPlot(...)` definitions with `TimeSeriesPlot(...)`. Remove
+`controls=True`; explicitly register grain controls through a ControlGroup instead.
+General `XYPlot` requires x and no longer accepts grain/start/end. Numeric rolling
+metrics continue to work with XYPlot. Date reporting and calendar-window behaviour
+remain on TimeSeriesPlot; its grain defaults to daily and must be a calendar grain.
+
+
+### Control performance smoke check
+
+The benchmark script now compares fixed and control-resolved definitions, checks
+result equivalence with floating-point tolerance, applies a new window on the same
+connection, and switches back to cached results. A one-million-row local run on
+12 November 2026 measured approximately 0.115 s for the fixed query, 0.059 s for
+the equivalent control-resolved query, 0.000064 s for definition replacement,
+0.052 s for a changed-window query and 0.00069 s for switching back with cache
+reuse. Runs are sequential and affected by warm caches and timing variation;
+these numbers do not establish a speed advantage or production capacity.
