@@ -5,7 +5,7 @@ import unittest
 from unittest.mock import patch
 
 import polars as pl
-from dashboard_engine import (Dataset, Metric, DerivedMetric, RollingMetric, CalendarWindow,
+from duckndash import (Dataset, Metric, DerivedMetric, RollingMetric, CalendarWindow,
                               NumericWindow, DuckDBEngine, QuerySpec, Predicate, XYPlot, TimeSeriesPlot)
 
 
@@ -159,7 +159,7 @@ class WindowTests(unittest.TestCase):
             calls.append(query)
             return original(engine, query)
         script = f"""
-from dashboard_engine import *
+from duckndash import *
 q = Metric('quotes', 'SUM(quotes)', additive=True)
 grain = Control('grain', 'selectbox', 'daily', options=('daily', 'weekly'))
 Dashboard('Rolling UI', Dataset({str(self.path)!r}, time_column='quote_date', missing_dates='no_activity'),
@@ -180,7 +180,7 @@ Dashboard('Rolling UI', Dataset({str(self.path)!r}, time_column='quote_date', mi
 
     def test_example_plot_and_no_plot_wide_rolling(self):
         from main import build_dashboard
-        from dashboard_engine.models import resolve_controls
+        from duckndash.models import resolve_controls
         dashboard = build_dashboard()
         values = {c.name: c.default for g in dashboard.controls for c in g.controls}
         with DuckDBEngine(dashboard.dataset, resolve_controls(dashboard.metrics, values)) as engine:

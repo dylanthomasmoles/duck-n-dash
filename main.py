@@ -4,7 +4,7 @@ from datetime import datetime
 
 import streamlit as st
 
-from dashboard_engine import (
+from duckndash import (
     BinSpec, Dashboard, Dataset, Filter, FilterGroup, Metric, DerivedMetric, OneWayPlot,
     XYPlot, TimeSeriesPlot, RollingMetric, CalendarWindow, Control, ControlGroup, PlotGroup, BarPlot, HistogramPlot, BoxPlot,
     HeatmapPlot, DoubleLiftPlot, DataTable, ScenarioTable, KPICard, QuerySpec, DateAnnotation, DatetimeAnnotation, DurationWindow,
@@ -43,7 +43,7 @@ def build_dashboard():
                                                           selector=lambda trace: trace.name.startswith("Net income / quote · ")))
 
     return Dashboard(
-        "Pricing dashboard engine", dataset, metrics,
+        "DuckNDash", dataset, metrics,
         filters=(
             FilterGroup("products", (Filter("product", label="Product line"), Filter("channel", label="Sales channel")), title="Product features"),
             FilterGroup("reporting", (Filter("date", "date_range"),), title="Reporting period"),
@@ -94,7 +94,7 @@ def build_dashboard():
 
 
 def main():
-    st.set_page_config(page_title="Dashboard engine", layout="wide")
+    st.set_page_config(page_title="DuckNDash", layout="wide")
     try:
         build_dashboard().render()
     except ValueError as error:

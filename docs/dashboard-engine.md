@@ -1,13 +1,18 @@
-# V1 classes and usage
+# DuckNDash classes and usage
 
 ## Architecture and quick start
 
-The library lives in `dashboard_engine`. DuckDB reads Parquet and performs all data filtering, aggregation, ranking, binning and rolling calculations. Polars is the result container, not a second query backend. Plotly graph_objects builds figures, and Streamlit handles viewer state.
+The library lives in `duckndash`. DuckDB reads Parquet and performs all data filtering, aggregation, ranking, binning and rolling calculations. Polars is the result container, not a second query backend. Plotly graph_objects builds figures, and Streamlit handles viewer state.
+
+The planned common alias is `import duckndash as dnd`, for example
+`dnd.TimeSeriesPlot(...)`. This is an optional convention: `import duckndash` and
+`from duckndash import TimeSeriesPlot` remain supported. This guide keeps direct
+imports for lighter examples without repeated prefixes.
 
 Run the complete example with `uv run streamlit run main.py`. `main.py` is also a copyable example of configuring a dashboard in ordinary Python.
 
 ```python
-from dashboard_engine import (
+from duckndash import (
     Dataset, Metric, DerivedMetric, RollingMetric, CalendarWindow, NumericWindow,
     Predicate, QuerySpec, BinSpec, DuckDBEngine,
     Filter, FilterGroup, Control, ControlGroup, XYPlot, TimeSeriesPlot, OneWayPlot, BarPlot, HistogramPlot, BoxPlot, Dashboard,
@@ -377,7 +382,7 @@ These are same-process synthetic runs with warm OS file caches, not cold-storage
 Use a named scope when a filter must affect only certain measures. For example, `sold_product` is null for unconverted quotes. A shared row filter on that column would lose those quotes, and retaining null rows alone would still lose quotes converted to other products.
 
 ```python
-from dashboard_engine import DerivedMetric
+from duckndash import DerivedMetric
 
 metrics = (
     Metric("quotes", "SUM(quote_count)", additive=True),
@@ -617,7 +622,7 @@ there is no automatic rollback to the previous analysis.
 Configurable rolling metrics require explicit stable names. Automatic labels
 reflect applied windows; explicit aliases remain as authored. Definitions are
 copied and resolved before execution, without mutating author objects. For direct
-non-UI execution, `dashboard_engine.models.resolve_controls(definitions, values)`
+non-UI execution, `duckndash.models.resolve_controls(definitions, values)`
 returns concrete copies, with values keyed by control name.
 
 Metric changes use `engine.set_metrics(metrics)` without rebuilding the connection
@@ -658,7 +663,7 @@ Supported members are XYPlot, TimeSeriesPlot, OneWayPlot, BarPlot, HistogramPlot
 BoxPlot, HeatmapPlot, DoubleLiftPlot, DataTable, ScenarioTable and KPICard; nested groups are not supported. `max_columns` must be a positive integer.
 
 ```python
-from dashboard_engine import PlotGroup
+from duckndash import PlotGroup
 
 Dashboard(
     "Trading", source, metrics,
@@ -1031,7 +1036,7 @@ upstream; no timezone conversion, automatic sampling or point limits are applied
 ### Date and datetime annotations
 
 ```python
-from dashboard_engine import DateAnnotation, DatetimeAnnotation
+from duckndash import DateAnnotation, DatetimeAnnotation
 
 TimeSeriesPlot("Trading changes", x="event_time", y="conversion", grain="hourly",
     annotations=(DateAnnotation("2026-11-13", "Rating update"),
@@ -1121,7 +1126,7 @@ is no automatic point-count limit.
 ### DurationWindow
 
 ```python
-from dashboard_engine import DurationWindow
+from duckndash import DurationWindow
 
 failure_total = RollingMetric(failures, DurationWindow(minutes=5), name="failures_5min")
 period = Control("duration_seconds", "number", 30)

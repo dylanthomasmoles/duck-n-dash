@@ -8,9 +8,9 @@ import polars as pl
 from polars.testing import assert_frame_equal
 from streamlit.testing.v1 import AppTest
 
-from dashboard_engine import (Dataset, Metric, DerivedMetric, RollingMetric, CalendarWindow, DurationWindow,
+from duckndash import (Dataset, Metric, DerivedMetric, RollingMetric, CalendarWindow, DurationWindow,
     Control, DateAnnotation, DatetimeAnnotation, DuckDBEngine, QuerySpec, Predicate, TimeSeriesPlot)
-from dashboard_engine.models import resolve_controls, time_bound_ns
+from duckndash.models import resolve_controls, time_bound_ns
 
 
 class TimeEnhancementTests(unittest.TestCase):
@@ -196,7 +196,7 @@ class TimeEnhancementTests(unittest.TestCase):
 
     def test_datetime_widgets_validation_clear_and_day_range(self):
         script=f'''
-from dashboard_engine import *
+from duckndash import *
 Dashboard('Datetime UI',Dataset({str(self.path)!r},time_column='ts'),(Metric('quotes','SUM(quotes)'),),
  filters=(FilterGroup('time',Filter('ts','datetime_range')),FilterGroup('group',Filter('group'))),
  plots=(TimeSeriesPlot('Time',y='quotes',grain='second'),)).render()
@@ -242,7 +242,7 @@ Dashboard('Datetime UI',Dataset({str(self.path)!r},time_column='ts'),(Metric('qu
 
     def test_duration_and_grain_controls_and_primary_table_only(self):
         script=f"""
-from dashboard_engine import *
+from duckndash import *
 n=Control('window','number',2)
 g=Control('grain','selectbox','second',options=('second','minute','hourly'))
 q=Metric('quotes','SUM(quotes)',additive=True)

@@ -7,7 +7,7 @@ import polars as pl
 from polars.testing import assert_frame_equal
 from streamlit.testing.v1 import AppTest
 
-from dashboard_engine import (
+from duckndash import (
     BarPlot, BinSpec, BoxPlot, Dataset, DerivedMetric, DuckDBEngine, HistogramPlot,
     Metric, PlotGroup, Predicate, Dashboard,
 )
@@ -236,7 +236,7 @@ class DistributionTests(unittest.TestCase):
 
     def test_dashboard_groups_visibility_and_name_validation(self):
         script = f'''
-from dashboard_engine import *
+from duckndash import *
 Dashboard('Distributions', Dataset({str(self.path)!r}), (Metric('quotes','SUM(quotes)'),),
  plots=(PlotGroup('Shapes', (
     BarPlot('Bars', 'factor', 'quotes'),

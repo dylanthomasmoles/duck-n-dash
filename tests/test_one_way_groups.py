@@ -4,7 +4,7 @@ import unittest
 
 import polars as pl
 
-from dashboard_engine import BinSpec, Dataset, DuckDBEngine, Metric, OneWayPlot, Predicate
+from duckndash import BinSpec, Dataset, DuckDBEngine, Metric, OneWayPlot, Predicate
 
 
 class GroupedOneWayTests(unittest.TestCase):
@@ -99,8 +99,8 @@ class GroupedOneWayTests(unittest.TestCase):
             self.engine.one_way('product', 'quotes', group_by=('missing',))
 
     def test_display_others_defaults_and_applied_control(self):
-        from dashboard_engine import Control, DataTable
-        from dashboard_engine.models import resolve_controls
+        from duckndash import Control, DataTable
+        from duckndash.models import resolve_controls
         others = Control('others', 'checkbox', True)
         source = OneWayPlot('Controlled', 'product', 'quotes', y='conversion',
                             levels=('Home',), group_by='model', shared_bars=True,

@@ -7,11 +7,11 @@ from unittest.mock import patch
 import polars as pl
 from streamlit.testing.v1 import AppTest
 
-from dashboard_engine import (
+from duckndash import (
     BinSpec, CalendarWindow, Control, ControlGroup, Dashboard, Dataset, DuckDBEngine,
     Metric, NumericWindow, QuerySpec, RollingMetric, TimeSeriesPlot, XYPlot,
 )
-from dashboard_engine.models import resolve_controls
+from duckndash.models import resolve_controls
 
 
 class ControlTests(unittest.TestCase):
@@ -112,7 +112,7 @@ class ControlTests(unittest.TestCase):
 
     def script(self):
         return f'''
-from dashboard_engine import *
+from duckndash import *
 period = Control('period', 'number', 1)
 grain = Control('grain', 'selectbox', 'daily', options=('daily', 'weekly', 'monthly'))
 q = Metric('quotes', 'SUM(quotes)', additive=True)
@@ -189,7 +189,7 @@ Dashboard('Controls', Dataset({str(self.path)!r}, time_column='day', missing_dat
 
     def test_all_widget_types(self):
         app = AppTest.from_string('''
-from dashboard_engine import Control, ControlGroup
+from duckndash import Control, ControlGroup
 ControlGroup('inputs', (
     Control('choice', 'selectbox', 'A', options=('A', 'B')),
     Control('many', 'multiselect', ('A',), options=('A', 'B')),
@@ -209,7 +209,7 @@ ControlGroup('inputs', (
     def test_engine_replaced_for_dataset_or_options_changes(self):
         script = f'''
 import streamlit as st
-from dashboard_engine import *
+from duckndash import *
 options = {{'threads': 1}} if st.session_state.get('changed_options') else {{}}
 preparation = 'SELECT *, 1 AS extra FROM source' if st.session_state.get('changed_dataset') else 'SELECT * FROM source'
 Dashboard('Lifetime', Dataset({str(self.path)!r}, preparation_sql=preparation), (), engine_options=options).render()

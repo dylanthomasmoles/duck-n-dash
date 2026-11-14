@@ -1,4 +1,6 @@
-# DuckDB Streamlit dashboard engine
+# DuckNDash
+
+Code-first analytical dashboards powered by DuckDB.
 
 A code-first dashboard library: Parquet → DuckDB → Polars results → Plotly graph_objects → Streamlit.
 
@@ -14,10 +16,24 @@ See **[the v1 class and usage guide](docs/dashboard-engine.md)** for complete ex
 
 For current project status, accepted decisions and remaining work, read [the handoff](docs/HANDOFF.md).
 
+## Import convention
+
+`dnd` is the planned common alias for DuckNDash:
+
+```python
+import duckndash as dnd
+
+quotes = dnd.Metric("quotes", "SUM(quotes)")
+```
+
+The alias is optional. `import duckndash` and direct imports such as
+`from duckndash import Metric` remain fully supported. The examples below keep
+direct imports for lighter code without repeated prefixes.
+
 ## Minimal dashboard
 
 ```python
-from dashboard_engine import (
+from duckndash import (
     Dashboard, Dataset, Metric, Filter, FilterGroup, TimeSeriesPlot, RollingMetric, CalendarWindow,
 )
 
@@ -43,8 +59,8 @@ For scatter, line and spline styling, see [customise examples](docs/dashboard-en
 ## Container
 
 ```sh
-docker build -t dashboard-engine .
-docker run --rm -p 127.0.0.1:8080:8080 dashboard-engine
+docker build -t duckndash .
+docker run --rm -p 127.0.0.1:8080:8080 duckndash
 ```
 
 The app accepts Cloud Run's `PORT` environment variable. This v1 reads bundled/local Parquet; it does not query BigQuery. `pricing.py` and its original plan fixtures remain as a separate legacy example and regression tests, outside the new engine.
@@ -69,7 +85,7 @@ plot `controls` option has been removed. See the guide for migration and example
 Mix standalone plots and ordered `PlotGroup` objects in `Dashboard.plots`:
 
 ```python
-from dashboard_engine import PlotGroup, TimeSeriesPlot, OneWayPlot
+from duckndash import PlotGroup, TimeSeriesPlot, OneWayPlot
 
 plots = (
     PlotGroup("Trading", (
@@ -89,7 +105,7 @@ Standalone plots remain full width. See the guide for details.
 ## Bars and distributions
 
 ```python
-from dashboard_engine import BarPlot, HistogramPlot, BoxPlot, BinSpec
+from duckndash import BarPlot, HistogramPlot, BoxPlot, BinSpec
 
 plots = (
     BarPlot("Quote volume by age", x="age", y="quotes", bins=BinSpec(n=10),
@@ -113,7 +129,7 @@ source bounds. See the guide for bins, normalization and prepared-frame APIs.
 ## Heatmaps, tables, KPI cards and double lift
 
 ```python
-from dashboard_engine import HeatmapPlot, DataTable, ScenarioTable, KPICard, DoubleLiftPlot, QuerySpec
+from duckndash import HeatmapPlot, DataTable, ScenarioTable, KPICard, DoubleLiftPlot, QuerySpec
 
 # Each display works standalone or inside PlotGroup.
 HeatmapPlot("NIPQ by age and channel", x="age", y="channel", z="nipq",
@@ -143,7 +159,7 @@ and the next plot-enhancement wave remain deferred.
 ## Time-series enhancements
 
 ```python
-from dashboard_engine import DateAnnotation, DatetimeAnnotation, DurationWindow
+from duckndash import DateAnnotation, DatetimeAnnotation, DurationWindow
 
 TimeSeriesPlot("Conversion", x="event_time", y="conversion", grain="minute",
                average_lines=True,
@@ -196,3 +212,11 @@ Streamlit startup and its local health endpoint were also verified.
 OneWayPlot uses `display_others=True` for Other visibility. Bind it to a checkbox
 Control in an applied ControlGroup to expose the setting; plots no longer create
 their own Show Other checkbox. The demo shares this setting across one-way plots.
+
+## Import migration
+
+The working product name is DuckNDash; its Python module and project metadata name
+are `duckndash`. Update imports from `from dashboard_engine import Dashboard` to
+`from duckndash import Dashboard` (and submodules such as `duckndash.models`).
+There is no compatibility shim. Public classes and the usage-guide path are unchanged.
+This internal rename does not introduce packaging/publishing or establish name ownership.

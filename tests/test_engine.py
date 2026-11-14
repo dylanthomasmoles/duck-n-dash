@@ -5,7 +5,7 @@ import unittest
 
 import polars as pl
 
-from dashboard_engine import (RollingMetric, CalendarWindow, BinSpec, Dataset, DuckDBEngine, Metric, OneWayPlot,
+from duckndash import (RollingMetric, CalendarWindow, BinSpec, Dataset, DuckDBEngine, Metric, OneWayPlot,
                               Predicate, QuerySpec, XYPlot, TimeSeriesPlot)
 
 
@@ -142,7 +142,7 @@ class EngineTests(unittest.TestCase):
         self.assertLess(fig.layout.legend.y, -.2)
 
     def test_direct_xy_configuration_and_unique_plot_names(self):
-        from dashboard_engine import Dashboard
+        from duckndash import Dashboard
         plot = TimeSeriesPlot('Direct', x='day', y='nipq', grain='weekly', group_by=('species',))
         self.assertEqual(plot.query.metrics, ('nipq',))
         self.assertEqual(len(plot.figure(self.engine).data), 4)
@@ -162,7 +162,7 @@ class EngineTests(unittest.TestCase):
 
     def test_aligned_plot_api_and_precomputed_one_way(self):
         from unittest.mock import patch
-        from dashboard_engine import Filter
+        from duckndash import Filter
         from dataclasses import fields
         plot = OneWayPlot('Aligned', x='species', bar='quotes', y='nipq',
                           customise=lambda fig: fig.update_layout(height=610))

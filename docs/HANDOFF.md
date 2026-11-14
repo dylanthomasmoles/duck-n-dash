@@ -1,4 +1,53 @@
-# Dashboard engine — project handoff
+# DuckNDash — project handoff
+
+## Completed build: DuckNDash rename
+
+On 14 November 2026 the project name was agreed as **DuckNDash**, with the tagline
+“Code-first analytical dashboards powered by DuckDB.” The Python module and
+virtual distribution/project name are now `duckndash`; no DB suffix is appended.
+The agreed [rename plan](duckndash-rename-plan.md) is implemented and verified.
+
+Import convention: `dnd` is the planned common optional alias (`import duckndash
+as dnd`). Plain `import duckndash` and direct symbol imports remain supported;
+existing examples retain direct imports for lighter code. This is a documentation
+convention, not a separate package/module or a required migration.
+
+- Renamed the module directory to duckndash/ without a dashboard_engine shim.
+  All 31 top-level exports, six module filenames/contents and relative imports
+  were preserved; only callers' import paths changed.
+- Updated main.py, scripts, tests and embedded AppTest snippets, demo branding
+  (page title/dashboard heading DuckNDash), associated widget/session keys,
+  active README/guide imports and Docker COPY/image-tag examples.
+- pyproject.toml and uv.lock now identify the virtual root as duckndash 0.1.0.
+  uv tooling updated the lock; all dependency versions/sources, Python constraints
+  and the existing no-build-system setup remain unchanged.
+- The repository/workspace directory, class names (including DuckDBEngine and
+  Dashboard), datasets, SQL/internal prefixes and docs/dashboard-engine.md path
+  are unchanged. Local README/handoff edits and the rename plan were preserved.
+- Verified uv sync --locked; all 100 tests pass through the standard uv command.
+  The million-row benchmark passes all existing checks (including 120 second-level
+  traffic points, 84 heatmap cells, ten lift buckets and cache reuse).
+- Verified every export and submodule import under duckndash, matching original
+  module hashes and dependency records; the old module is not importable. Active
+  code/config searches contain no old imports/project identity.
+- Smoke-tested uv run --locked streamlit run main.py with a local health endpoint
+  (HTTP 200/ok); stopped the temporary server afterwards. AppTests also execute
+  the actual demo. Docker is unavailable locally: COPY was inspected, but no
+  container build/startup was verified.
+
+This was an internal rename, not installable-package/release work. No publishing,
+Git tag or commit was made. Availability/trademark checks have not been performed;
+DuckNDash remains a working title, not a claim of registry-name ownership.
+The next broader phase remains realistic synthetic datasets and battle testing.
+
+### Current module architecture
+
+- `duckndash.models`: data/metric/window/query definitions, annotations and controls.
+- `duckndash.engine`: DuckDBEngine analytical execution and session-local caches.
+- `duckndash.plots`: independent Plotly figure/data wrappers.
+- `duckndash.displays`: DataTable, ScenarioTable and KPICard.
+- `duckndash.ui`: Dashboard, PlotGroup, FilterGroup and ControlGroup orchestration.
+- `duckndash.__init__`: unchanged public exports under the new import name.
 
 Current checkpoint: 14 November 2026. The agreed controls and plot-split phase
 and subsequent Streamlit plot-group layouts, distribution plots and analytical displays have been implemented. The user has authorised project changes, environment repairs
@@ -165,6 +214,8 @@ so no container build has been verified.
 ## First-day checkpoint (historical)
 
 The remaining first-day notes record the original design and roadmap discussion.
+Old dashboard_engine module paths below are historical pre-rename references;
+use the current duckndash architecture above.
 Where they mention the old XYPlot API or discussion-only status, the current
 checkpoint above and updated usage guide take precedence.
 
@@ -190,7 +241,7 @@ Pipeline: local Parquet → DuckDB reading/filtering/aggregation → Polars resu
 - Dataset.time_column is a default, not the only date column permitted.
 - The former pricing/BigQuery example remains as legacy code, outside the new engine. Do not treat it as the intended architecture for new features.
 
-Implementation modules:
+Implementation modules (historical pre-rename paths):
 
 - `dashboard_engine/models.py`: Dataset, Metric, DerivedMetric, RollingMetric, CalendarWindow, NumericWindow, Predicate, QuerySpec and BinSpec.
 - `dashboard_engine/engine.py`: DuckDB execution, dependency resolution, parameter binding, metadata/result caches, bins, categorical ranking and grouped/rolling aggregation.

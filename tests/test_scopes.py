@@ -5,7 +5,7 @@ import unittest
 
 import polars as pl
 
-from dashboard_engine import Dataset, DuckDBEngine, Metric, DerivedMetric, RollingMetric, CalendarWindow, Predicate, QuerySpec
+from duckndash import Dataset, DuckDBEngine, Metric, DerivedMetric, RollingMetric, CalendarWindow, Predicate, QuerySpec
 
 
 class ScopeTests(unittest.TestCase):
@@ -81,7 +81,7 @@ class ScopeTests(unittest.TestCase):
         from streamlit.testing.v1 import AppTest
         path = str(Path(self.tmp.name) / 'quotes.parquet')
         script = f"""
-from dashboard_engine import *
+from duckndash import *
 Dashboard('Scope UI', Dataset({path!r}),
     (Metric('quotes', 'SUM(quotes)'), Metric('sales', 'SUM(sales)', scope='sales')),
     filters=(FilterGroup('sold', (Filter('sold_product', scope='sales'),)),),

@@ -55,7 +55,7 @@ class StreamlitTests(unittest.TestCase):
         before = self.chart_values(app)
         app.multiselect[0].set_value(["Home"])
         self.assertEqual(self.chart_values(app), before)
-        app.button(key="FormSubmitter:Pricing dashboard engine:filter:products:form-Apply filters").click().run()
+        app.button(key="FormSubmitter:DuckNDash:filter:products:form-Apply filters").click().run()
         after = self.chart_values(app)
         self.assertNotEqual(before, after)
         self.assertEqual(len(after), len(before))
@@ -66,11 +66,11 @@ class StreamlitTests(unittest.TestCase):
     def test_empty_selection_and_independent_groups(self):
         app = AppTest.from_file(str(APP_PATH)).run()
         app.multiselect[0].set_value([])
-        app.button(key="FormSubmitter:Pricing dashboard engine:filter:products:form-Apply filters").click().run()
+        app.button(key="FormSubmitter:DuckNDash:filter:products:form-Apply filters").click().run()
         self.assertFalse(app.exception)
         # Submitting the reporting group must preserve the product group's empty selection.
-        app.button(key="FormSubmitter:Pricing dashboard engine:filter:reporting:form-Apply filters").click().run()
-        self.assertEqual(app.session_state["Pricing dashboard engine:filter:products:applied"][0].value, None)
+        app.button(key="FormSubmitter:DuckNDash:filter:reporting:form-Apply filters").click().run()
+        self.assertEqual(app.session_state["DuckNDash:filter:products:applied"][0].value, None)
         self.assertFalse(app.exception)
 
     def test_clear_group_resets_widgets_and_applied_state(self):
@@ -79,23 +79,23 @@ class StreamlitTests(unittest.TestCase):
         self.assertEqual(app.multiselect[0].value, [])
         before = self.chart_values(app)
         app.multiselect[0].set_value(['Home'])
-        app.button(key="FormSubmitter:Pricing dashboard engine:filter:products:form-Apply filters").click().run()
+        app.button(key="FormSubmitter:DuckNDash:filter:products:form-Apply filters").click().run()
         self.assertNotEqual(self.chart_values(app), before)
-        app.button(key="FormSubmitter:Pricing dashboard engine:filter:products:form-Clear filters").click().run()
+        app.button(key="FormSubmitter:DuckNDash:filter:products:form-Clear filters").click().run()
         self.assertEqual(app.multiselect[0].value, [])
-        self.assertEqual(app.session_state['Pricing dashboard engine:filter:products:applied'], ())
+        self.assertEqual(app.session_state['DuckNDash:filter:products:applied'], ())
         self.assertEqual(self.chart_values(app), before)
         self.assertFalse(app.exception)
 
     def test_compatible_plots_share_aggregation(self):
-        from dashboard_engine import DuckDBEngine
+        from duckndash import DuckDBEngine
         original = DuckDBEngine._compile
         calls = []
         def compile_query(engine, query):
             calls.append(query)
             return original(engine, query)
         script = """
-from dashboard_engine import *
+from duckndash import *
 Dashboard('Batching', Dataset('data/quotes.parquet', time_column='date', missing_dates='no_activity'),
     (Metric('quotes', 'SUM(quotes)'), Metric('income', 'SUM(net_income)')),
     plots=(TimeSeriesPlot('Quotes', y=('quotes',), grain='monthly'),
@@ -110,7 +110,7 @@ Dashboard('Batching', Dataset('data/quotes.parquet', time_column='date', missing
 
     def test_numeric_inputs_and_slider(self):
         script = """
-from dashboard_engine import *
+from duckndash import *
 Dashboard('Ranges', Dataset('data/quotes.parquet'), (Metric('quotes','SUM(quotes)'),),
  filters=(FilterGroup('age', (Filter('age','numeric_range'), Filter('age','slider', label='Age slider'))),),
  plots=()).render()
@@ -134,7 +134,7 @@ Dashboard('Ranges', Dataset('data/quotes.parquet'), (Metric('quotes','SUM(quotes
         self.assertFalse(app.exception)
 
     def test_single_filter_and_single_group_inputs(self):
-        from dashboard_engine import Filter, FilterGroup, Dashboard, Dataset
+        from duckndash import Filter, FilterGroup, Dashboard, Dataset
         f = Filter('product')
         for values in ([f], (f,), f):
             with self.subTest(values=type(values).__name__):
@@ -148,7 +148,7 @@ Dashboard('Ranges', Dataset('data/quotes.parquet'), (Metric('quotes','SUM(quotes
         with self.assertRaisesRegex(TypeError, 'only FilterGroup objects'):
             Dashboard('Invalid', Dataset('data/quotes.parquet'), (), filters=[f])
         app = AppTest.from_string("""
-from dashboard_engine import *
+from duckndash import *
 Dashboard('Single UI', Dataset('data/quotes.parquet'), (),
           filters=FilterGroup('Products', Filter('product'))).render()
 """).run()
@@ -175,14 +175,14 @@ Dashboard('Single UI', Dataset('data/quotes.parquet'), (),
         return [normalise(json.loads(chart.proto.spec)) for chart in app.get("plotly_chart")]
 
     def test_missing_parquet(self):
-        from dashboard_engine import Dashboard, Dataset
+        from duckndash import Dashboard, Dataset
         with patch("main.build_dashboard", return_value=Dashboard("Missing", Dataset("/missing-data.parquet"), ())), self.assertLogs(level='ERROR'):
             # Use a small script importing main so the patch applies across AppTest execution.
             app = AppTest.from_string("from main import main\nmain()").run()
         self.assertIn("Unable to load dashboard", app.error[0].value)
 
     def test_hidden_plots_do_not_query(self):
-        from dashboard_engine import DuckDBEngine
+        from duckndash import DuckDBEngine
         app = AppTest.from_file(str(APP_PATH)).run()
         with patch.object(DuckDBEngine, 'query', side_effect=AssertionError('Hidden XY queried')), patch.object(DuckDBEngine, 'one_way', side_effect=AssertionError('Hidden one-way queried')), patch.object(DuckDBEngine, 'histogram', side_effect=AssertionError('Hidden histogram queried')), patch.object(DuckDBEngine, 'box_summary', side_effect=AssertionError('Hidden box queried')):
             app.multiselect[2].set_value([]).run()

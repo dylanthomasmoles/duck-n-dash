@@ -10,7 +10,7 @@ import polars as pl
 from polars.testing import assert_frame_equal
 from streamlit.testing.v1 import AppTest
 
-from dashboard_engine import (
+from duckndash import (
     BarPlot, BinSpec, BoxPlot, CalendarWindow, DataTable, Dataset, DerivedMetric,
     DoubleLiftPlot, DuckDBEngine, HeatmapPlot, HistogramPlot, KPICard, Metric,
     OneWayPlot, PlotGroup, Predicate, QuerySpec, RollingMetric, ScenarioTable,
@@ -151,7 +151,7 @@ class AnalyticalDisplayTests(unittest.TestCase):
 
     def test_table_kpi_batching_numeric_formatting_and_hidden_suppression(self):
         script = f'''
-from dashboard_engine import *
+from duckndash import *
 Dashboard('Tables', Dataset({str(self.path)!r}), (
  Metric('quotes','SUM(quotes)',alias='Quote count',format=',.0f'),
  Metric('income','SUM(income)',format='.2f'),
@@ -188,7 +188,7 @@ Dashboard('Tables', Dataset({str(self.path)!r}), (
 
     def test_plot_derived_table_applied_controls_without_source_render(self):
         script = f'''
-from dashboard_engine import *
+from duckndash import *
 p = Control('period','number',2)
 g = Control('grain','selectbox','daily',options=('daily','weekly'))
 q = Metric('quotes','SUM(quotes)',additive=True)
@@ -330,7 +330,7 @@ class DoubleLiftTests(unittest.TestCase):
         with self.engine([1,2], [1,1], [1,2], [1,1]):
             pass
         script=f'''
-from dashboard_engine import *
+from duckndash import *
 Dashboard('Mixed',Dataset({str(self.path)!r}), (Metric('total','SUM(a)'),), plots=(
  PlotGroup('Analyses', (
  DoubleLiftPlot('Lift','a','b','c',exposure='w'),

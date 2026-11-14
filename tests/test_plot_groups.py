@@ -4,14 +4,14 @@ from unittest.mock import patch
 
 from streamlit.testing.v1 import AppTest
 
-from dashboard_engine import Dashboard, Dataset, DuckDBEngine, PlotGroup, TimeSeriesPlot, XYPlot
+from duckndash import Dashboard, Dataset, DuckDBEngine, PlotGroup, TimeSeriesPlot, XYPlot
 
 
 class PlotGroupTests(unittest.TestCase):
     @staticmethod
     def script(count=5, max_columns=3):
         return f'''
-from dashboard_engine import *
+from duckndash import *
 plots = tuple(TimeSeriesPlot(f'Plot {{i}}', y='quotes', grain='monthly') for i in range({count}))
 Dashboard('Grid', Dataset('data/quotes.parquet', time_column='date', missing_dates='no_activity'),
           (Metric('quotes', 'SUM(quotes)'),),
@@ -66,7 +66,7 @@ Dashboard('Grid', Dataset('data/quotes.parquet', time_column='date', missing_dat
 
     def test_standalone_and_multiple_groups_keep_order_and_batch_queries(self):
         script = '''
-from dashboard_engine import *
+from duckndash import *
 Dashboard('Mixed', Dataset('data/quotes.parquet', time_column='date'),
  (Metric('quotes', 'SUM(quotes)'), Metric('income', 'SUM(net_income)')),
  plots=(TimeSeriesPlot('Before', y='quotes'),
@@ -91,7 +91,7 @@ Dashboard('Mixed', Dataset('data/quotes.parquet', time_column='date'),
 
     def test_hidden_grouped_one_way_is_not_queried_and_widgets_keep_keys(self):
         script = '''
-from dashboard_engine import *
+from duckndash import *
 others = Control('others', 'checkbox', True)
 Dashboard('Widgets', Dataset('data/quotes.parquet'), (Metric('quotes', 'SUM(quotes)'),),
  controls=ControlGroup('display', others),
