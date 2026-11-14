@@ -188,7 +188,7 @@ Dashboard('Rolling UI', Dataset({str(self.path)!r}, time_column='quote_date', mi
             self.assertEqual([t.mode for t in figure.data], ['lines+markers', 'lines'])
             self.assertEqual(figure.data[1].line.shape, 'spline')
             self.assertNotEqual(figure.data[0].name, figure.data[1].name)
-            self.assertTrue(all(not t.legendgroup for t in figure.data))
+            self.assertEqual(len({t.legendgroup for t in figure.data}), len(figure.data))
         with self.assertRaises(TypeError):
             TimeSeriesPlot('Old', y='quotes', rolling_periods=7)
 

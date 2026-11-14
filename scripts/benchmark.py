@@ -4,7 +4,8 @@ uv run python scripts/benchmark.py --rows 1000000
 """
 import argparse
 from concurrent.futures import ThreadPoolExecutor
-from datetime import date
+from dataclasses import replace
+from datetime import date, datetime, timedelta
 import json
 from pathlib import Path
 import resource
@@ -16,8 +17,8 @@ import duckdb
 from polars.testing import assert_frame_equal
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from dashboard_engine import Dataset, DuckDBEngine, Metric, QuerySpec, RollingMetric, CalendarWindow, Control, BinSpec, HistogramPlot, BoxPlot, HeatmapPlot, DoubleLiftPlot
-from dashboard_engine.models import resolve_controls
+from dashboard_engine import Dataset, DuckDBEngine, Metric, QuerySpec, RollingMetric, CalendarWindow, Control, BinSpec, HistogramPlot, BoxPlot, HeatmapPlot, DoubleLiftPlot, DurationWindow, DerivedMetric
+from dashboard_engine.models import resolve_controls, time_bound_ns
 
 
 def main():
@@ -159,13 +160,46 @@ def main():
                                        heatmap_json_bytes=len(heat_figure.to_json().encode('utf-8')),
                                        double_lift_json_bytes=len(lift_figure.to_json().encode('utf-8')))
 
+        traffic_path = Path(directory) / 'traffic.parquet'
+        origin = datetime(2026, 11, 13, 12)
+        origin_ns = time_bound_ns(origin)
+        with duckdb.connect(config={'memory_limit': '512MB', 'threads': 2}) as con:
+            con.execute(f"""COPY (SELECT make_timestamp_ns({origin_ns} + (i % 120) * 1000000000 + (i % 1000) * 1000000) AS ts,
+                1::BIGINT AS requests, (i % 5 = 0)::INTEGER AS failures
+                FROM range({args.rows}) t(i)) TO '{traffic_path}' (FORMAT PARQUET)""")
+        traffic_metrics = (Metric('requests', 'SUM(requests)', additive=True),
+                           Metric('failures', 'SUM(failures)', additive=True),
+                           DerivedMetric('failure_rate', 'failures/NULLIF(requests,0)'),
+                           RollingMetric('failures', DurationWindow(seconds=5), name='failures_5s'))
+        traffic_query = QuerySpec(('requests', 'failure_rate', 'failures_5s'), grain='second',
+                                  start=origin, end=origin + timedelta(seconds=119, microseconds=999999))
+        with DuckDBEngine(Dataset(str(traffic_path), time_column='ts', missing_dates='no_activity'), traffic_metrics) as engine:
+            start = perf_counter()
+            traffic = engine.query(traffic_query)
+            intraday_seconds = perf_counter() - start
+            assert traffic.height == 120
+            assert traffic['requests'].sum() == args.rows
+            reference = engine.time_series_averages(traffic_query)
+            assert reference['requests'][0] == args.rows
+            assert isclose(reference['failure_rate'][0], ((args.rows+4)//5)/args.rows, rel_tol=1e-10)
+            last = time_bound_ns(traffic_query.end, upper=True)
+            expected = engine._connection.sql('SELECT sum(failures) FROM prepared WHERE epoch_ns(ts) > ? AND epoch_ns(ts) <= ?',
+                                               params=[last-5_000_000_000,last]).fetchall()[0][0]
+            assert traffic['failures_5s'][-1] == (expected or 0)
+            start = perf_counter()
+            assert_frame_equal(engine.query(traffic_query), traffic)
+            minute_query = replace(traffic_query, grain='minute')
+            assert_frame_equal(engine.time_series_averages(minute_query), reference)
+            intraday = dict(source_rows=args.rows, display_points=traffic.height,
+                            query_seconds=round(intraday_seconds,6), cached_seconds=round(perf_counter()-start,6))
+
         single = session()
         start = perf_counter()
         with ThreadPoolExecutor(max_workers=3) as pool:
             concurrent = list(pool.map(session, range(3)))
         print(json.dumps(dict(source_rows=args.rows, parquet_bytes=path.stat().st_size,
                               single_session=single, control_comparison=control_comparison, distributions=distributions,
-                              analytical_displays=analytical_displays,
+                              analytical_displays=analytical_displays, intraday=intraday,
                               concurrent_sessions=concurrent,
                               concurrent_elapsed_seconds=round(perf_counter()-start, 4),
                               process_peak_rss_native_units=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss), indent=2))

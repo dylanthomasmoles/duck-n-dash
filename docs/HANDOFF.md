@@ -1,6 +1,6 @@
 # Dashboard engine — project handoff
 
-Current checkpoint: 12 November 2026. The agreed controls and plot-split phase
+Current checkpoint: 14 November 2026. The agreed controls and plot-split phase
 and subsequent Streamlit plot-group layouts, distribution plots and analytical displays have been implemented. The user has authorised project changes, environment repairs
 and documentation updates; the earlier discussion-only instruction no longer
 applies. Further feature work should follow the user's next request.
@@ -100,10 +100,40 @@ Existing local handoff/plan content and the previous main.py edits were preserve
   totals, weighted means, cache reuse and aggregate-only payloads: 84 heatmap cells
   (~13 KB), ten lift buckets (~11 KB). See the usage guide for timing/limitations.
 
-The next agreed sequence is a separately specified enhancement wave for existing
-plots (including time-series key-date annotations), then realistic synthetic data
-generation and battle testing across datasets/objectives. Those later waves are
-not implemented. Generic figures, packaging and deployment remain deferred.
+## Completed build: time-series enhancements
+
+The agreed 13 November builder specification is retained in
+[time-series-enhancements-plan.md](time-series-enhancements-plan.md), implemented
+on 14 November. Existing local handoff edits and the plan were preserved.
+
+- Exported immutable DateAnnotation and DatetimeAnnotation with separate strict
+  date/timestamp contracts, timezone-free values, coordinate merging and clipping.
+  Markers remain grain independent and do not affect primary query keys.
+- TimeSeriesPlot.average_lines recomputes each metric/group from reporting-period
+  rows, recursively removing rolling wrappers, preserving scopes and using plot x
+  as the population axis. Labels/solid lines use matching series colours and
+  legend groups; null/all-null references are omitted and singletons only labelled.
+- Engine reporting bounds are shared by primary queries, references and clipping.
+  Date bounds cover whole days; datetime bounds preserve exact instants even for
+  coarse grains. Intraday second/minute/hourly buckets preserve midnight crossings
+  and native nanosecond boundaries. No timezone conversion or point limits.
+- DurationWindow supports seconds/minutes/hours (fixed or applied Control), with
+  (endpoint-duration, endpoint] membership, source metadata/scopes, history and
+  alternate-column cohort semantics. Calendar/numeric windows remain unchanged.
+  Unknown duration completeness is declared-unit bucket coverage, not ingestion proof.
+- Filter datetime_range uses paired ISO text inputs, outward-rounded source defaults,
+  unrestricted blank endpoints and independent validation/Apply/Clear. date_range
+  retains whole-day selection. Tables/data() expose primary results only.
+- The demo retains derived NIPQ, local test plots, filter button layout, existing
+  displays and controls. It adds illustrative annotations, references and a bounded
+  first-day intraday/duration example using preparation SQL, not a new fixture wave.
+- All 100 tests pass. The extended million-row benchmark verifies 120 second-level
+  traffic points, totals, duration boundaries, reference ratios and cache reuse;
+  its primary intraday query took about 0.49 s locally. See the usage guide for
+  exact precision/coverage rules and prepared-figure reporting_bounds.
+
+Realistic synthetic data generation and battle testing across datasets/objectives
+are the next phase. Generic figures, packaging and deployment remain deferred.
 
 ## Environment and validation
 
@@ -122,7 +152,7 @@ uv run --locked python scripts/benchmark.py --rows 1000000
 uv run --locked streamlit run main.py
 ```
 
-The test suite contains 86 passing tests, covering control resolution/widgets,
+The test suite contains 100 passing tests, covering control resolution/widgets,
 independent group application, session isolation, error recovery, engine lifetime,
 cache reuse, distributions, grid visibility, two-factor aggregates, tables/KPIs,
 scenario alignment, double-lift ties/exclusions/conservation and existing behaviour. The million-row benchmark passes

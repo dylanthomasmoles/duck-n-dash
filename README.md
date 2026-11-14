@@ -51,7 +51,7 @@ The app accepts Cloud Run's `PORT` environment variable. This v1 reads bundled/l
 
 ## Current limits
 
-Local paths/globs only, one prepared dataset, trusted author SQL, calendar-date resolution and one query at a time per dashboard session. Use UTC/business-date preparation SQL for timestamp inputs. Benchmark your own data before selecting production memory and concurrency settings; no claim of production validation across 1–20 GB is made.
+Local paths/globs only, one prepared dataset, trusted author SQL, timezone-free calendar/timestamp resolution and one query at a time per dashboard session. Use UTC/business-date preparation SQL for timestamp inputs. Benchmark your own data before selecting production memory and concurrency settings; no claim of production validation across 1–20 GB is made.
 
 ## Analysis settings
 
@@ -140,6 +140,31 @@ for APIs, formatting, diagnostics and limitations. The demo's paired predictions
 are illustrative preparation-SQL columns; realistic synthetic-data battle testing
 and the next plot-enhancement wave remain deferred.
 
+## Time-series enhancements
+
+```python
+from dashboard_engine import DateAnnotation, DatetimeAnnotation, DurationWindow
+
+TimeSeriesPlot("Conversion", x="event_time", y="conversion", grain="minute",
+               average_lines=True,
+               annotations=(DateAnnotation("2026-11-13", "Rating update"),
+                            DatetimeAnnotation("2026-11-13 14:30:00.250", "Deployment")))
+RollingMetric("failures", DurationWindow(minutes=5), name="failures_5min")
+Filter("event_time", widget="datetime_range")
+```
+
+Intraday x must be a prepared timezone-free timestamp. New grains are second,
+minute and hourly; datetime endpoints are exact/inclusive and dates cover whole
+days. Duration windows use (endpoint-duration, endpoint], preserving history.
+Reference lines recalculate unwindowed source metrics over the reporting population,
+including scopes; they never average plotted ratios. Duration parameters accept
+applied Controls. Annotations are presentation only and do not change query keys.
+
+Second-level completion yields 86,400 points/day/group. Authors choose ranges and
+prepare timezones; there is no automatic sampling or point limit. The demo uses
+an explicitly bounded first-day intraday example. See the guide for precision,
+coverage, prepared-frame APIs and datetime filter behaviour.
+
 ## Local Python environment
 
 The project targets Python 3.12 (`.python-version` and `pyproject.toml`). Use uv's
@@ -163,7 +188,7 @@ uv sync --locked
 On 12 November 2026, the local environment was rebuilt because its interpreter
 under `/tmp/pricing-python` had lost its standard library. The repaired `.venv`
 uses uv's persistent managed Python 3.12.12. No dependency or lockfile changes
-were needed. The standard uv test command passes all 86 tests; the million-row
+were needed. The standard uv test command passes all 100 tests; the million-row
 benchmark verifies fixed/control result equivalence, connection/cache reuse and
 bounded histogram/box, heatmap and double-lift payloads.
 Streamlit startup and its local health endpoint were also verified.

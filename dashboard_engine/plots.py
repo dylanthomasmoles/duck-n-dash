@@ -6,8 +6,8 @@ import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 from plotly.colors import qualitative
 
-from .models import BinSpec, Predicate, QuerySpec, Control
-from datetime import date
+from .models import BinSpec, Predicate, QuerySpec, Control, DateAnnotation, DatetimeAnnotation, time_bound_ns, ns_iso
+from datetime import date, datetime
 
 
 def _metric_names(value, *, required=False):
@@ -25,7 +25,7 @@ def _layout(figure, title):
     figure.update_yaxes(automargin=True)
 
 
-def _xy_figure_from_data(plot, frame, metrics, *, query=None, x=None):
+def _xy_figure_from_data(plot, frame, metrics, *, query=None, x=None, apply_customise=True):
     """Build a figure from precomputed Polars data; no queries are executed."""
     query = query or plot.query
     fig = go.Figure()
@@ -37,14 +37,16 @@ def _xy_figure_from_data(plot, frame, metrics, *, query=None, x=None):
         suffix = " · ".join("Missing" if v is None else str(v) for v in group)
         for name in query.metrics:
             metric = metrics[name]
-            fig.add_scatter(x=data[x], y=data[name], mode="lines+markers", connectgaps=False,
+            index = len(fig.data)
+            fig.add_scatter(line=dict(color=qualitative.Plotly[index % len(qualitative.Plotly)]),
+                            legendgroup=f'series:{index}', x=data[x], y=data[name], mode="lines+markers", connectgaps=False,
                             name=metric.label + (f" · {suffix}" if suffix else ""),
                             hovertemplate=("%{x}<br>%{y:" + metric.format + "}<extra>%{fullData.name}</extra>") if metric.format else None)
     fig.update_xaxes(title=x)
     if len(query.metrics) == 1 and metrics[query.metrics[0]].format:
         fig.update_yaxes(tickformat=metrics[query.metrics[0]].format)
     _layout(fig, plot.title or plot.name)
-    if plot.customise:
+    if apply_customise and plot.customise:
         plot.customise(fig)
     return fig
 
@@ -55,15 +57,24 @@ class TimeSeriesPlot:
     x: str | None = None
     y: tuple[str, ...] | str = ()
     grain: str | Control = "daily"
-    group_by: tuple[str, ...] = ()
+    group_by: tuple[str, ...] | str = ()
     filters: tuple[Predicate, ...] = ()
-    start: date | None = None
-    end: date | None = None
+    start: date | datetime | None = None
+    end: date | datetime | None = None
     title: str | None = None
     customise: Callable | None = None
+    annotations: tuple[DateAnnotation | DatetimeAnnotation, ...] = ()
+    average_lines: bool = False
 
     def __post_init__(self):
+        if isinstance(self.annotations, (DateAnnotation, DatetimeAnnotation)):
+            self.annotations = (self.annotations,)
+        else:
+            self.annotations = tuple(self.annotations)
+        if any(not isinstance(a, (DateAnnotation, DatetimeAnnotation)) for a in self.annotations):
+            raise TypeError('Annotations must be DateAnnotation or DatetimeAnnotation objects')
         self.y = _metric_names(self.y, required=True)
+        self.group_by = _group_columns(self.group_by)
         if not isinstance(self.grain, Control):
             if self.grain == "overall":
                 raise ValueError("TimeSeriesPlot requires a calendar grain; use XYPlot for overall aggregation")
@@ -81,12 +92,87 @@ class TimeSeriesPlot:
 
     def figure(self, engine, filters=(), *, query=None):
         query = query or self.query
-        return self.figure_from_data(self.data(engine, filters, query=query), engine.metrics, query=query,
-                                     x=query.x or engine.dataset.time_column)
+        effective = replace(query, filters=tuple(filters) + query.filters)
+        frame = self.data(engine, filters, query=query)
+        average = engine.time_series_averages(effective) if self.average_lines else None
+        bounds = engine.time_series_bounds(effective) if self.annotations else None
+        return self.figure_from_data(frame, engine.metrics, query=query,
+                                     x=query.x or engine.dataset.time_column,
+                                     average_frame=average, reporting_bounds=bounds)
 
-    def figure_from_data(self, frame, metrics, *, query=None, x=None):
-        """Build from aggregated data without executing queries."""
-        return _xy_figure_from_data(self, frame, metrics, query=query, x=x)
+    def figure_from_data(self, frame, metrics, *, query=None, x=None, average_frame=None, reporting_bounds=None):
+        query = query or self.query
+        x = x or query.x
+        if self.average_lines and average_frame is None:
+            raise ValueError('average_frame is required when average_lines is enabled')
+        figure = _xy_figure_from_data(self, frame, metrics, query=query, x=x, apply_customise=False)
+        if self.average_lines:
+            groups = frame.partition_by(list(query.group_by), as_dict=True) if query.group_by else {(): frame}
+            references = average_frame.partition_by(list(query.group_by), as_dict=True) if query.group_by else {(): average_frame}
+            index = 0
+            for group, data in groups.items():
+                reference = references.get(group)
+                for name in query.metrics:
+                    primary = figure.data[index]
+                    index += 1
+                    if reference is None or not reference.height:
+                        continue
+                    value = reference[name][0]
+                    points = data.filter(data[name].is_not_null())
+                    if value is None or not points.height:
+                        continue
+                    try:
+                        label = format(value, metrics[name].format) if metrics[name].format else str(value)
+                    except ValueError:
+                        label = str(value)
+                    coordinates = [points[x][0], points[x][-1]] if points.height > 1 else [points[x][0]]
+                    figure.add_scatter(x=coordinates, y=[value]*len(coordinates),
+                                       mode='lines+text' if len(coordinates)>1 else 'text',
+                                       text=['', label] if len(coordinates)>1 else [label],
+                                       texttemplate=(['', '%{y' + (':' + metrics[name].format if metrics[name].format else '') + '}']
+                                                     if len(coordinates)>1 else ['%{y' + (':' + metrics[name].format if metrics[name].format else '') + '}']),
+                                       textposition='top right', line=dict(color=primary.line.color, dash='solid'),
+                                       textfont=dict(color=primary.line.color),
+                                       legendgroup=primary.legendgroup, showlegend=False,
+                                       name=f'{primary.name} · reference', hoverinfo='skip')
+            figure.update_layout(legend_groupclick='togglegroup')
+        if self.annotations and frame.height:
+            bounds = [time_bound_ns(v, upper=i == 1) if v is not None and not isinstance(v, int) else v
+                      for i, v in enumerate(reporting_bounds)] if reporting_bounds is not None else [None, None]
+            lows, highs = [], []
+            if query.start is not None:
+                lows.append(time_bound_ns(query.start))
+            if query.end is not None:
+                highs.append(time_bound_ns(query.end, upper=True))
+            for predicate in query.filters:
+                if predicate.scope is None and predicate.column == x and predicate.operator == 'range' and predicate.value is not None:
+                    lo, hi = predicate.value
+                    if lo is not None:
+                        lows.append(time_bound_ns(lo))
+                    if hi is not None:
+                        highs.append(time_bound_ns(hi, upper=True))
+            if bounds[0] is None:
+                bounds[0] = max(lows) if lows else time_bound_ns(frame[x].min())
+            if bounds[1] is None:
+                bounds[1] = min(highs) if highs else time_bound_ns(frame[x].max(), upper=True)
+            combined = {}
+            for annotation in self.annotations:
+                coordinate = time_bound_ns(annotation.at)
+                if bounds[0] <= coordinate <= bounds[1]:
+                    combined.setdefault(coordinate, []).append(annotation.text)
+            for coordinate, labels in combined.items():
+                at = ns_iso(coordinate)
+                figure.add_shape(type='line', x0=at, x1=at, y0=0, y1=1,
+                                 xref='x', yref='paper', line=dict(color='#808080', dash='dash'))
+                figure.add_annotation(x=at, y=1.04, xref='x', yref='paper', text='<br>'.join(labels),
+                                      showarrow=False, font=dict(color='#808080'))
+            figure.update_xaxes(range=[ns_iso(min(bounds[0], time_bound_ns(frame[x].min()))),
+                                       ns_iso(max(bounds[1], time_bound_ns(frame[x].max())))])
+        if self.annotations or self.average_lines:
+            figure.update_layout(margin=dict(t=110, r=120))
+        if self.customise:
+            self.customise(figure)
+        return figure
 
     def render(self, engine, filters=(), *, key=None, query=None):
         import streamlit as st

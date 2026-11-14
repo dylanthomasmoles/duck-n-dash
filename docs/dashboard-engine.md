@@ -83,7 +83,7 @@ with DuckDBEngine(source, metrics) as engine:
 ```
 
 - `x` defaults to `Dataset.time_column` for time queries. For non-time x aggregation, set `x` and leave `grain="overall"`.
-- Grains: `daily`, `weekly`, `monthly`, `annually`, `overall`. Weeks start Monday; months and years use calendar boundaries.
+- Grains: `second`, `minute`, `hourly`, `daily`, `weekly`, `monthly`, `annually`, `overall`. Weeks start Monday; months and years use calendar boundaries.
 - `overall` with no x/grouping returns one aggregate row. With `group_by`, it returns one row per combination.
 - Predicates support `eq`, `in`, and inclusive `range` pairs. A `None` value disables a predicate. An empty `in` selection matches nothing. Null categories are not included in automatic filter choices.
 - All identifiers are checked against the prepared schema and quoted. Values are bound, including strings containing quotes.
@@ -190,7 +190,7 @@ filters = (
 )
 ```
 
-Widgets are `multiselect`, `selectbox`, `slider`, `numeric_range`, `date_range`, and `boolean`. `slider` is the draggable range control. `numeric_range` is paired minimum/maximum text inputs; blank endpoints are unrestricted and invalid input prevents the group from committing. Supply `label` to rename a widget and `options` to override categorical choices. Multiselect starts empty; an empty selection is unrestricted. Explicit defaults are supported. A selectbox with no default starts unrestricted; boolean offers All/True/False. Slider and date-range widgets default to source min/max; numeric text ranges also default to source min/max unless author defaults are supplied, and show an available-range hint. An incomplete date selection does not commit its group.
+Widgets are `multiselect`, `selectbox`, `slider`, `numeric_range`, `date_range`, `datetime_range`, and `boolean`. `slider` is the draggable range control. `numeric_range` is paired minimum/maximum text inputs; blank endpoints are unrestricted and invalid input prevents the group from committing. Supply `label` to rename a widget and `options` to override categorical choices. Multiselect starts empty; an empty selection is unrestricted. Explicit defaults are supported. A selectbox with no default starts unrestricted; boolean offers All/True/False. Slider and date-range widgets default to source min/max; numeric text ranges also default to source min/max unless author defaults are supplied, and show an available-range hint. An incomplete date selection does not commit its group.
 
 `FilterGroup.render(engine, key=...)` returns applied predicates. Each group has its own Streamlit form and Apply button. Draft changes do not affect queries; submitting one group preserves all others. Set `apply_button=False` for immediate application. Clear filters immediately clears both draft and applied values for that group, without changing other groups. It clears categorical/boolean selections and restores ranges to their full source bounds, rather than restoring author defaults. Names and keys must be stable and unique. Changing source data refreshes cached metadata; existing applied selections are retained until changed by the viewer.
 
@@ -608,7 +608,7 @@ There is no immediate mode or Clear button. Filter Apply/Clear is independent.
 Values and resolved definitions are per browser session.
 
 References are supported in `CalendarWindow.periods`, `CalendarWindow.grain`,
-`NumericWindow.width`, `TimeSeriesPlot.grain` and `OneWayPlot.display_others`. Authors choose sensible widget
+`NumericWindow.width`, DurationWindow seconds/minutes/hours, `TimeSeriesPlot.grain` and `OneWayPlot.display_others`. Authors choose sensible widget
 values and combinations; there is no custom control validation framework.
 Concrete model and engine requirements still apply (for example, positive integer
 calendar periods). A failed calculation leaves settings available for correction;
@@ -1021,3 +1021,153 @@ The demo shares this control across both one-way plots in the Display group.
 Changes take effect on Apply settings. Grouped lines, shared bars and plot-derived
 tables use the same applied setting. Engine.one_way, BarPlot and HeatmapPlot keep
 their existing `show_other` argument; only the OneWayPlot API changes.
+
+## Time-series annotations, references and intraday data
+
+This enhancement adds timestamp-aware processing without changing calendar or
+numeric window definitions. Authors prepare timezone-free business timestamps
+upstream; no timezone conversion, automatic sampling or point limits are applied.
+
+### Date and datetime annotations
+
+```python
+from dashboard_engine import DateAnnotation, DatetimeAnnotation
+
+TimeSeriesPlot("Trading changes", x="event_time", y="conversion", grain="hourly",
+    annotations=(DateAnnotation("2026-11-13", "Rating update"),
+                 DatetimeAnnotation("2026-11-13 14:30:00.250", "Deployment")))
+```
+
+The immutable DateAnnotation accepts Python date or strictly yyyy-mm-dd strings,
+rejecting datetime values and timestamp strings. DatetimeAnnotation accepts naive
+Python datetime or ISO timestamps with a space/T separator and required time;
+timezones are rejected and Python-supported fractional seconds are retained.
+A single annotation or mixed collection is accepted.
+
+Date markers sit at midnight; datetime markers keep their timestamps across all
+grains. Entries sharing a coordinate (including date plus midnight datetime) form
+one neutral dashed vertical line with labels joined in author order above the
+plot. Markers outside effective reporting bounds are omitted and do not expand
+the axis. There are no shaded periods or point callouts. customise runs last.
+
+### Aggregate reference lines
+
+```python
+TimeSeriesPlot("Conversion", y=("conversion", "planned_conversion"),
+               group_by="product", average_lines=True)
+```
+
+`average_lines=False` by default. When enabled, each metric/group receives its own
+solid, colour-matched reference, with no additional pooled group reference. Values
+are recomputed in DuckDB from underlying reporting-period rows under shared/scoped
+filters; plotted points and period ratios are never averaged. For rolling metrics,
+the source is used without its window. Derived expressions recursively unwrap
+rolling dependencies, retaining their expression and scopes. The plot's x column
+defines the population even when a window uses another column. A SUM metric's
+reference is its reporting-period total, not a mean of bucket totals.
+
+References span first to last non-null displayed points, including legitimate
+zero-filled points. Null references/all-null series are omitted. Singletons get
+only a label at their coordinate, with no invented line extent. Labels use the
+metric's Plotly format above the right endpoint. References share the primary
+series' legend group and toggle together without separate legend entries.
+Explicit palette colours and margins support the labels; automatic collision
+avoidance is not implemented. customise owns any final styling changes.
+
+`engine.time_series_averages(spec)` returns group/metric columns without changing
+the registered definitions. Caches depend on effective reporting population and
+resolved definitions, allowing reuse across grains with the same population.
+Presentation settings do not change primary analytical cache keys or batching.
+
+For prepared figures, `figure_from_data(..., average_frame=...)` requires the
+separate reference frame when enabled. Never infer references from plot points.
+With prepared annotation figures, pass
+`reporting_bounds=engine.time_series_bounds(spec)` for exact source/reporting
+bounds; this returns inclusive nanosecond integers. Date/datetime bound pairs are
+also accepted. Without explicit reporting_bounds, prepared figures use query
+bounds and otherwise their available point extent. Normal `figure(engine)` passes
+exact effective bounds automatically. Primary `data()` and plot-derived tables
+exclude reference frames and presentation objects.
+
+### Intraday grains and bounds
+
+QuerySpec and TimeSeriesPlot now accept **second**, **minute**, **hourly**, daily,
+weekly, monthly and annually. Intraday x must be a timezone-free timestamp;
+calendar grains also accept dates. Points are chronological bucket starts and
+never pool the same time of day across different days. Existing grain Control
+bindings work with the new values.
+
+Primary buckets do not overlap: start is included, next start excluded, except
+that the inclusive reporting endpoint is honoured exactly. A date bound covers
+the entire corresponding day; a datetime bound is an inclusive exact instant.
+Bounds are normalised before intersections, so mixed date/datetime filters work.
+Exact instants also apply at daily/coarser grains. Empty intraday buckets are
+completed; under no_activity additive metrics become zero and ratios retain null
+behaviour. Under unknown, raw empty intraday buckets remain unknown. Daily/coarser
+calendar coverage rules remain unchanged.
+
+The engine compares integer nanosecond timestamps, evaluates rolling metrics at
+one nanosecond before the next bucket boundary (capped by reporting end), and
+explicitly floors before DuckDB calendar operations to prevent precision rounding
+into the next bucket. Native TIMESTAMP_NS observations at boundaries are therefore
+not lost or double counted. Python datetime inputs/annotations support microsecond
+precision; source timestamps can retain nanosecond precision inside the engine.
+Plotly's browser timestamp rendering may have lower precision than the engine.
+
+Second-level completion produces **86,400 points per day per group**. Authors
+must choose suitable reporting ranges, grains and grouping cardinalities; there
+is no automatic point-count limit.
+
+### DurationWindow
+
+```python
+from dashboard_engine import DurationWindow
+
+failure_total = RollingMetric(failures, DurationWindow(minutes=5), name="failures_5min")
+period = Control("duration_seconds", "number", 30)
+smoothed = RollingMetric("conversion", DurationWindow(seconds=period), name="smoothed")
+```
+
+Exactly one of seconds/minutes/hours is required, with a positive integer or a
+Control reference, plus optional column. Fixed names use suffixes such as 5s,
+5min and 5h; control-bound metrics require explicit stable names. Source metadata,
+scopes, dependencies and final null replacements follow existing rolling rules.
+Nested rolling remains unsupported.
+
+The elapsed interval is **(endpoint-duration, endpoint]**, independent of display
+grain. History before reporting start is preserved. Default column is x; alternate
+timestamp columns retain existing cohort-filter semantics. CalendarWindow still
+means current calendar period plus preceding N-1 periods; NumericWindow is unchanged.
+Window sums remain totals, so authors explicitly define rates where appropriate.
+
+Under unknown, duration completeness requires at least one observation in every
+bucket of the duration's declared unit intersecting the interval. Endpoint instants
+can cause an interval to touch an extra unit bucket. This is bucket coverage, not
+proof of continuous ingestion. Calendar windows retain calendar-day coverage.
+
+### Datetime filters
+
+```python
+FilterGroup("intraday", Filter("event_time", widget="datetime_range"))
+```
+
+The datetime_range widget is paired timezone-free ISO text inputs with source-bound
+defaults/hints. Blank endpoints are unrestricted. Invalid, timezone-aware or
+reversed values prevent that group's application, preserving other groups.
+Clear blanks both inputs and clears the group's applied state. For TIMESTAMP_NS
+sources, default bounds round outward to Python microseconds so boundary rows are
+not dropped. The existing date_range widget remains a whole-day timestamp selector.
+No timezone conversion is performed by either widget.
+
+### Validation and benchmark
+
+The full suite now contains 100 tests, covering timestamp/annotation contracts,
+midnight and subsecond boundaries, mixed bounds, duration membership/coverage,
+reference populations/legend links, datetime Apply/Clear and prior behaviour.
+The million-row benchmark adds two minutes of timestamp traffic, verifies 120
+second-level points, conserved primary totals, five-second window membership
+against direct SQL, reference ratios and grain-independent cache reuse. A local
+14 November 2026 run took about 0.49 s for that primary query and under 1 ms for
+cached primary/reference checks. These are synthetic smoke checks, not production
+capacity measurements. Realistic synthetic-data generation and battle testing
+remain the subsequent phase.

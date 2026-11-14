@@ -1,7 +1,7 @@
 """Streamlit orchestration; analytics live in engine.py."""
 from dataclasses import dataclass
 
-from .models import Predicate, Control, resolve_controls
+from .models import Predicate, Control, resolve_controls, naive_datetime
 from .plots import XYPlot, TimeSeriesPlot, OneWayPlot, BarPlot, HistogramPlot, BoxPlot, HeatmapPlot, DoubleLiftPlot
 from .displays import DataTable, ScenarioTable, KPICard
 
@@ -49,6 +49,29 @@ class Filter:
             value = st.selectbox(label, options, index=options.index(self.default),
                                  format_func=lambda v: "All" if v is None else str(v), key=key)
             return Predicate(self.column, "eq", value, scope=self.scope)
+        if self.widget == 'datetime_range':
+            from datetime import datetime
+            low, high = engine.filter_options(self.column, 'datetime_range')
+            if low is None:
+                st.caption(f'{label}: no values')
+                return Predicate(self.column, 'range', None, scope=self.scope)
+            default = self.default if self.default is not None else (low, high)
+            st.caption(f'Available range: {low.isoformat(sep=" ")} to {high.isoformat(sep=" ")}')
+            left, right = st.columns(2)
+            values = []
+            for container, suffix, endpoint in ((left, 'min', default[0]), (right, 'max', default[1])):
+                initial = endpoint.isoformat(sep=' ') if isinstance(endpoint, datetime) else (str(endpoint) if endpoint is not None else '')
+                values.append(container.text_input(f'{label} {"minimum" if suffix == "min" else "maximum"}',
+                              value=None if f'{key}:{suffix}' in st.session_state else initial,
+                              key=f'{key}:{suffix}'))
+            try:
+                parsed = tuple(naive_datetime(v.strip()) if v.strip() else None for v in values)
+                if all(v is not None for v in parsed) and parsed[0] > parsed[1]:
+                    raise ValueError()
+            except ValueError:
+                st.warning(f'{label}: enter valid timezone-free ISO datetimes with minimum no greater than maximum.')
+                return None
+            return Predicate(self.column, 'range', parsed, scope=self.scope)
         if self.widget in {"slider", "numeric_range", "date_range"}:
             low, high = engine.filter_options(self.column, "range")
             if low is None:
@@ -73,6 +96,10 @@ class Filter:
                 return Predicate(self.column, "range", values, scope=self.scope)
             default = self.default if self.default is not None else (low, high)
             if self.widget == "date_range":
+                from datetime import datetime
+                low = low.date() if isinstance(low, datetime) else low
+                high = high.date() if isinstance(high, datetime) else high
+                default = tuple(v.date() if isinstance(v, datetime) else v for v in default)
                 value = st.date_input(label, value=default, min_value=low, max_value=high, key=key)
                 if len(value) != 2:
                     st.warning("Select both range endpoints.")
@@ -109,7 +136,7 @@ class FilterGroup:
                     st.session_state[widget_key] = []
                 elif f.widget in {"selectbox", "boolean"}:
                     st.session_state[widget_key] = None
-                elif f.widget == "numeric_range":
+                elif f.widget in {"numeric_range", "datetime_range"}:
                     st.session_state[f"{widget_key}:min"] = ""
                     st.session_state[f"{widget_key}:max"] = ""
                 else:

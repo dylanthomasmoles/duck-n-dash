@@ -4,7 +4,7 @@ from threading import RLock
 
 import duckdb
 
-from .models import BinSpec, Dataset, DerivedMetric, Metric, QuerySpec, RollingMetric, CalendarWindow, NumericWindow
+from .models import BinSpec, Dataset, DerivedMetric, Metric, QuerySpec, RollingMetric, CalendarWindow, NumericWindow, DurationWindow, time_bound_ns
 from dataclasses import replace
 import sqlglot
 from sqlglot import exp
@@ -13,6 +13,12 @@ from sqlglot.tokens import TokenType
 
 def quote(name):
     return '"' + name.replace('"', '""') + '"'
+
+
+def _time_sql(ns):
+    # DuckDB temporal overloads can round TIMESTAMP_NS to microseconds. Floor
+    # explicitly before calendar/date operations so the last ns stays in its bucket.
+    return f'make_timestamp((({ns}) // 1000) - CASE WHEN ({ns}) % 1000 < 0 THEN 1 ELSE 0 END)'
 
 
 class DuckDBEngine:
@@ -69,7 +75,7 @@ class DuckDBEngine:
                     raise ValueError("Rolling a rolling metric is not supported")
                 window = metric.window
                 description = (f"{window.periods}-{window.grain[:-1]} rolling" if isinstance(window, CalendarWindow)
-                               else f"{window.width:g}-unit rolling")
+                               else (f"{window.periods}-{window.unit[:-1]} rolling" if isinstance(window, DurationWindow) else f"{window.width:g}-unit rolling"))
                 registry[name] = replace(metric, metric=source_name,
                     alias=metric.alias or f"{source.label} · {description}",
                     format=metric.format if metric.format is not None else source.format,
@@ -129,6 +135,14 @@ class DuckDBEngine:
     def filter_options(self, column, kind="values"):
         def compute():
             c = self._column(column)
+            if kind == 'datetime_range':
+                from datetime import datetime, timedelta
+                self._time_column(column, timestamp=True)
+                low, high = self._connection.sql(f'SELECT min(epoch_ns({c})), max(epoch_ns({c})) FROM prepared').fetchall()[0]
+                if low is None:
+                    return None, None
+                origin = datetime(1970, 1, 1)
+                return origin + timedelta(microseconds=low//1000), origin + timedelta(microseconds=(high+999)//1000)
             if kind == "range":
                 return self._connection.sql(f"SELECT min({c}), max({c}) FROM prepared").fetchall()[0]
             return tuple(r[0] for r in self._connection.execute(
@@ -152,12 +166,16 @@ class DuckDBEngine:
                 params.extend(values)
             elif f.operator == "range":
                 low, high = f.value
+                temporal = self._columns[f.column].startswith(('DATE', 'TIMESTAMP'))
+                if temporal:
+                    self._time_column(f.column)
+                expression = f'epoch_ns(CAST({c} AS TIMESTAMP_NS))' if temporal else c
                 if low is not None:
-                    clauses.append(f"{c} >= ?")
-                    params.append(low)
+                    clauses.append(f"{expression} >= ?")
+                    params.append(time_bound_ns(low) if temporal else low)
                 if high is not None:
-                    clauses.append(f"{c} <= ?")
-                    params.append(high)
+                    clauses.append(f"{expression} <= ?")
+                    params.append(time_bound_ns(high, upper=True) if temporal else high)
             else:
                 raise ValueError(f"Unsupported predicate: {f.operator}")
         return " AND ".join(clauses) or "TRUE", params
@@ -190,13 +208,15 @@ class DuckDBEngine:
             sql = sql[:start] + replacement + sql[end:]
         return sql, values
 
-    def _metric_ast(self, name, stack=()):
+    def _metric_ast(self, name, stack=(), *, unwindowed=False):
         if name not in self.metrics:
             raise ValueError(f"Unknown metric: {name}")
         if name in stack:
             raise ValueError(f"Cyclic metric dependencies: {' -> '.join(stack + (name,))}")
         metric = self.metrics[name]
         if isinstance(metric, RollingMetric):
+            if unwindowed:
+                return self._metric_ast(metric.metric, stack + (name,), unwindowed=True)
             raise ValueError("RollingMetric requires an ordered XY query, not overall/one-way aggregation")
         tree = sqlglot.parse_one(metric.formula, read="duckdb")
         if isinstance(metric, DerivedMetric):
@@ -206,7 +226,7 @@ class DuckDBEngine:
                 if isinstance(node, exp.Column):
                     if node.table:
                         raise ValueError("Derived metric references cannot be qualified")
-                    return exp.Paren(this=self._metric_ast(node.name, stack + (name,)))
+                    return exp.Paren(this=self._metric_ast(node.name, stack + (name,), unwindowed=unwindowed))
                 return node
             return tree.transform(dependency)
         if metric.scope is not None:
@@ -235,8 +255,8 @@ class DuckDBEngine:
                         aggregate.replace(filtered)
         return tree
 
-    def _metric(self, name, *, fill=False):
-        expression = "(" + self._metric_ast(name).sql(dialect="duckdb") + ")"
+    def _metric(self, name, *, fill=False, unwindowed=False):
+        expression = "(" + self._metric_ast(name, unwindowed=unwindowed).sql(dialect="duckdb") + ")"
         metric = self.metrics[name]
         if fill and metric.null_value is not None:
             expression = f"coalesce({expression}, {float(metric.null_value)!r})"
@@ -250,7 +270,7 @@ class DuckDBEngine:
             condition = condition[:token.start] + f"${key}" + condition[token.end + 1:]
         return condition
 
-    def _ordered_metric(self, name, *, axis, match, temporal, window=None, stack=(), cohort=()):
+    def _ordered_metric(self, name, *, axis, match, temporal, window=None, stack=(), cohort=(), intraday=False):
         if name not in self.metrics:
             raise ValueError(f"Unknown metric: {name}")
         if name in stack:
@@ -260,7 +280,7 @@ class DuckDBEngine:
             if window is not None:
                 raise ValueError("Rolling a rolling metric is not supported")
             return self._ordered_metric(metric.metric, axis=axis, match=match, temporal=temporal,
-                                        window=metric.window, stack=stack + (name,), cohort=cohort)
+                                        window=metric.window, stack=stack + (name,), cohort=cohort, intraday=intraday)
         if isinstance(metric, DerivedMetric):
             tree = sqlglot.parse_one(metric.formula, read="duckdb")
             if tree.find(exp.AggFunc) or tree.find(exp.Select) or tree.find(exp.Window):
@@ -270,22 +290,24 @@ class DuckDBEngine:
                     if node.table:
                         raise ValueError("Derived metric references cannot be qualified")
                     expression = self._ordered_metric(node.name, axis=axis, match=match, temporal=temporal,
-                        window=window, stack=stack + (name,), cohort=cohort)
+                        window=window, stack=stack + (name,), cohort=cohort, intraday=intraday)
                     return exp.Paren(this=sqlglot.parse_one(expression, read="duckdb"))
                 return node
             return tree.transform(dependency).sql(dialect="duckdb")
         column = (window.column if window else None) or axis
         c = self._column(column)
         if temporal:
-            if window is not None and not isinstance(window, CalendarWindow):
+            if window is not None and not isinstance(window, (CalendarWindow, DurationWindow)):
                 raise ValueError("NumericWindow requires a numeric x axis")
-            if not self._columns[column].startswith(("DATE", "TIMESTAMP")):
-                raise ValueError(f"Calendar windows require a date/timestamp column: {column}")
-            lo = "greatest(grid.__de_period, grid.__de_start)"
-            if window:
+            self._time_column(column, timestamp=isinstance(window, DurationWindow))
+            observed = f'epoch_ns(CAST(r.{c} AS TIMESTAMP_NS))'
+            lo = 'grid.__de_low_ns'
+            if isinstance(window, CalendarWindow):
                 unit = window.grain[:-1]
-                lo = f"date_trunc('{unit}', grid.__de_endpoint) - INTERVAL '{window.periods - 1} {unit}'"
-            condition = f"CAST(r.{c} AS DATE) BETWEEN {lo} AND grid.__de_endpoint"
+                lo = f"epoch_ns(CAST(date_trunc('{unit}', {_time_sql('grid.__de_endpoint_ns')}) - INTERVAL '{window.periods-1} {unit}' AS TIMESTAMP_NS))"
+            elif isinstance(window, DurationWindow):
+                lo = f'grid.__de_endpoint_ns - {window.nanoseconds}'
+            condition = f"{observed} {'>' if isinstance(window, DurationWindow) else '>='} ({lo}) AND {observed} <= grid.__de_endpoint_ns"
             if window and column != axis and cohort:
                 predicate, values = self._where(cohort)
                 condition += " AND (" + self._bind_condition(predicate, values) + ")"
@@ -301,8 +323,17 @@ class DuckDBEngine:
                 condition += " AND (" + self._bind_condition(predicate, values) + ")"
         expression = f"(SELECT {self._metric(name)} FROM raw r WHERE {match} AND {condition})"
         if temporal and self.dataset.missing_dates == "unknown":
-            coverage = f"(SELECT count(DISTINCT CAST(r.{c} AS DATE)) FROM raw r WHERE {match} AND {condition})"
-            expression = f"CASE WHEN {coverage} = date_diff('day', {lo}, grid.__de_endpoint) + 1 THEN {expression} END"
+            if isinstance(window, DurationWindow):
+                unit = window.unit[:-1]
+                coverage = f"(SELECT count(DISTINCT date_trunc('{unit}', {_time_sql(observed)})) FROM raw r WHERE {match} AND {condition})"
+                expected = f"date_diff('{unit}', {_time_sql(f'({lo}) + 1')}, {_time_sql('grid.__de_endpoint_ns')}) + 1"
+            elif isinstance(window, CalendarWindow) or not intraday:
+                coverage = f"(SELECT count(DISTINCT CAST({_time_sql(observed)} AS DATE)) FROM raw r WHERE {match} AND {condition})"
+                expected = f"date_diff('day', CAST({_time_sql(lo)} AS DATE), CAST({_time_sql('grid.__de_endpoint_ns')} AS DATE)) + 1"
+            else:
+                coverage, expected = f"(SELECT count(*) FROM raw r WHERE {match} AND {condition})", '1'
+                return f"CASE WHEN {coverage} >= 1 THEN {expression} END"
+            expression = f"CASE WHEN {coverage} = {expected} THEN {expression} END"
         return expression
 
     def _numeric_column(self, name):
@@ -372,11 +403,12 @@ class DuckDBEngine:
             if any(self._has_rolling(n) for n in spec.metrics):
                 return self._compile_numeric(spec)
             if spec.start or spec.end:
+                self._time_column(self.dataset.time_column)
                 t = self._column(self.dataset.time_column)
                 for op, value in ((">=", spec.start), ("<=", spec.end)):
                     if value:
-                        where += f" AND CAST({t} AS DATE) {op} ?"
-                        params.append(value)
+                        where += f" AND epoch_ns(CAST({t} AS TIMESTAMP_NS)) {op} ?"
+                        params.append(time_bound_ns(value, upper=op == "<="))
             dimensions = ([self._column(spec.x)] if spec.x else []) + groups
             if len(set(dimensions)) != len(dimensions):
                 raise ValueError("x cannot also be a grouping column")
@@ -386,53 +418,112 @@ class DuckDBEngine:
                 sql += f" GROUP BY {', '.join(dimensions)} ORDER BY {', '.join(dimensions)}"
             return sql, params
 
-        time_col = spec.x or self.dataset.time_column
-        t = self._column(time_col)
-        if time_col in spec.group_by:
-            raise ValueError("Time column cannot also be a grouping column")
-        unit = {"daily": "day", "weekly": "week", "monthly": "month", "annually": "year"}[spec.grain]
-        # Date-range filters on the time axis are display bounds, not history truncation.
-        start, end = spec.start, spec.end
-        remaining = []
+        return self._compile_time(spec)
+
+    def _time_column(self, name, *, timestamp=False):
+        self._column(name)
+        kind = self._columns[name]
+        if 'TIME ZONE' in kind or not kind.startswith(('TIMESTAMP',) if timestamp else ('DATE', 'TIMESTAMP')):
+            raise ValueError('Time queries require a timezone-free ' + ('timestamp' if timestamp else 'date/timestamp') + f' column: {name}')
+
+    def _time_reporting(self, spec):
+        axis = spec.x or self.dataset.time_column
+        self._time_column(axis, timestamp=spec.grain in ('second', 'minute', 'hourly'))
+        low = time_bound_ns(spec.start) if spec.start is not None else None
+        high = time_bound_ns(spec.end, upper=True) if spec.end is not None else None
+        remaining, cohort = [], []
         for f in spec.filters:
-            if f.scope is None and f.column == time_col and f.operator == "range" and f.value is not None:
-                low, high = f.value
-                start = max(start, low) if start and low else start or low
-                end = min(end, high) if end and high else end or high
+            if f.scope is None and f.column == axis and f.operator == 'range' and f.value is not None:
+                cohort.append(f)
+                left, right = f.value
+                if left is not None:
+                    left = time_bound_ns(left)
+                    low = max(low, left) if low is not None else left
+                if right is not None:
+                    right = time_bound_ns(right, upper=True)
+                    high = min(high, right) if high is not None else right
             else:
                 remaining.append(f)
+        return axis, tuple(remaining), tuple(cohort), low, high
+
+    def _effective_time_bounds(self, spec):
+        axis, remaining, cohort, low, high = self._time_reporting(spec)
+        def compute():
+            where, params = self._where(remaining)
+            t = self._column(axis)
+            high_default = f'max(epoch_ns(CAST({t} AS TIMESTAMP_NS)))'
+            if self._columns[axis] == 'DATE':
+                high_default += ' + 86400000000000 - 1'
+            sql = f'SELECT min(epoch_ns(CAST({t} AS TIMESTAMP_NS))), {high_default} FROM prepared WHERE {where}'
+            left, right = self._connection.sql(sql, params=params).fetchall()[0]
+            return low if low is not None else left, high if high is not None else right
+        return self._cached(('time_bounds', axis, repr(remaining), low, high), compute)
+
+    def time_series_bounds(self, spec):
+        """Inclusive nanosecond reporting bounds for presentation and references."""
+        with self._lock:
+            self._refresh()
+            return self._effective_time_bounds(spec)
+
+    def _compile_time(self, spec):
+        axis, remaining, cohort, low, high = self._time_reporting(spec)
+        if axis in spec.group_by:
+            raise ValueError('Time column cannot also be a grouping column')
+        unit = {'second': 'second', 'minute': 'minute', 'hourly': 'hour', 'daily': 'day',
+                'weekly': 'week', 'monthly': 'month', 'annually': 'year'}[spec.grain]
         where, params = self._where(remaining)
-        start_sql, end_sql = "min(__de_date)", "max(__de_date)"
-        if start:
-            start_sql = "CAST(? AS DATE)"
-            params.append(start)
-        if end:
-            end_sql = "CAST(? AS DATE)"
-            params.append(end)
-        dimensions = ", ".join(groups)
-        dims_select = (dimensions + ", ") if groups else ""
-        dims_from = " CROSS JOIN dimensions" if groups else ""
-        dimension_cte = f", dimensions AS (SELECT DISTINCT {dimensions} FROM raw)" if groups else ""
-        match = " AND ".join(f"r.{g} IS NOT DISTINCT FROM grid.{g}" for g in groups) or "TRUE"
-        cohort = tuple(f for f in spec.filters if f.scope is None and f.column == time_col and f.operator == "range")
-        outputs = []
-        for name in spec.metrics:
-            expression = self._ordered_metric(name, axis=time_col, match=match, temporal=True, cohort=cohort)
-            outputs.append(f"{self._fill_metric(name, expression, temporal=True)} AS {quote(name)}")
-        sql = f"""WITH raw AS (
-            SELECT *, CAST({t} AS DATE) AS __de_date FROM prepared WHERE {where}
-        ), bounds AS (SELECT {start_sql} AS lo, {end_sql} AS hi, count(*) AS __de_rows FROM raw)
-        {dimension_cte}, periods AS (
-            SELECT CAST(p AS DATE) AS __de_period, lo, hi FROM bounds,
-            LATERAL generate_series(date_trunc('{unit}', lo), date_trunc('{unit}', hi), INTERVAL '1 {unit}') s(p)
-            WHERE lo <= hi
-        ), grid AS (
-            SELECT {dims_select}__de_period, lo AS __de_start,
-                least(CAST(__de_period + INTERVAL '1 {unit}' - INTERVAL '1 day' AS DATE), hi) AS __de_endpoint
-            FROM periods {dims_from}
-        ) SELECT __de_period AS {quote(time_col)}, {dims_select}{', '.join(outputs)}
-        FROM grid ORDER BY {', '.join([quote(time_col)] + groups)}"""
+        low_sql = 'min(__de_ns)'
+        high_sql = 'max(__de_ns)' + (' + 86400000000000 - 1' if self._columns[axis] == 'DATE' else '')
+        if low is not None:
+            low_sql = 'CAST(? AS BIGINT)'
+            params.append(low)
+        if high is not None:
+            high_sql = 'CAST(? AS BIGINT)'
+            params.append(high)
+        groups = [self._column(c) for c in spec.group_by]
+        dimensions = ', '.join(groups)
+        prefix = dimensions + ', ' if groups else ''
+        dimension_cte = f', dimensions AS (SELECT DISTINCT {dimensions} FROM raw)' if groups else ''
+        match = ' AND '.join(f'r.{g} IS NOT DISTINCT FROM grid.{g}' for g in groups) or 'TRUE'
+        outputs = [f'{self._fill_metric(name, self._ordered_metric(name, axis=axis, match=match, temporal=True, cohort=cohort, intraday=spec.grain in ("second", "minute", "hourly")), temporal=True)} AS {quote(name)}' for name in spec.metrics]
+        axis_expression = 'CAST(__de_period AS DATE)' if self._columns[axis] == 'DATE' else 'CAST(__de_period AS TIMESTAMP_NS)'
+        sql = f"""WITH raw AS (SELECT *, epoch_ns(CAST({quote(axis)} AS TIMESTAMP_NS)) AS __de_ns FROM prepared WHERE {where}),
+            bounds AS (SELECT {low_sql} AS lo, {high_sql} AS hi FROM raw HAVING count(*) >= 0)
+            {dimension_cte}, periods AS (
+                SELECT CAST(p AS TIMESTAMP_NS) AS __de_period, lo, hi FROM bounds,
+                LATERAL generate_series(date_trunc('{unit}', {_time_sql('lo')}),
+                    date_trunc('{unit}', {_time_sql('hi')}), INTERVAL '1 {unit}') s(p) WHERE lo <= hi
+            ), grid AS (
+                SELECT {prefix}__de_period, greatest(epoch_ns(__de_period), lo) AS __de_low_ns,
+                    least(epoch_ns(CAST(__de_period + INTERVAL '1 {unit}' AS TIMESTAMP_NS))-1, hi) AS __de_endpoint_ns
+                FROM periods {'CROSS JOIN dimensions' if groups else ''}
+            ) SELECT {axis_expression} AS {quote(axis)}, {prefix}{', '.join(outputs)} FROM grid
+            ORDER BY {', '.join([quote(axis)] + groups)}"""
         return sql, params
+
+    def time_series_averages(self, spec):
+        """Unwindowed reporting-population references, without registry mutation."""
+        with self._lock:
+            self._refresh()
+            axis, remaining, _, _, _ = self._time_reporting(spec)
+            low, high = self._effective_time_bounds(spec)
+            key = ('time_averages', axis, repr(remaining), low, high, spec.group_by, spec.metrics, repr(self.metrics))
+            def compute():
+                self._set_scopes(spec.filters)
+                where, params = self._where(remaining)
+                if low is None or high is None:
+                    where += ' AND FALSE'
+                else:
+                    where += f' AND epoch_ns(CAST({quote(axis)} AS TIMESTAMP_NS)) BETWEEN ? AND ?'
+                    params.extend((low, high))
+                groups = [self._column(g) for g in spec.group_by]
+                outputs = [f'{self._metric(name, fill=True, unwindowed=True)} AS {quote(name)}' for name in spec.metrics]
+                sql = f"SELECT {', '.join(groups + outputs)} FROM prepared WHERE {where}"
+                if groups:
+                    sql += f" GROUP BY {', '.join(groups)} ORDER BY {', '.join(groups)}"
+                sql, params = self._bind(sql, params)
+                return self._connection.sql(sql, params=params).pl()
+            return self._cached(key, compute)
 
     def query(self, spec: QuerySpec):
         if not spec.metrics or len(set(spec.metrics)) != len(spec.metrics):

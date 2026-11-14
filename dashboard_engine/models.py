@@ -1,6 +1,6 @@
 """Declarative, Streamlit-independent dashboard specifications."""
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime, time, timedelta
 from glob import glob
 from pathlib import Path
 from math import isfinite, isnan
@@ -43,6 +43,90 @@ def has_control(value):
     if isinstance(value, (tuple, list)):
         return any(has_control(v) for v in value)
     return False
+
+
+def naive_datetime(value):
+    import re
+    if isinstance(value, str):
+        if not re.fullmatch(r'\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?', value):
+            raise ValueError('Expected a timezone-free ISO datetime with a time component')
+        value = datetime.fromisoformat(value)
+    if not isinstance(value, datetime) or value.tzinfo is not None:
+        raise ValueError('Expected a timezone-free datetime')
+    return value
+
+
+def time_bound_ns(value, *, upper=False):
+    if isinstance(value, datetime):
+        instant = naive_datetime(value)
+    elif isinstance(value, date):
+        instant = datetime.combine(value, time())
+        if upper:
+            instant += timedelta(days=1)
+    else:
+        raise ValueError('Time bounds must be date or timezone-free datetime values')
+    delta = instant - datetime(1970, 1, 1)
+    result = (delta.days * 86400 + delta.seconds) * 1_000_000_000 + delta.microseconds * 1000
+    return result - (1 if upper and not isinstance(value, datetime) else 0)
+
+
+def ns_iso(value):
+    seconds, fraction = divmod(int(value), 1_000_000_000)
+    return (datetime(1970, 1, 1) + timedelta(seconds=seconds)).isoformat() + f'.{fraction:09d}'
+
+
+@dataclass(frozen=True)
+class DateAnnotation:
+    at: date | str
+    text: str
+
+    def __post_init__(self):
+        import re
+        value = self.at
+        if isinstance(value, str):
+            if not re.fullmatch(r'\d{4}-\d{2}-\d{2}', value):
+                raise ValueError('DateAnnotation requires yyyy-mm-dd')
+            value = date.fromisoformat(value)
+        if not isinstance(value, date) or isinstance(value, datetime):
+            raise ValueError('DateAnnotation requires a date, not a datetime')
+        object.__setattr__(self, 'at', value)
+
+
+@dataclass(frozen=True)
+class DatetimeAnnotation:
+    at: datetime | str
+    text: str
+
+    def __post_init__(self):
+        object.__setattr__(self, 'at', naive_datetime(self.at))
+
+
+@dataclass(frozen=True)
+class DurationWindow:
+    seconds: int | Control | None = None
+    minutes: int | Control | None = None
+    hours: int | Control | None = None
+    column: str | None = None
+
+    def __post_init__(self):
+        selected = [v for v in (self.seconds, self.minutes, self.hours) if v is not None]
+        if len(selected) != 1:
+            raise ValueError('DurationWindow requires exactly one of seconds, minutes or hours')
+        value = selected[0]
+        if not isinstance(value, Control) and (isinstance(value, bool) or not isinstance(value, int) or value <= 0):
+            raise ValueError('Duration must be a positive integer')
+
+    @property
+    def unit(self):
+        return next(unit for unit in ('seconds', 'minutes', 'hours') if getattr(self, unit) is not None)
+
+    @property
+    def periods(self):
+        return getattr(self, self.unit)
+
+    @property
+    def nanoseconds(self):
+        return self.periods * {'seconds': 1, 'minutes': 60, 'hours': 3600}[self.unit] * 1_000_000_000
 
 
 @dataclass(frozen=True)
@@ -136,7 +220,7 @@ class NumericWindow:
 @dataclass(frozen=True)
 class RollingMetric:
     metric: Metric | str
-    window: CalendarWindow | NumericWindow = CalendarWindow()
+    window: CalendarWindow | NumericWindow | DurationWindow = CalendarWindow()
     name: str | None = None
     alias: str | None = None
     format: str | None = None
@@ -146,8 +230,8 @@ class RollingMetric:
     def __post_init__(self):
         if not isinstance(self.metric, (Metric, str)) or isinstance(self.metric, str) and not self.metric:
             raise ValueError("RollingMetric source must be a Metric, DerivedMetric or registered name")
-        if not isinstance(self.window, (CalendarWindow, NumericWindow)):
-            raise ValueError("RollingMetric requires a CalendarWindow or NumericWindow")
+        if not isinstance(self.window, (CalendarWindow, NumericWindow, DurationWindow)):
+            raise ValueError("RollingMetric requires a CalendarWindow, DurationWindow or NumericWindow")
         source = self.metric.name if isinstance(self.metric, Metric) else self.metric
         if has_control(self.window):
             if self.name is None:
@@ -155,7 +239,8 @@ class RollingMetric:
             Metric(self.name, "", null_value=self.null_value)
             return
         suffix = (f"{self.window.periods}{self.window.grain[0]}" if isinstance(self.window, CalendarWindow)
-                  else f"range{self.window.width:g}")
+                  else (f"{self.window.periods}{dict(seconds='s', minutes='min', hours='h')[self.window.unit]}"
+                        if isinstance(self.window, DurationWindow) else f"range{self.window.width:g}"))
         if self.name is None:
             object.__setattr__(self, "name", f"{source}_{suffix}")
         Metric(self.name, "", null_value=self.null_value)  # common name/value validation
@@ -181,16 +266,20 @@ class Predicate:
 class QuerySpec:
     metrics: tuple[str, ...]
     x: str | None = None
-    grain: Literal["daily", "weekly", "monthly", "annually", "overall"] = "overall"
+    grain: Literal["second", "minute", "hourly", "daily", "weekly", "monthly", "annually", "overall"] = "overall"
     group_by: tuple[str, ...] = ()
     filters: tuple[Predicate, ...] = ()
-    start: date | None = None
-    end: date | None = None
+    start: date | datetime | None = None
+    end: date | datetime | None = None
 
     def __post_init__(self):
-        if self.grain not in {"daily", "weekly", "monthly", "annually", "overall"}:
+        if self.grain not in {"second", "minute", "hourly", "daily", "weekly", "monthly", "annually", "overall"}:
             raise ValueError("Unsupported grain")
-        if self.start and self.end and self.start > self.end:
+        if self.start is not None:
+            time_bound_ns(self.start)
+        if self.end is not None:
+            time_bound_ns(self.end, upper=True)
+        if self.start and self.end and time_bound_ns(self.start) > time_bound_ns(self.end, upper=True):
             raise ValueError("start must precede end")
 
 

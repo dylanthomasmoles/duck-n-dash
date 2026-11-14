@@ -1,12 +1,13 @@
 """Runnable example: uv run streamlit run main.py."""
 from pathlib import Path
+from datetime import datetime
 
 import streamlit as st
 
 from dashboard_engine import (
     BinSpec, Dashboard, Dataset, Filter, FilterGroup, Metric, DerivedMetric, OneWayPlot,
     XYPlot, TimeSeriesPlot, RollingMetric, CalendarWindow, Control, ControlGroup, PlotGroup, BarPlot, HistogramPlot, BoxPlot,
-    HeatmapPlot, DoubleLiftPlot, DataTable, ScenarioTable, KPICard, QuerySpec,
+    HeatmapPlot, DoubleLiftPlot, DataTable, ScenarioTable, KPICard, QuerySpec, DateAnnotation, DatetimeAnnotation, DurationWindow,
 )
 
 
@@ -14,7 +15,8 @@ def build_dashboard():
     dataset = Dataset(str(Path(__file__).parent / "data" / "quotes.parquet"),
                       time_column="date", missing_dates="no_activity",
                       preparation_sql="""
-                          SELECT *, net_income / NULLIF(quotes, 0) AS actual_response,
+                          SELECT *, CAST(date AS TIMESTAMP) + age * INTERVAL '1 second' AS event_time,
+                              net_income / NULLIF(quotes, 0) AS actual_response,
                               planned_income / NULLIF(quotes, 0) AS current_prediction,
                               planned_income / NULLIF(quotes, 0) * (1 + (age - 45) / 1000.0) AS candidate_prediction
                           FROM source
@@ -29,6 +31,7 @@ def build_dashboard():
         Metric("quotes", "SUM(quotes)", "Quotes", ",.0f", additive=True),
         Metric("income", "SUM(net_income)", "Net income", ",.0f", additive=True),
         nipq,
+        RollingMetric("quotes", DurationWindow(seconds=30, column="event_time"), name="quotes_30s"),
         RollingMetric(nipq, CalendarWindow(periods=rolling_days), name="nipq_rolling"),
         Metric("planned_nipq", "SUM(planned_income) / NULLIF(SUM(quotes), 0)", "Planned income / quote", ".2f"),
     )
@@ -50,7 +53,8 @@ def build_dashboard():
                   ControlGroup("display", (display_grain, display_others), title="Display")),
         plots=(
             PlotGroup("Trading trends", (
-                TimeSeriesPlot("Income per quote", y=("nipq", "planned_nipq"), grain="weekly"),
+                TimeSeriesPlot("Income per quote", y=("nipq", "planned_nipq"), grain="weekly",
+                               average_lines=True, annotations=(DateAnnotation("2026-03-01", "Illustrative rating update"),)),
                 rolling_trend,
                 XYPlot("Dylans Test Plot A", x="age", y="quotes"),
                 XYPlot("Dylans Test Plot B", x="age", y="quotes"),
@@ -78,6 +82,12 @@ def build_dashboard():
                 DoubleLiftPlot("Illustrative paired predictions", actual="actual_response",
                                base_prediction="current_prediction", candidate_prediction="candidate_prediction",
                                exposure="quotes", buckets=4),
+            ), max_columns=1),
+            PlotGroup("Intraday example", (
+                TimeSeriesPlot("First-day event traffic", x="event_time", y=("quotes", "quotes_30s"),
+                               grain="second", start=datetime(2026, 1, 1), end=datetime(2026, 1, 1, 0, 1, 30),
+                               average_lines=True,
+                               annotations=(DatetimeAnnotation("2026-01-01 00:00:45", "Illustrative deployment"),)),
             ), max_columns=1),
         ),
     )
