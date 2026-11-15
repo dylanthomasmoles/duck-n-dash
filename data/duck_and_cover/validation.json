@@ -1,0 +1,1539 @@
+{
+  "passed": true,
+  "checks_run": 211,
+  "failed": [],
+  "checks": [
+    {
+      "check": "trading: explicit Arrow schema",
+      "kind": "exact",
+      "passed": true,
+      "details": null
+    },
+    {
+      "check": "trading: manifest row count",
+      "kind": "exact",
+      "passed": true,
+      "details": null
+    },
+    {
+      "check": "trading: content hash",
+      "kind": "exact",
+      "passed": true,
+      "details": null
+    },
+    {
+      "check": "trading: required values",
+      "kind": "exact",
+      "passed": true,
+      "details": {
+        "violations": 0
+      }
+    },
+    {
+      "check": "competitor_risks: explicit Arrow schema",
+      "kind": "exact",
+      "passed": true,
+      "details": null
+    },
+    {
+      "check": "competitor_risks: manifest row count",
+      "kind": "exact",
+      "passed": true,
+      "details": null
+    },
+    {
+      "check": "competitor_risks: content hash",
+      "kind": "exact",
+      "passed": true,
+      "details": null
+    },
+    {
+      "check": "competitor_risks: required values",
+      "kind": "exact",
+      "passed": true,
+      "details": {
+        "violations": 0
+      }
+    },
+    {
+      "check": "competitor_quotes: explicit Arrow schema",
+      "kind": "exact",
+      "passed": true,
+      "details": null
+    },
+    {
+      "check": "competitor_quotes: manifest row count",
+      "kind": "exact",
+      "passed": true,
+      "details": null
+    },
+    {
+      "check": "competitor_quotes: content hash",
+      "kind": "exact",
+      "passed": true,
+      "details": null
+    },
+    {
+      "check": "competitor_quotes: required values",
+      "kind": "exact",
+      "passed": true,
+      "details": {
+        "violations": 0
+      }
+    },
+    {
+      "check": "demand_evaluation: explicit Arrow schema",
+      "kind": "exact",
+      "passed": true,
+      "details": null
+    },
+    {
+      "check": "demand_evaluation: manifest row count",
+      "kind": "exact",
+      "passed": true,
+      "details": null
+    },
+    {
+      "check": "demand_evaluation: content hash",
+      "kind": "exact",
+      "passed": true,
+      "details": null
+    },
+    {
+      "check": "demand_evaluation: required values",
+      "kind": "exact",
+      "passed": true,
+      "details": {
+        "violations": 0
+      }
+    },
+    {
+      "check": "pricing_scenarios: explicit Arrow schema",
+      "kind": "exact",
+      "passed": true,
+      "details": null
+    },
+    {
+      "check": "pricing_scenarios: manifest row count",
+      "kind": "exact",
+      "passed": true,
+      "details": null
+    },
+    {
+      "check": "pricing_scenarios: content hash",
+      "kind": "exact",
+      "passed": true,
+      "details": null
+    },
+    {
+      "check": "pricing_scenarios: required values",
+      "kind": "exact",
+      "passed": true,
+      "details": {
+        "violations": 0
+      }
+    },
+    {
+      "check": "events: explicit Arrow schema",
+      "kind": "exact",
+      "passed": true,
+      "details": null
+    },
+    {
+      "check": "events: manifest row count",
+      "kind": "exact",
+      "passed": true,
+      "details": null
+    },
+    {
+      "check": "events: content hash",
+      "kind": "exact",
+      "passed": true,
+      "details": null
+    },
+    {
+      "check": "events: required values",
+      "kind": "exact",
+      "passed": true,
+      "details": {
+        "violations": 0
+      }
+    },
+    {
+      "check": "trading_truth: explicit Arrow schema",
+      "kind": "exact",
+      "passed": true,
+      "details": null
+    },
+    {
+      "check": "trading_truth: manifest row count",
+      "kind": "exact",
+      "passed": true,
+      "details": null
+    },
+    {
+      "check": "trading_truth: content hash",
+      "kind": "exact",
+      "passed": true,
+      "details": null
+    },
+    {
+      "check": "trading_truth: required values",
+      "kind": "exact",
+      "passed": true,
+      "details": {
+        "violations": 0
+      }
+    },
+    {
+      "check": "risk_truth: explicit Arrow schema",
+      "kind": "exact",
+      "passed": true,
+      "details": null
+    },
+    {
+      "check": "risk_truth: manifest row count",
+      "kind": "exact",
+      "passed": true,
+      "details": null
+    },
+    {
+      "check": "risk_truth: content hash",
+      "kind": "exact",
+      "passed": true,
+      "details": null
+    },
+    {
+      "check": "risk_truth: required values",
+      "kind": "exact",
+      "passed": true,
+      "details": {
+        "violations": 0
+      }
+    },
+    {
+      "check": "competitor_response_truth: explicit Arrow schema",
+      "kind": "exact",
+      "passed": true,
+      "details": null
+    },
+    {
+      "check": "competitor_response_truth: manifest row count",
+      "kind": "exact",
+      "passed": true,
+      "details": null
+    },
+    {
+      "check": "competitor_response_truth: content hash",
+      "kind": "exact",
+      "passed": true,
+      "details": null
+    },
+    {
+      "check": "competitor_response_truth: required values",
+      "kind": "exact",
+      "passed": true,
+      "details": {
+        "violations": 0
+      }
+    },
+    {
+      "check": "traffic_expectations: explicit Arrow schema",
+      "kind": "exact",
+      "passed": true,
+      "details": null
+    },
+    {
+      "check": "traffic_expectations: manifest row count",
+      "kind": "exact",
+      "passed": true,
+      "details": null
+    },
+    {
+      "check": "traffic_expectations: content hash",
+      "kind": "exact",
+      "passed": true,
+      "details": null
+    },
+    {
+      "check": "traffic_expectations: required values",
+      "kind": "exact",
+      "passed": true,
+      "details": {
+        "violations": 0
+      }
+    },
+    {
+      "check": "artifact: competitor_rules.json hash",
+      "kind": "exact",
+      "passed": true,
+      "details": null
+    },
+    {
+      "check": "artifact: demand_assumptions.json hash",
+      "kind": "exact",
+      "passed": true,
+      "details": null
+    },
+    {
+      "check": "artifact: model_configuration.json hash",
+      "kind": "exact",
+      "passed": true,
+      "details": null
+    },
+    {
+      "check": "artifact: model_evaluation.json hash",
+      "kind": "exact",
+      "passed": true,
+      "details": null
+    },
+    {
+      "check": "artifact: model_gbm.joblib hash",
+      "kind": "exact",
+      "passed": true,
+      "details": null
+    },
+    {
+      "check": "artifact: model_logistic.joblib hash",
+      "kind": "exact",
+      "passed": true,
+      "details": null
+    },
+    {
+      "check": "trading: requested count",
+      "kind": "exact",
+      "passed": true,
+      "details": null
+    },
+    {
+      "check": "trading: unique quote ID",
+      "kind": "exact",
+      "passed": true,
+      "details": {
+        "violations": 0
+      }
+    },
+    {
+      "check": "trading truth: one row per quote",
+      "kind": "exact",
+      "passed": true,
+      "details": {
+        "violations": 0
+      }
+    },
+    {
+      "check": "trading truth: exact join",
+      "kind": "exact",
+      "passed": true,
+      "details": {
+        "violations": 0
+      }
+    },
+    {
+      "check": "trading: timestamps",
+      "kind": "exact",
+      "passed": true,
+      "details": {
+        "violations": 0
+      }
+    },
+    {
+      "check": "trading: valid factors",
+      "kind": "exact",
+      "passed": true,
+      "details": {
+        "violations": 0
+      }
+    },
+    {
+      "check": "trading: positive ordered prices",
+      "kind": "exact",
+      "passed": true,
+      "details": {
+        "violations": 0
+      }
+    },
+    {
+      "check": "trading: MDD household rule",
+      "kind": "exact",
+      "passed": true,
+      "details": {
+        "violations": 0
+      }
+    },
+    {
+      "check": "trading: null and zero sale rules",
+      "kind": "exact",
+      "passed": true,
+      "details": {
+        "violations": 0
+      }
+    },
+    {
+      "check": "trading: inception limits",
+      "kind": "exact",
+      "passed": true,
+      "details": {
+        "violations": 0
+      }
+    },
+    {
+      "check": "trading: exact selected price/cost",
+      "kind": "exact",
+      "passed": true,
+      "details": {
+        "violations": 0
+      }
+    },
+    {
+      "check": "trading: stable risk attributes and advancing age",
+      "kind": "exact",
+      "passed": true,
+      "details": {
+        "violations": 0
+      }
+    },
+    {
+      "check": "trading: fixed MDD bronze",
+      "kind": "exact",
+      "passed": true,
+      "details": {
+        "violations": 0
+      }
+    },
+    {
+      "check": "trading: fixed MDD silver",
+      "kind": "exact",
+      "passed": true,
+      "details": {
+        "violations": 0
+      }
+    },
+    {
+      "check": "trading: fixed MDD gold",
+      "kind": "exact",
+      "passed": true,
+      "details": {
+        "violations": 0
+      }
+    },
+    {
+      "check": "truth: probability bounds",
+      "kind": "exact",
+      "passed": true,
+      "details": {
+        "violations": 0
+      }
+    },
+    {
+      "check": "trading: replayed mutually-exclusive outcome",
+      "kind": "exact",
+      "passed": true,
+      "details": {
+        "violations": 0
+      }
+    },
+    {
+      "check": "truth: independently scored complete-offer probabilities",
+      "kind": "exact",
+      "passed": true,
+      "details": {
+        "violations": 0
+      }
+    },
+    {
+      "check": "panel: requested fixed count",
+      "kind": "exact",
+      "passed": true,
+      "details": null
+    },
+    {
+      "check": "panel: unique risks",
+      "kind": "exact",
+      "passed": true,
+      "details": {
+        "violations": 0
+      }
+    },
+    {
+      "check": "panel: MDD rule",
+      "kind": "exact",
+      "passed": true,
+      "details": {
+        "violations": 0
+      }
+    },
+    {
+      "check": "competitors: all attempt populations",
+      "kind": "exact",
+      "passed": true,
+      "details": null
+    },
+    {
+      "check": "competitors: stable risk/site quote IDs",
+      "kind": "exact",
+      "passed": true,
+      "details": {
+        "violations": 0
+      }
+    },
+    {
+      "check": "competitors: attempt grain",
+      "kind": "exact",
+      "passed": true,
+      "details": {
+        "violations": 0
+      }
+    },
+    {
+      "check": "competitors: offer grain",
+      "kind": "exact",
+      "passed": true,
+      "details": {
+        "violations": 0
+      }
+    },
+    {
+      "check": "competitors: valid prices/months/keys",
+      "kind": "exact",
+      "passed": true,
+      "details": {
+        "violations": 0
+      }
+    },
+    {
+      "check": "competitors: stable product-tier mapping",
+      "kind": "exact",
+      "passed": true,
+      "details": {
+        "violations": 0
+      }
+    },
+    {
+      "check": "competitors: complete own product panel",
+      "kind": "exact",
+      "passed": true,
+      "details": null
+    },
+    {
+      "check": "competitors: three own covers per collection",
+      "kind": "exact",
+      "passed": true,
+      "details": {
+        "violations": 0
+      }
+    },
+    {
+      "check": "competitors: no offers for failed attempts",
+      "kind": "exact",
+      "passed": true,
+      "details": {
+        "violations": 0
+      }
+    },
+    {
+      "check": "competitors: complete response products Duck and Cover",
+      "kind": "exact",
+      "passed": true,
+      "details": null
+    },
+    {
+      "check": "competitors: catalog Bronze",
+      "kind": "exact",
+      "passed": true,
+      "details": null
+    },
+    {
+      "check": "competitors: catalog Silver",
+      "kind": "exact",
+      "passed": true,
+      "details": null
+    },
+    {
+      "check": "competitors: catalog Gold",
+      "kind": "exact",
+      "passed": true,
+      "details": null
+    },
+    {
+      "check": "competitors: underwriting causes Duck and Cover",
+      "kind": "exact",
+      "passed": true,
+      "details": null
+    },
+    {
+      "check": "competitors: complete response products FeatherSure",
+      "kind": "exact",
+      "passed": true,
+      "details": null
+    },
+    {
+      "check": "competitors: catalog FeatherSure Essential",
+      "kind": "exact",
+      "passed": true,
+      "details": null
+    },
+    {
+      "check": "competitors: catalog FeatherSure Select",
+      "kind": "exact",
+      "passed": true,
+      "details": null
+    },
+    {
+      "check": "competitors: catalog FeatherSure Premier",
+      "kind": "exact",
+      "passed": true,
+      "details": null
+    },
+    {
+      "check": "competitors: underwriting causes FeatherSure",
+      "kind": "exact",
+      "passed": true,
+      "details": null
+    },
+    {
+      "check": "competitors: complete response products BillShield",
+      "kind": "exact",
+      "passed": true,
+      "details": null
+    },
+    {
+      "check": "competitors: catalog BillShield Essential",
+      "kind": "exact",
+      "passed": true,
+      "details": null
+    },
+    {
+      "check": "competitors: catalog BillShield Select",
+      "kind": "exact",
+      "passed": true,
+      "details": null
+    },
+    {
+      "check": "competitors: catalog BillShield Premier",
+      "kind": "exact",
+      "passed": true,
+      "details": null
+    },
+    {
+      "check": "competitors: underwriting causes BillShield",
+      "kind": "exact",
+      "passed": true,
+      "details": null
+    },
+    {
+      "check": "competitors: complete response products PondProtect",
+      "kind": "exact",
+      "passed": true,
+      "details": null
+    },
+    {
+      "check": "competitors: catalog PondProtect Essential",
+      "kind": "exact",
+      "passed": true,
+      "details": null
+    },
+    {
+      "check": "competitors: catalog PondProtect Select",
+      "kind": "exact",
+      "passed": true,
+      "details": null
+    },
+    {
+      "check": "competitors: underwriting causes PondProtect",
+      "kind": "exact",
+      "passed": true,
+      "details": null
+    },
+    {
+      "check": "competitors: complete response products QuackAssure",
+      "kind": "exact",
+      "passed": true,
+      "details": null
+    },
+    {
+      "check": "competitors: catalog QuackAssure Essential",
+      "kind": "exact",
+      "passed": true,
+      "details": null
+    },
+    {
+      "check": "competitors: catalog QuackAssure Select",
+      "kind": "exact",
+      "passed": true,
+      "details": null
+    },
+    {
+      "check": "competitors: catalog QuackAssure Premier",
+      "kind": "exact",
+      "passed": true,
+      "details": null
+    },
+    {
+      "check": "competitors: catalog QuackAssure Elite",
+      "kind": "exact",
+      "passed": true,
+      "details": null
+    },
+    {
+      "check": "competitors: underwriting causes QuackAssure",
+      "kind": "exact",
+      "passed": true,
+      "details": null
+    },
+    {
+      "check": "competitors: complete response products ReedMutual",
+      "kind": "exact",
+      "passed": true,
+      "details": null
+    },
+    {
+      "check": "competitors: catalog ReedMutual Essential",
+      "kind": "exact",
+      "passed": true,
+      "details": null
+    },
+    {
+      "check": "competitors: catalog ReedMutual Select",
+      "kind": "exact",
+      "passed": true,
+      "details": null
+    },
+    {
+      "check": "competitors: underwriting causes ReedMutual",
+      "kind": "exact",
+      "passed": true,
+      "details": null
+    },
+    {
+      "check": "competitors: complete response products MarshGuard",
+      "kind": "exact",
+      "passed": true,
+      "details": null
+    },
+    {
+      "check": "competitors: catalog MarshGuard Essential",
+      "kind": "exact",
+      "passed": true,
+      "details": null
+    },
+    {
+      "check": "competitors: catalog MarshGuard Select",
+      "kind": "exact",
+      "passed": true,
+      "details": null
+    },
+    {
+      "check": "competitors: underwriting causes MarshGuard",
+      "kind": "exact",
+      "passed": true,
+      "details": null
+    },
+    {
+      "check": "competitors: complete response products DrakeDirect",
+      "kind": "exact",
+      "passed": true,
+      "details": null
+    },
+    {
+      "check": "competitors: catalog DrakeDirect Essential",
+      "kind": "exact",
+      "passed": true,
+      "details": null
+    },
+    {
+      "check": "competitors: underwriting causes DrakeDirect",
+      "kind": "exact",
+      "passed": true,
+      "details": null
+    },
+    {
+      "check": "competitors: complete response products WingWise",
+      "kind": "exact",
+      "passed": true,
+      "details": null
+    },
+    {
+      "check": "competitors: catalog WingWise Essential",
+      "kind": "exact",
+      "passed": true,
+      "details": null
+    },
+    {
+      "check": "competitors: catalog WingWise Select",
+      "kind": "exact",
+      "passed": true,
+      "details": null
+    },
+    {
+      "check": "competitors: catalog WingWise Premier",
+      "kind": "exact",
+      "passed": true,
+      "details": null
+    },
+    {
+      "check": "competitors: underwriting causes WingWise",
+      "kind": "exact",
+      "passed": true,
+      "details": null
+    },
+    {
+      "check": "competitors: complete response products DownCover",
+      "kind": "exact",
+      "passed": true,
+      "details": null
+    },
+    {
+      "check": "competitors: catalog DownCover Essential",
+      "kind": "exact",
+      "passed": true,
+      "details": null
+    },
+    {
+      "check": "competitors: catalog DownCover Select",
+      "kind": "exact",
+      "passed": true,
+      "details": null
+    },
+    {
+      "check": "competitors: catalog DownCover Premier",
+      "kind": "exact",
+      "passed": true,
+      "details": null
+    },
+    {
+      "check": "competitors: underwriting causes DownCover",
+      "kind": "exact",
+      "passed": true,
+      "details": null
+    },
+    {
+      "check": "demand: three product rows",
+      "kind": "exact",
+      "passed": true,
+      "details": null
+    },
+    {
+      "check": "demand: complete quote product grain",
+      "kind": "exact",
+      "passed": true,
+      "details": {
+        "violations": 0
+      }
+    },
+    {
+      "check": "demand: targets and split chronology",
+      "kind": "exact",
+      "passed": true,
+      "details": {
+        "violations": 0
+      }
+    },
+    {
+      "check": "demand: mutually exclusive purchased sum",
+      "kind": "exact",
+      "passed": true,
+      "details": {
+        "violations": 0
+      }
+    },
+    {
+      "check": "demand: finite binary probabilities",
+      "kind": "exact",
+      "passed": true,
+      "details": {
+        "violations": 0
+      }
+    },
+    {
+      "check": "scenarios: requested paired population",
+      "kind": "exact",
+      "passed": true,
+      "details": null
+    },
+    {
+      "check": "scenarios: row count",
+      "kind": "exact",
+      "passed": true,
+      "details": null
+    },
+    {
+      "check": "scenarios: same quote set and unique scenarios",
+      "kind": "exact",
+      "passed": true,
+      "details": {
+        "violations": 0
+      }
+    },
+    {
+      "check": "scenarios: out-of-time join",
+      "kind": "exact",
+      "passed": true,
+      "details": {
+        "violations": 0
+      }
+    },
+    {
+      "check": "scenarios: rounded price multipliers bronze",
+      "kind": "exact",
+      "passed": true,
+      "details": {
+        "violations": 0
+      }
+    },
+    {
+      "check": "scenarios: fixed risk cost bronze",
+      "kind": "exact",
+      "passed": true,
+      "details": {
+        "violations": 0
+      }
+    },
+    {
+      "check": "scenarios: rounded price multipliers silver",
+      "kind": "exact",
+      "passed": true,
+      "details": {
+        "violations": 0
+      }
+    },
+    {
+      "check": "scenarios: fixed risk cost silver",
+      "kind": "exact",
+      "passed": true,
+      "details": {
+        "violations": 0
+      }
+    },
+    {
+      "check": "scenarios: rounded price multipliers gold",
+      "kind": "exact",
+      "passed": true,
+      "details": {
+        "violations": 0
+      }
+    },
+    {
+      "check": "scenarios: fixed risk cost gold",
+      "kind": "exact",
+      "passed": true,
+      "details": {
+        "violations": 0
+      }
+    },
+    {
+      "check": "scenarios: expenses and probabilities",
+      "kind": "exact",
+      "passed": true,
+      "details": {
+        "violations": 0
+      }
+    },
+    {
+      "check": "scenarios: independently recomputed expected profit",
+      "kind": "exact",
+      "passed": true,
+      "details": {
+        "violations": 0
+      }
+    },
+    {
+      "check": "scenarios: latent re-scoring not fitted predictions",
+      "kind": "exact",
+      "passed": true,
+      "details": {
+        "violations": 0
+      }
+    },
+    {
+      "check": "scenarios: base matches trading truth",
+      "kind": "exact",
+      "passed": true,
+      "details": {
+        "violations": 0
+      }
+    },
+    {
+      "check": "competitors: canonical collection keys",
+      "kind": "exact",
+      "passed": true,
+      "details": {
+        "violations": 0
+      }
+    },
+    {
+      "check": "statistical: persistent monthly competitor prices",
+      "kind": "expectation",
+      "passed": true,
+      "details": 0.006915504820203747
+    },
+    {
+      "check": "truth: AB eligibility and model versions",
+      "kind": "exact",
+      "passed": true,
+      "details": {
+        "violations": 0
+      }
+    },
+    {
+      "check": "truth: segment demand event",
+      "kind": "exact",
+      "passed": true,
+      "details": {
+        "violations": 0
+      }
+    },
+    {
+      "check": "traffic: hourly actual counts independently reconstructed",
+      "kind": "exact",
+      "passed": true,
+      "details": {
+        "violations": 0
+      }
+    },
+    {
+      "check": "traffic: expected count conservation",
+      "kind": "exact",
+      "passed": true,
+      "details": null
+    },
+    {
+      "check": "trading: repeated duck population",
+      "kind": "exact",
+      "passed": true,
+      "details": null
+    },
+    {
+      "check": "statistical: uneven breed frequencies",
+      "kind": "expectation",
+      "passed": true,
+      "details": 9.860014042478497
+    },
+    {
+      "check": "statistical: uneven region frequencies",
+      "kind": "expectation",
+      "passed": true,
+      "details": 4.868453188602443
+    },
+    {
+      "check": "statistical: uneven channel frequencies",
+      "kind": "expectation",
+      "passed": true,
+      "details": 3.631025957972806
+    },
+    {
+      "check": "statistical: flock-dependent non-guaranteed eligibility",
+      "kind": "expectation",
+      "passed": true,
+      "details": {
+        "two_duck_rate": 0.3218081125580003,
+        "four_plus_rate": 0.7690608289609118,
+        "eligible_household_without_discount": 75336
+      }
+    },
+    {
+      "check": "statistical: monthly arrivals match growth and seasonality",
+      "kind": "expectation",
+      "passed": true,
+      "details": [
+        {
+          "month_label": "2025-01",
+          "actual": 13523,
+          "expected": 13549.987910088066
+        },
+        {
+          "month_label": "2025-02",
+          "actual": 13129,
+          "expected": 13159.706489518274
+        },
+        {
+          "month_label": "2025-03",
+          "actual": 15020,
+          "expected": 15226.732093381004
+        },
+        {
+          "month_label": "2025-04",
+          "actual": 15568,
+          "expected": 15491.237510052766
+        },
+        {
+          "month_label": "2025-05",
+          "actual": 15955,
+          "expected": 15823.750468886497
+        },
+        {
+          "month_label": "2025-06",
+          "actual": 14772,
+          "expected": 14869.247991744045
+        },
+        {
+          "month_label": "2025-07",
+          "actual": 15037,
+          "expected": 15009.166658031489
+        },
+        {
+          "month_label": "2025-08",
+          "actual": 14316,
+          "expected": 14155.282156762634
+        },
+        {
+          "month_label": "2025-09",
+          "actual": 13939,
+          "expected": 13856.83985575647
+        },
+        {
+          "month_label": "2025-10",
+          "actual": 14976,
+          "expected": 14680.274627194427
+        },
+        {
+          "month_label": "2025-11",
+          "actual": 14648,
+          "expected": 14776.361499148697
+        },
+        {
+          "month_label": "2025-12",
+          "actual": 17078,
+          "expected": 17168.952948309892
+        },
+        {
+          "month_label": "2026-01",
+          "actual": 18615,
+          "expected": 18635.78186498548
+        },
+        {
+          "month_label": "2026-02",
+          "actual": 18124,
+          "expected": 18067.321124242488
+        },
+        {
+          "month_label": "2026-03",
+          "actual": 21317,
+          "expected": 21388.704930814518
+        },
+        {
+          "month_label": "2026-04",
+          "actual": 21482,
+          "expected": 21445.477158507772
+        },
+        {
+          "month_label": "2026-05",
+          "actual": 21705,
+          "expected": 21730.430743104298
+        },
+        {
+          "month_label": "2026-06",
+          "actual": 20796,
+          "expected": 20964.743969471143
+        }
+      ]
+    },
+    {
+      "check": "statistical: correlated claims",
+      "kind": "expectation",
+      "passed": true,
+      "details": 0.7404618716690361
+    },
+    {
+      "check": "statistical: skewed risk costs",
+      "kind": "expectation",
+      "passed": true,
+      "details": 2.8106936416184967
+    },
+    {
+      "check": "statistical: observable budget dominates hidden variation",
+      "kind": "expectation",
+      "passed": true,
+      "details": {
+        "observable_log_budget_sd": 0.24105060522361751,
+        "hidden_log_budget_sd": 0.05515721284790526,
+        "observable_preference_sd": 0.6157191222088838,
+        "hidden_preference_sd": 0.179907862870977
+      }
+    },
+    {
+      "check": "statistical: observable cover preference dominates hidden variation",
+      "kind": "expectation",
+      "passed": true,
+      "details": {
+        "observable_log_budget_sd": 0.24105060522361751,
+        "hidden_log_budget_sd": 0.05515721284790526,
+        "observable_preference_sd": 0.6157191222088838,
+        "hidden_preference_sd": 0.179907862870977
+      }
+    },
+    {
+      "check": "statistical: campaign channel shift",
+      "kind": "expectation",
+      "passed": true,
+      "details": {
+        "age_cost_correlation": 0.7404618716690361,
+        "cost_p95_to_median": 2.8106936416184967,
+        "campaign_site_share": 0.35582802748534326,
+        "ordinary_site_share": 0.20987870609898834,
+        "ab_age_difference": 0.06870708822471983,
+        "ab_age_sd": 31.768870484405934,
+        "ab_treatment_share": 0.5031126508959022,
+        "ab_b_price_index": 0.9306754152994534,
+        "ab_a_price_index": 0.9789737504169483
+      }
+    },
+    {
+      "check": "statistical: randomised AB balance",
+      "kind": "expectation",
+      "passed": true,
+      "details": {
+        "age_cost_correlation": 0.7404618716690361,
+        "cost_p95_to_median": 2.8106936416184967,
+        "campaign_site_share": 0.35582802748534326,
+        "ordinary_site_share": 0.20987870609898834,
+        "ab_age_difference": 0.06870708822471983,
+        "ab_age_sd": 31.768870484405934,
+        "ab_treatment_share": 0.5031126508959022,
+        "ab_b_price_index": 0.9306754152994534,
+        "ab_a_price_index": 0.9789737504169483
+      }
+    },
+    {
+      "check": "statistical: AB pricing signal",
+      "kind": "expectation",
+      "passed": true,
+      "details": {
+        "age_cost_correlation": 0.7404618716690361,
+        "cost_p95_to_median": 2.8106936416184967,
+        "campaign_site_share": 0.35582802748534326,
+        "ordinary_site_share": 0.20987870609898834,
+        "ab_age_difference": 0.06870708822471983,
+        "ab_age_sd": 31.768870484405934,
+        "ab_treatment_share": 0.5031126508959022,
+        "ab_b_price_index": 0.9306754152994534,
+        "ab_a_price_index": 0.9789737504169483
+      }
+    },
+    {
+      "check": "statistical: traffic growth/hour patterns",
+      "kind": "expectation",
+      "passed": true,
+      "details": {
+        "interruption_actual": 5,
+        "interruption_expected": 6.2281736889922135,
+        "growth_daily_ratio": 1.5185229916944256,
+        "hour14_to_hour3": 7.625733011383236
+      }
+    },
+    {
+      "check": "statistical: short interruption arrivals",
+      "kind": "expectation",
+      "passed": true,
+      "details": {
+        "interruption_actual": 5,
+        "interruption_expected": 6.2281736889922135,
+        "growth_daily_ratio": 1.5185229916944256,
+        "hour14_to_hour3": 7.625733011383236
+      }
+    },
+    {
+      "check": "statistical: segment demand signal",
+      "kind": "expectation",
+      "passed": true,
+      "details": {
+        "affected_quotes": 11471,
+        "affected_gold_probability": 0.3738231021382179,
+        "affected_observed_gold_rate": 0.3768633946473716,
+        "gold_probability_lift": 0.12134649211987829
+      }
+    },
+    {
+      "check": "statistical: scenario tradeoffs",
+      "kind": "expectation",
+      "passed": true,
+      "details": {
+        "up_beats_base_share": 0.8582666666666666,
+        "down_beats_base_share": 0.047966666666666664,
+        "up_beats_down_share": 0.9157
+      }
+    },
+    {
+      "check": "models: explicit quote-time feature allowlist",
+      "kind": "exact",
+      "passed": true,
+      "details": null
+    },
+    {
+      "check": "models: training split count",
+      "kind": "exact",
+      "passed": true,
+      "details": null
+    },
+    {
+      "check": "models: independently checked training-only scaler",
+      "kind": "exact",
+      "passed": true,
+      "details": null
+    },
+    {
+      "check": "models: actual fitted logistic",
+      "kind": "exact",
+      "passed": true,
+      "details": null
+    },
+    {
+      "check": "models: fitted scaler training-row count",
+      "kind": "exact",
+      "passed": true,
+      "details": null
+    },
+    {
+      "check": "models: saved logistic probability replay",
+      "kind": "exact",
+      "passed": true,
+      "details": null
+    },
+    {
+      "check": "models: logistic training-only encoder breed",
+      "kind": "exact",
+      "passed": true,
+      "details": null
+    },
+    {
+      "check": "models: logistic training-only encoder region",
+      "kind": "exact",
+      "passed": true,
+      "details": null
+    },
+    {
+      "check": "models: logistic training-only encoder sex",
+      "kind": "exact",
+      "passed": true,
+      "details": null
+    },
+    {
+      "check": "models: logistic training-only encoder channel",
+      "kind": "exact",
+      "passed": true,
+      "details": null
+    },
+    {
+      "check": "models: logistic training-only encoder pricing_model",
+      "kind": "exact",
+      "passed": true,
+      "details": null
+    },
+    {
+      "check": "models: logistic training-only encoder cover_level",
+      "kind": "exact",
+      "passed": true,
+      "details": null
+    },
+    {
+      "check": "models: logistic unseen categories",
+      "kind": "exact",
+      "passed": true,
+      "details": null
+    },
+    {
+      "check": "models: actual fitted gbm",
+      "kind": "exact",
+      "passed": true,
+      "details": null
+    },
+    {
+      "check": "models: GBM fitted training prior",
+      "kind": "exact",
+      "passed": true,
+      "details": null
+    },
+    {
+      "check": "models: saved gbm probability replay",
+      "kind": "exact",
+      "passed": true,
+      "details": null
+    },
+    {
+      "check": "models: gbm training-only encoder breed",
+      "kind": "exact",
+      "passed": true,
+      "details": null
+    },
+    {
+      "check": "models: gbm training-only encoder region",
+      "kind": "exact",
+      "passed": true,
+      "details": null
+    },
+    {
+      "check": "models: gbm training-only encoder sex",
+      "kind": "exact",
+      "passed": true,
+      "details": null
+    },
+    {
+      "check": "models: gbm training-only encoder channel",
+      "kind": "exact",
+      "passed": true,
+      "details": null
+    },
+    {
+      "check": "models: gbm training-only encoder pricing_model",
+      "kind": "exact",
+      "passed": true,
+      "details": null
+    },
+    {
+      "check": "models: gbm training-only encoder cover_level",
+      "kind": "exact",
+      "passed": true,
+      "details": null
+    },
+    {
+      "check": "models: gbm unseen categories",
+      "kind": "exact",
+      "passed": true,
+      "details": null
+    },
+    {
+      "check": "models: reference statistics logistic/train/all",
+      "kind": "exact",
+      "passed": true,
+      "details": null
+    },
+    {
+      "check": "models: reference statistics logistic/train/Bronze",
+      "kind": "exact",
+      "passed": true,
+      "details": null
+    },
+    {
+      "check": "models: reference statistics logistic/train/Silver",
+      "kind": "exact",
+      "passed": true,
+      "details": null
+    },
+    {
+      "check": "models: reference statistics logistic/train/Gold",
+      "kind": "exact",
+      "passed": true,
+      "details": null
+    },
+    {
+      "check": "models: reference statistics logistic/validation/all",
+      "kind": "exact",
+      "passed": true,
+      "details": null
+    },
+    {
+      "check": "models: reference statistics logistic/validation/Bronze",
+      "kind": "exact",
+      "passed": true,
+      "details": null
+    },
+    {
+      "check": "models: reference statistics logistic/validation/Silver",
+      "kind": "exact",
+      "passed": true,
+      "details": null
+    },
+    {
+      "check": "models: reference statistics logistic/validation/Gold",
+      "kind": "exact",
+      "passed": true,
+      "details": null
+    },
+    {
+      "check": "models: reference statistics logistic/out_of_time_test/all",
+      "kind": "exact",
+      "passed": true,
+      "details": null
+    },
+    {
+      "check": "models: reference statistics logistic/out_of_time_test/Bronze",
+      "kind": "exact",
+      "passed": true,
+      "details": null
+    },
+    {
+      "check": "models: reference statistics logistic/out_of_time_test/Silver",
+      "kind": "exact",
+      "passed": true,
+      "details": null
+    },
+    {
+      "check": "models: reference statistics logistic/out_of_time_test/Gold",
+      "kind": "exact",
+      "passed": true,
+      "details": null
+    },
+    {
+      "check": "models: reference statistics gbm/train/all",
+      "kind": "exact",
+      "passed": true,
+      "details": null
+    },
+    {
+      "check": "models: reference statistics gbm/train/Bronze",
+      "kind": "exact",
+      "passed": true,
+      "details": null
+    },
+    {
+      "check": "models: reference statistics gbm/train/Silver",
+      "kind": "exact",
+      "passed": true,
+      "details": null
+    },
+    {
+      "check": "models: reference statistics gbm/train/Gold",
+      "kind": "exact",
+      "passed": true,
+      "details": null
+    },
+    {
+      "check": "models: reference statistics gbm/validation/all",
+      "kind": "exact",
+      "passed": true,
+      "details": null
+    },
+    {
+      "check": "models: reference statistics gbm/validation/Bronze",
+      "kind": "exact",
+      "passed": true,
+      "details": null
+    },
+    {
+      "check": "models: reference statistics gbm/validation/Silver",
+      "kind": "exact",
+      "passed": true,
+      "details": null
+    },
+    {
+      "check": "models: reference statistics gbm/validation/Gold",
+      "kind": "exact",
+      "passed": true,
+      "details": null
+    },
+    {
+      "check": "models: reference statistics gbm/out_of_time_test/all",
+      "kind": "exact",
+      "passed": true,
+      "details": null
+    },
+    {
+      "check": "models: reference statistics gbm/out_of_time_test/Bronze",
+      "kind": "exact",
+      "passed": true,
+      "details": null
+    },
+    {
+      "check": "models: reference statistics gbm/out_of_time_test/Silver",
+      "kind": "exact",
+      "passed": true,
+      "details": null
+    },
+    {
+      "check": "models: reference statistics gbm/out_of_time_test/Gold",
+      "kind": "exact",
+      "passed": true,
+      "details": null
+    }
+  ]
+}

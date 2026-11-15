@@ -1,5 +1,100 @@
 # DuckNDash — project handoff
 
+## Completed build: Duck and Cover datasets
+
+The agreed specification is retained in
+[duck-and-cover-data-plan.md](duck-and-cover-data-plan.md), now implemented. Full
+schema/process/validation documentation is in [duck-and-cover-data.md](duck-and-cover-data.md).
+The local handoff/plan edits were preserved.
+
+Default outputs are in **data/duck_and_cover/** (about 109 MiB):
+
+| File | Rows |
+|---|---:|
+| trading.parquet | 300,000 |
+| competitor_risks.parquet | 3,000 |
+| competitor_quotes.parquet | 3,833,072 |
+| demand_evaluation.parquet | 900,000 |
+| pricing_scenarios.parquet | 90,000 (30,000 paired OOT quotes) |
+| events.parquet | 6 |
+| trading_truth.parquet | 300,000 |
+| risk_truth.parquet | 195,000 (153,220 actually quoted) |
+| competitor_response_truth.parquet | 1,620,000 |
+| traffic_expectations.parquet | 13,104 |
+
+Supporting JSON files record demand assumptions, competitor products/appetites,
+actual fitted model configuration/evaluation, accounting/scenario/planted-effect
+reference results and the full manifest (schemas, counts, seed, versions, hashes,
+source provenance and reproduction command). Two fitted .joblib pipelines are
+included. validation.json reports **211 passing checks**; reproducibility.json
+records actual content comparison against a second full generation.
+
+```sh
+uv sync --locked --group generation
+uv run --locked --group generation python scripts/generate_duck_and_cover.py
+uv run --locked --group generation python scripts/generate_duck_and_cover.py --validate-only
+uv run --locked --group generation python -m unittest discover -s tests
+
+# Reproduce into a separate directory, then compare:
+uv run --locked --group generation python scripts/generate_duck_and_cover.py \
+  --seed 42 --trading-rows 300000 --panel-risks 3000 --scenario-sample 30000 \
+  --output-dir /tmp/duck-and-cover-default-reproduction
+uv run --locked --group generation python scripts/generate_duck_and_cover.py \
+  --validate-only --output-dir data/duck_and_cover \
+  --compare-to /tmp/duck-and-cover-default-reproduction
+```
+
+Generation refuses existing files; use a new directory or explicit --overwrite
+for intentional regeneration. Small profiles use --trading-rows, --panel-risks and
+--scenario-sample with the same process, real training and validators. The default
+seed is 42; all timestamps are timezone free and monetary outputs are decimal(18,2).
+
+- The market shares correlated, persistent risk/claims factors and joint complete-
+  offer demand across trading and scenarios. Independent seeded streams isolate
+  risks, traffic, pricing, outcomes, failures and the other generation stages.
+- Both classifiers are actual sklearn fits over all 533,883 training product rows.
+  Holdout periods are not used to fit encoders/scalers. Quote-time features exclude
+  outcomes, IDs and latent truth. Independent binary forecasts may sum above one;
+  scenario probabilities instead come from the coherent latent choice process.
+- Competitor submissions do not age; stable risk/site IDs repeat over month,
+  insurer and product. Failures create no offer placeholders and are separately
+  recorded. Different products per tier and the product/scenario multiplicities
+  require care when joining/counting; see the schema guide.
+- Public prices include fixed 10% MDD where applicable; larger flocks increase but
+  do not guarantee eligibility. Scenario costs and £20 expense stay fixed while
+  rounded offers are re-scored; profit is probability weighted, not conditional.
+- The full suite was generated, validated and independently regenerated. All
+  Parquet, model/config artifacts and reference/validation reports match. Only
+  the manifest reproduction command's output-directory path differs.
+- The full **110-test suite passes** with the generation group. Original runtime
+  versions, project metadata, DuckNDash modules, main.py, fixtures.py and existing
+  data fixtures were verified unchanged. No dashboards or analytical/plot code
+  were added or modified. This work is recorded as v3.2.
+
+The next phase is dashboard construction and battle testing against these data,
+recording capability gaps/friction. It is not part of this build. Generated data
+and model artifacts are included in the v3.2 commit.
+
+### Follow-up: stronger observable demand signal
+
+Implemented the requested demand adjustment after diagnosing weak model results.
+Age, breed, region and flock now influence budgets and cover preferences separately
+from claims costs; young ducks and Runner/Call breeds have extra price sensitivity.
+Hidden budget/preference/elasticity variation is smaller, while random purchases,
+the existing calendar events and OOT demand shift remain. Coefficients are recorded
+in demand_assumptions.json. No model tuning, new model features or truth leakage.
+
+Full seed-42 OOT pooled product AUC improved from **0.5630 to 0.6169** (logistic)
+and **0.5708 to 0.6501** (GBM); the latent-probability diagnostic scores 0.6748.
+The same configurations were retrained on regenerated outcomes. Product purchase
+rates changed, so raw before/after log loss is not directly comparable. The full
+suite was regenerated twice with matching content, all 211 validation checks and
+110 tests pass, and schema/row counts remain as above. Two new statistical checks
+guard observable-versus-hidden demand variation; a new test holds offers fixed
+to verify meaningful observable demand effects. Engine, demo, original fixtures
+and original locked dependency versions remain unchanged. See the data guide for
+the measured signal balance, model results and scenario tradeoffs.
+
 ## Completed build: DuckNDash rename
 
 On 14 November 2026 the project name was agreed as **DuckNDash**, with the tagline

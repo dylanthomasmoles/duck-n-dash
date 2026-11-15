@@ -1,0 +1,282 @@
+{
+  "accounting": {
+    "quotes": 300000,
+    "risks": 153220,
+    "sold": 188677,
+    "written_premium": 36894460.61,
+    "expected_risk_cost": 21483788.08,
+    "expected_accounting_profit": 11637132.53
+  },
+  "scenarios": [
+    {
+      "scenario": "base",
+      "quotes": 30000,
+      "expected_sales": 20665.53084530817,
+      "expected_gwp": 4327925.303161414,
+      "expected_profit": 1354264.7151532867
+    },
+    {
+      "scenario": "price_down_10pct",
+      "quotes": 30000,
+      "expected_sales": 22864.354432863467,
+      "expected_gwp": 4219891.449436204,
+      "expected_profit": 1001938.2150169871
+    },
+    {
+      "scenario": "price_up_10pct",
+      "quotes": 30000,
+      "expected_sales": 18475.42837394057,
+      "expected_gwp": 4351189.181693573,
+      "expected_profit": 1629930.7216520142
+    }
+  ],
+  "scenarios_by_breed": [
+    {
+      "breed": "Aylesbury",
+      "scenario": "base",
+      "quotes": 1190,
+      "expected_profit": 70455.56800336087,
+      "expected_sales": 916.0244734319089
+    },
+    {
+      "breed": "Aylesbury",
+      "scenario": "price_down_10pct",
+      "quotes": 1190,
+      "expected_profit": 51083.003237094264,
+      "expected_sales": 982.8469502664456
+    },
+    {
+      "breed": "Aylesbury",
+      "scenario": "price_up_10pct",
+      "quotes": 1190,
+      "expected_profit": 86498.68304020542,
+      "expected_sales": 844.6822690592953
+    },
+    {
+      "breed": "Call",
+      "scenario": "base",
+      "quotes": 1958,
+      "expected_profit": 57033.29331556902,
+      "expected_sales": 1051.5436945685765
+    },
+    {
+      "breed": "Call",
+      "scenario": "price_down_10pct",
+      "quotes": 1958,
+      "expected_profit": 45613.94871988447,
+      "expected_sales": 1248.7229160995496
+    },
+    {
+      "breed": "Call",
+      "scenario": "price_up_10pct",
+      "quotes": 1958,
+      "expected_profit": 63102.88298450495,
+      "expected_sales": 870.7065918097777
+    },
+    {
+      "breed": "Mallard",
+      "scenario": "base",
+      "quotes": 11166,
+      "expected_profit": 443745.3952105011,
+      "expected_sales": 7468.776062916475
+    },
+    {
+      "breed": "Mallard",
+      "scenario": "price_down_10pct",
+      "quotes": 11166,
+      "expected_profit": 331861.81749311014,
+      "expected_sales": 8317.186454641851
+    },
+    {
+      "breed": "Mallard",
+      "scenario": "price_up_10pct",
+      "quotes": 11166,
+      "expected_profit": 528557.2486468677,
+      "expected_sales": 6631.464224715295
+    },
+    {
+      "breed": "Muscovy",
+      "scenario": "base",
+      "quotes": 2555,
+      "expected_profit": 210787.72317601004,
+      "expected_sales": 2128.8781100344245
+    },
+    {
+      "breed": "Muscovy",
+      "scenario": "price_down_10pct",
+      "quotes": 2555,
+      "expected_profit": 148183.69256504596,
+      "expected_sales": 2242.7765802967315
+    },
+    {
+      "breed": "Muscovy",
+      "scenario": "price_up_10pct",
+      "quotes": 2555,
+      "expected_profit": 265946.7776628223,
+      "expected_sales": 2000.449652527344
+    },
+    {
+      "breed": "Pekin",
+      "scenario": "base",
+      "quotes": 7617,
+      "expected_profit": 398591.3476102771,
+      "expected_sales": 5927.64291242257
+    },
+    {
+      "breed": "Pekin",
+      "scenario": "price_down_10pct",
+      "quotes": 7617,
+      "expected_profit": 289392.56290647713,
+      "expected_sales": 6365.506492674452
+    },
+    {
+      "breed": "Pekin",
+      "scenario": "price_up_10pct",
+      "quotes": 7617,
+      "expected_profit": 489287.02519642736,
+      "expected_sales": 5455.455543299511
+    },
+    {
+      "breed": "Runner",
+      "scenario": "base",
+      "quotes": 5514,
+      "expected_profit": 173651.38783756937,
+      "expected_sales": 3172.665591934154
+    },
+    {
+      "breed": "Runner",
+      "scenario": "price_down_10pct",
+      "quotes": 5514,
+      "expected_profit": 135803.19009537846,
+      "expected_sales": 3707.3150388844356
+    },
+    {
+      "breed": "Runner",
+      "scenario": "price_up_10pct",
+      "quotes": 5514,
+      "expected_profit": 196538.10412116637,
+      "expected_sales": 2672.670092529303
+    }
+  ],
+  "monthly_traffic": [
+    {
+      "month_label": "2025-01",
+      "actual": 13523,
+      "expected": 13549.987910088066
+    },
+    {
+      "month_label": "2025-02",
+      "actual": 13129,
+      "expected": 13159.706489518274
+    },
+    {
+      "month_label": "2025-03",
+      "actual": 15020,
+      "expected": 15226.732093381004
+    },
+    {
+      "month_label": "2025-04",
+      "actual": 15568,
+      "expected": 15491.237510052766
+    },
+    {
+      "month_label": "2025-05",
+      "actual": 15955,
+      "expected": 15823.750468886497
+    },
+    {
+      "month_label": "2025-06",
+      "actual": 14772,
+      "expected": 14869.247991744045
+    },
+    {
+      "month_label": "2025-07",
+      "actual": 15037,
+      "expected": 15009.166658031489
+    },
+    {
+      "month_label": "2025-08",
+      "actual": 14316,
+      "expected": 14155.282156762634
+    },
+    {
+      "month_label": "2025-09",
+      "actual": 13939,
+      "expected": 13856.83985575647
+    },
+    {
+      "month_label": "2025-10",
+      "actual": 14976,
+      "expected": 14680.274627194427
+    },
+    {
+      "month_label": "2025-11",
+      "actual": 14648,
+      "expected": 14776.361499148697
+    },
+    {
+      "month_label": "2025-12",
+      "actual": 17078,
+      "expected": 17168.952948309892
+    },
+    {
+      "month_label": "2026-01",
+      "actual": 18615,
+      "expected": 18635.78186498548
+    },
+    {
+      "month_label": "2026-02",
+      "actual": 18124,
+      "expected": 18067.321124242488
+    },
+    {
+      "month_label": "2026-03",
+      "actual": 21317,
+      "expected": 21388.704930814518
+    },
+    {
+      "month_label": "2026-04",
+      "actual": 21482,
+      "expected": 21445.477158507772
+    },
+    {
+      "month_label": "2026-05",
+      "actual": 21705,
+      "expected": 21730.430743104298
+    },
+    {
+      "month_label": "2026-06",
+      "actual": 20796,
+      "expected": 20964.743969471143
+    }
+  ],
+  "planted_effects": {
+    "age_cost_correlation": 0.7404618716690361,
+    "cost_p95_to_median": 2.8106936416184967,
+    "campaign_site_share": 0.35582802748534326,
+    "ordinary_site_share": 0.20987870609898834,
+    "ab_age_difference": 0.06870708822471983,
+    "ab_age_sd": 31.768870484405934,
+    "ab_treatment_share": 0.5031126508959022,
+    "ab_b_price_index": 0.9306754152994534,
+    "ab_a_price_index": 0.9789737504169483,
+    "interruption_actual": 5,
+    "interruption_expected": 6.2281736889922135,
+    "growth_daily_ratio": 1.5185229916944256,
+    "hour14_to_hour3": 7.625733011383236,
+    "up_beats_base_share": 0.8582666666666666,
+    "down_beats_base_share": 0.047966666666666664,
+    "up_beats_down_share": 0.9157,
+    "affected_quotes": 11471,
+    "affected_gold_probability": 0.3738231021382179,
+    "affected_observed_gold_rate": 0.3768633946473716,
+    "gold_probability_lift": 0.12134649211987829
+  },
+  "demand_signal": {
+    "observable_log_budget_sd": 0.24105060522361751,
+    "hidden_log_budget_sd": 0.05515721284790526,
+    "observable_preference_sd": 0.6157191222088838,
+    "hidden_preference_sd": 0.179907862870977
+  },
+  "distinction": "Accounting/schema/scoring checks are exact; planted distribution/signal checks use tolerances and are not promises of model/scenario superiority."
+}

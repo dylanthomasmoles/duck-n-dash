@@ -1,0 +1,862 @@
+{
+  "generator": "Duck and Cover v1",
+  "seed": 42,
+  "parameters": {
+    "trading_rows": 300000,
+    "scenario_sample": 30000,
+    "panel_risks": 3000,
+    "months": 18,
+    "sites": 3
+  },
+  "realized_scenario_quotes": 30000,
+  "date_range": {
+    "start": "2025-01-01",
+    "end_exclusive": "2026-07-01"
+  },
+  "versions": {
+    "numpy": "2.5.4",
+    "pyarrow": "26.0.1",
+    "duckdb": "2.0.0",
+    "scikit-learn": "1.9.1",
+    "scipy": "1.18.1",
+    "joblib": "1.6.0",
+    "threadpoolctl": "3.8.0"
+  },
+  "python": "3.12.12",
+  "streams": {
+    "risks": {
+      "bit_generator": "PCG64",
+      "spawn_index": 0
+    },
+    "traffic": {
+      "bit_generator": "PCG64",
+      "spawn_index": 1
+    },
+    "pricing": {
+      "bit_generator": "PCG64",
+      "spawn_index": 2
+    },
+    "outcomes": {
+      "bit_generator": "PCG64",
+      "spawn_index": 3
+    },
+    "failures": {
+      "bit_generator": "PCG64",
+      "spawn_index": 4
+    },
+    "panel": {
+      "bit_generator": "PCG64",
+      "spawn_index": 5
+    },
+    "competitors": {
+      "bit_generator": "PCG64",
+      "spawn_index": 6
+    },
+    "scenarios": {
+      "bit_generator": "PCG64",
+      "spawn_index": 7
+    },
+    "models": {
+      "bit_generator": "PCG64",
+      "spawn_index": 8
+    }
+  },
+  "stream_derivation": "numpy.random.SeedSequence(seed).spawn() in recorded named order",
+  "model_configuration": {
+    "feature_names": [
+      "duck_age_months",
+      "flock_size",
+      "mdd_applied",
+      "month_index",
+      "weekday",
+      "hour",
+      "log_premium_bronze",
+      "log_premium_silver",
+      "log_premium_gold",
+      "silver_to_bronze",
+      "gold_to_silver",
+      "log_offered_premium",
+      "offered_to_silver",
+      "breed",
+      "region",
+      "sex",
+      "channel",
+      "pricing_model",
+      "cover_level"
+    ],
+    "numeric_features": [
+      "duck_age_months",
+      "flock_size",
+      "mdd_applied",
+      "month_index",
+      "weekday",
+      "hour",
+      "log_premium_bronze",
+      "log_premium_silver",
+      "log_premium_gold",
+      "silver_to_bronze",
+      "gold_to_silver",
+      "log_offered_premium",
+      "offered_to_silver"
+    ],
+    "categorical_features": [
+      "breed",
+      "region",
+      "sex",
+      "channel",
+      "pricing_model",
+      "cover_level"
+    ],
+    "input_category_codes": {
+      "breed": [
+        "Mallard",
+        "Pekin",
+        "Runner",
+        "Muscovy",
+        "Call",
+        "Aylesbury"
+      ],
+      "region": [
+        "Marshlands",
+        "Greater London",
+        "North West",
+        "Lake District",
+        "Midlands",
+        "Coast",
+        "Highlands"
+      ],
+      "sex": [
+        "Female",
+        "Male"
+      ],
+      "channel": [
+        "Direct",
+        "PondCompare",
+        "QuackQuote",
+        "WaddleMarket"
+      ],
+      "pricing_model": [
+        "Balanced v1",
+        "Balanced v1 \u00b7 A",
+        "Value v2 \u00b7 B",
+        "Value v2 \u00b7 rollout"
+      ],
+      "cover_level": [
+        "Bronze",
+        "Silver",
+        "Gold"
+      ]
+    },
+    "training_product_rows": 533883,
+    "train_end_exclusive": "2026-01-01",
+    "validation_end_exclusive": "2026-04-01",
+    "train_max_timestamp": "2025-12-31T23:56:32.340229",
+    "preprocessing_fit_split": "train",
+    "fit_uses_all_training_rows": true,
+    "thread_limit": 1,
+    "training_numeric_means": [
+      53.89776411685706,
+      2.0525002669124133,
+      0.24438500570349683,
+      5.611459814228961,
+      2.71720770281129,
+      14.05579312321239,
+      4.637783538724756,
+      5.0212327630968385,
+      5.414624151750411,
+      1.4674868581919058,
+      1.4821451022361922,
+      5.024546817857336,
+      1.054573731227307
+    ],
+    "fitted_category_codes": [
+      [
+        0.0,
+        1.0,
+        2.0,
+        3.0,
+        4.0,
+        5.0
+      ],
+      [
+        0.0,
+        1.0,
+        2.0,
+        3.0,
+        4.0,
+        5.0,
+        6.0
+      ],
+      [
+        0.0,
+        1.0
+      ],
+      [
+        0.0,
+        1.0,
+        2.0,
+        3.0
+      ],
+      [
+        0.0,
+        1.0,
+        2.0,
+        3.0
+      ],
+      [
+        0.0,
+        1.0,
+        2.0
+      ]
+    ],
+    "logistic": {
+      "class_name": "sklearn.linear_model.LogisticRegression",
+      "solver": "lbfgs",
+      "C": 1.0,
+      "max_iter": 400,
+      "tol": 0.0001,
+      "n_iter": [
+        51
+      ],
+      "random_state": 203644534
+    },
+    "gbm": {
+      "class_name": "sklearn.ensemble.HistGradientBoostingClassifier",
+      "loss": "log_loss",
+      "max_iter": 80,
+      "max_leaf_nodes": 15,
+      "learning_rate": 0.08,
+      "min_samples_leaf": 40,
+      "l2_regularization": 5.0,
+      "max_bins": 127,
+      "early_stopping": false,
+      "random_state": 203644534
+    },
+    "limitation": "Independent fitted binary probabilities are retained and may sum above 1; do not use them as coherent scenario choice probabilities."
+  },
+  "files": {
+    "trading.parquet": {
+      "rows": 300000,
+      "bytes": 9403126,
+      "sha256": "d5521335c2a1f5f1884516c2174c74444c220496880cf0f6b24c21aa2b3cb141",
+      "schema": [
+        {
+          "name": "quote_id",
+          "type": "string",
+          "nullable": false
+        },
+        {
+          "name": "risk_id",
+          "type": "string",
+          "nullable": false
+        },
+        {
+          "name": "quote_datetime",
+          "type": "timestamp[us]",
+          "nullable": false
+        },
+        {
+          "name": "channel",
+          "type": "string",
+          "nullable": false
+        },
+        {
+          "name": "duck_age_months",
+          "type": "int32",
+          "nullable": false
+        },
+        {
+          "name": "breed",
+          "type": "string",
+          "nullable": false
+        },
+        {
+          "name": "region",
+          "type": "string",
+          "nullable": false
+        },
+        {
+          "name": "sex",
+          "type": "string",
+          "nullable": false
+        },
+        {
+          "name": "flock_size",
+          "type": "int32",
+          "nullable": false
+        },
+        {
+          "name": "mdd_applied",
+          "type": "bool",
+          "nullable": false
+        },
+        {
+          "name": "pricing_model",
+          "type": "string",
+          "nullable": false
+        },
+        {
+          "name": "premium_bronze",
+          "type": "decimal128(18, 2)",
+          "nullable": false
+        },
+        {
+          "name": "premium_silver",
+          "type": "decimal128(18, 2)",
+          "nullable": false
+        },
+        {
+          "name": "premium_gold",
+          "type": "decimal128(18, 2)",
+          "nullable": false
+        },
+        {
+          "name": "sold",
+          "type": "bool",
+          "nullable": false
+        },
+        {
+          "name": "cover_level_purchased",
+          "type": "string",
+          "nullable": true
+        },
+        {
+          "name": "inception_date",
+          "type": "date32[day]",
+          "nullable": true
+        },
+        {
+          "name": "written_premium",
+          "type": "decimal128(18, 2)",
+          "nullable": false
+        },
+        {
+          "name": "expected_risk_cost",
+          "type": "decimal128(18, 2)",
+          "nullable": false
+        }
+      ]
+    },
+    "competitor_risks.parquet": {
+      "rows": 3000,
+      "bytes": 15108,
+      "sha256": "f25557b107a11c81f9e2335e5cf45d74e9f2f8284aa8eb5678448b544c547dd7",
+      "schema": [
+        {
+          "name": "risk_id",
+          "type": "string",
+          "nullable": false
+        },
+        {
+          "name": "duck_age_months",
+          "type": "int32",
+          "nullable": false
+        },
+        {
+          "name": "breed",
+          "type": "string",
+          "nullable": false
+        },
+        {
+          "name": "region",
+          "type": "string",
+          "nullable": false
+        },
+        {
+          "name": "sex",
+          "type": "string",
+          "nullable": false
+        },
+        {
+          "name": "flock_size",
+          "type": "int32",
+          "nullable": false
+        },
+        {
+          "name": "mdd_eligible",
+          "type": "bool",
+          "nullable": false
+        }
+      ]
+    },
+    "competitor_quotes.parquet": {
+      "rows": 3833072,
+      "bytes": 33276230,
+      "sha256": "7d7dfe72bc975cfdaa9f777fc61f92cf8f81766730322e59326faa782f888d9a",
+      "schema": [
+        {
+          "name": "snapshot_month",
+          "type": "date32[day]",
+          "nullable": false
+        },
+        {
+          "name": "quote_id",
+          "type": "string",
+          "nullable": false
+        },
+        {
+          "name": "risk_id",
+          "type": "string",
+          "nullable": false
+        },
+        {
+          "name": "comparison_site",
+          "type": "string",
+          "nullable": false
+        },
+        {
+          "name": "insurer",
+          "type": "string",
+          "nullable": false
+        },
+        {
+          "name": "cover_name",
+          "type": "string",
+          "nullable": false
+        },
+        {
+          "name": "cover_tier",
+          "type": "int32",
+          "nullable": false
+        },
+        {
+          "name": "premium",
+          "type": "decimal128(18, 2)",
+          "nullable": false
+        }
+      ]
+    },
+    "demand_evaluation.parquet": {
+      "rows": 900000,
+      "bytes": 17498012,
+      "sha256": "25838a432cafa4bae167a0349702d71773b8f4233f09bdf10ad80e471d3bbacb",
+      "schema": [
+        {
+          "name": "quote_id",
+          "type": "string",
+          "nullable": false
+        },
+        {
+          "name": "cover_level",
+          "type": "string",
+          "nullable": false
+        },
+        {
+          "name": "evaluation_split",
+          "type": "string",
+          "nullable": false
+        },
+        {
+          "name": "purchased",
+          "type": "int32",
+          "nullable": false
+        },
+        {
+          "name": "prediction_logistic",
+          "type": "double",
+          "nullable": false
+        },
+        {
+          "name": "prediction_gbm",
+          "type": "double",
+          "nullable": false
+        }
+      ]
+    },
+    "pricing_scenarios.parquet": {
+      "rows": 90000,
+      "bytes": 5225129,
+      "sha256": "dd5071befa6e4621adea5a5353682dc3b0c8ec6e5f9cfe00326b18a0da04277e",
+      "schema": [
+        {
+          "name": "quote_id",
+          "type": "string",
+          "nullable": false
+        },
+        {
+          "name": "scenario",
+          "type": "string",
+          "nullable": false
+        },
+        {
+          "name": "premium_bronze",
+          "type": "decimal128(18, 2)",
+          "nullable": false
+        },
+        {
+          "name": "premium_silver",
+          "type": "decimal128(18, 2)",
+          "nullable": false
+        },
+        {
+          "name": "premium_gold",
+          "type": "decimal128(18, 2)",
+          "nullable": false
+        },
+        {
+          "name": "probability_bronze",
+          "type": "double",
+          "nullable": false
+        },
+        {
+          "name": "probability_silver",
+          "type": "double",
+          "nullable": false
+        },
+        {
+          "name": "probability_gold",
+          "type": "double",
+          "nullable": false
+        },
+        {
+          "name": "risk_cost_bronze",
+          "type": "decimal128(18, 2)",
+          "nullable": false
+        },
+        {
+          "name": "risk_cost_silver",
+          "type": "decimal128(18, 2)",
+          "nullable": false
+        },
+        {
+          "name": "risk_cost_gold",
+          "type": "decimal128(18, 2)",
+          "nullable": false
+        },
+        {
+          "name": "expense_if_sold",
+          "type": "decimal128(18, 2)",
+          "nullable": false
+        },
+        {
+          "name": "profit",
+          "type": "double",
+          "nullable": false
+        }
+      ]
+    },
+    "events.parquet": {
+      "rows": 6,
+      "bytes": 3369,
+      "sha256": "f4b0706953d67ea674511c94c874be7aa188596ac481d8b601041eb0e27e442d",
+      "schema": [
+        {
+          "name": "event_id",
+          "type": "string",
+          "nullable": false
+        },
+        {
+          "name": "event_datetime",
+          "type": "timestamp[us]",
+          "nullable": false
+        },
+        {
+          "name": "event_end_datetime",
+          "type": "timestamp[us]",
+          "nullable": true
+        },
+        {
+          "name": "event_type",
+          "type": "string",
+          "nullable": false
+        },
+        {
+          "name": "label",
+          "type": "string",
+          "nullable": false
+        },
+        {
+          "name": "description",
+          "type": "string",
+          "nullable": false
+        },
+        {
+          "name": "affected_segment",
+          "type": "string",
+          "nullable": false
+        }
+      ]
+    },
+    "trading_truth.parquet": {
+      "rows": 300000,
+      "bytes": 33001963,
+      "sha256": "a6c0fdc430c333d8e952360201415d838aebc73141e620f1085149535395ad79",
+      "schema": [
+        {
+          "name": "quote_id",
+          "type": "string",
+          "nullable": false
+        },
+        {
+          "name": "probability_bronze",
+          "type": "double",
+          "nullable": false
+        },
+        {
+          "name": "probability_silver",
+          "type": "double",
+          "nullable": false
+        },
+        {
+          "name": "probability_gold",
+          "type": "double",
+          "nullable": false
+        },
+        {
+          "name": "probability_no_sale",
+          "type": "double",
+          "nullable": false
+        },
+        {
+          "name": "risk_cost_bronze",
+          "type": "decimal128(18, 2)",
+          "nullable": false
+        },
+        {
+          "name": "risk_cost_silver",
+          "type": "decimal128(18, 2)",
+          "nullable": false
+        },
+        {
+          "name": "risk_cost_gold",
+          "type": "decimal128(18, 2)",
+          "nullable": false
+        },
+        {
+          "name": "undiscounted_premium_bronze",
+          "type": "decimal128(18, 2)",
+          "nullable": false
+        },
+        {
+          "name": "undiscounted_premium_silver",
+          "type": "decimal128(18, 2)",
+          "nullable": false
+        },
+        {
+          "name": "undiscounted_premium_gold",
+          "type": "decimal128(18, 2)",
+          "nullable": false
+        },
+        {
+          "name": "reference_bronze",
+          "type": "double",
+          "nullable": false
+        },
+        {
+          "name": "reference_silver",
+          "type": "double",
+          "nullable": false
+        },
+        {
+          "name": "reference_gold",
+          "type": "double",
+          "nullable": false
+        },
+        {
+          "name": "elasticity",
+          "type": "double",
+          "nullable": false
+        },
+        {
+          "name": "coverage_preference",
+          "type": "double",
+          "nullable": false
+        },
+        {
+          "name": "channel_intent",
+          "type": "double",
+          "nullable": false
+        },
+        {
+          "name": "time_effect",
+          "type": "double",
+          "nullable": false
+        },
+        {
+          "name": "segment_effect",
+          "type": "double",
+          "nullable": false
+        },
+        {
+          "name": "outcome_uniform",
+          "type": "double",
+          "nullable": false
+        },
+        {
+          "name": "ab_eligible",
+          "type": "bool",
+          "nullable": false
+        },
+        {
+          "name": "ab_treatment",
+          "type": "bool",
+          "nullable": false
+        }
+      ]
+    },
+    "risk_truth.parquet": {
+      "rows": 195000,
+      "bytes": 8125438,
+      "sha256": "d1d63e01b8b90c8d1f56a33f570efe69bc8d3de2c15dd011aae21986369ac26c",
+      "schema": [
+        {
+          "name": "risk_id",
+          "type": "string",
+          "nullable": false
+        },
+        {
+          "name": "age_at_origin_months",
+          "type": "int32",
+          "nullable": false
+        },
+        {
+          "name": "breed",
+          "type": "string",
+          "nullable": false
+        },
+        {
+          "name": "region",
+          "type": "string",
+          "nullable": false
+        },
+        {
+          "name": "sex",
+          "type": "string",
+          "nullable": false
+        },
+        {
+          "name": "flock_size",
+          "type": "int32",
+          "nullable": false
+        },
+        {
+          "name": "mdd_eligible",
+          "type": "bool",
+          "nullable": false
+        },
+        {
+          "name": "frailty",
+          "type": "double",
+          "nullable": false
+        },
+        {
+          "name": "budget_factor",
+          "type": "double",
+          "nullable": false
+        },
+        {
+          "name": "elasticity_trait",
+          "type": "double",
+          "nullable": false
+        },
+        {
+          "name": "coverage_preference",
+          "type": "double",
+          "nullable": false
+        }
+      ]
+    },
+    "competitor_response_truth.parquet": {
+      "rows": 1620000,
+      "bytes": 7782592,
+      "sha256": "5a03196148ea476e2b5692bc7d43c11f81f061da42126a86e3356c2b318ff07a",
+      "schema": [
+        {
+          "name": "snapshot_month",
+          "type": "date32[day]",
+          "nullable": false
+        },
+        {
+          "name": "quote_id",
+          "type": "string",
+          "nullable": false
+        },
+        {
+          "name": "risk_id",
+          "type": "string",
+          "nullable": false
+        },
+        {
+          "name": "comparison_site",
+          "type": "string",
+          "nullable": false
+        },
+        {
+          "name": "insurer",
+          "type": "string",
+          "nullable": false
+        },
+        {
+          "name": "responded",
+          "type": "bool",
+          "nullable": false
+        },
+        {
+          "name": "reason",
+          "type": "string",
+          "nullable": false
+        }
+      ]
+    },
+    "traffic_expectations.parquet": {
+      "rows": 13104,
+      "bytes": 236126,
+      "sha256": "9151f370ebe8ca8074eaaf96d926b881c2b67f1128704050225e53514bd93d3a",
+      "schema": [
+        {
+          "name": "hour_start",
+          "type": "timestamp[us]",
+          "nullable": false
+        },
+        {
+          "name": "expected_quotes",
+          "type": "double",
+          "nullable": false
+        },
+        {
+          "name": "actual_quotes",
+          "type": "int64",
+          "nullable": false
+        }
+      ]
+    }
+  },
+  "reproduction_command": "uv run --locked --group generation python scripts/generate_duck_and_cover.py --seed 42 --output-dir data/duck_and_cover --trading-rows 300000 --scenario-sample 30000 --panel-risks 3000",
+  "artifacts": {
+    "competitor_rules.json": {
+      "bytes": 6534,
+      "sha256": "43059a4e93a7f9d1551a5b09d757ed7560d53fa1a1bd669ff11a071d0912e1aa"
+    },
+    "demand_assumptions.json": {
+      "bytes": 2445,
+      "sha256": "f8c14ce2b97f9af17c21c6e3162828c0ef4697d950b768d3dac737fe1d52c1e0"
+    },
+    "model_configuration.json": {
+      "bytes": 3202,
+      "sha256": "cda9b27ab951367f90a30b61423838d9cbd8d03594bd02820826e86b3c9dc5d4"
+    },
+    "model_evaluation.json": {
+      "bytes": 7903,
+      "sha256": "396a7996ea59f9c0fc36294161b89dc458d8b60a532e51bbb7d786413f507da8"
+    },
+    "model_gbm.joblib": {
+      "bytes": 70027,
+      "sha256": "cac71f9f18a887aaabda8bcf1bdd7f894119da144ea9f1caf1f4b466d97798b6"
+    },
+    "model_logistic.joblib": {
+      "bytes": 2060,
+      "sha256": "d78e14047742ce1dd3fcc32fa17b75869ba996674e2a5e98b72760d34cee8d95"
+    }
+  },
+  "entrypoint_sha256": "4d426d04198853422e8850e9bc59818c34c985b1977e427d4ccf177bc270bb0d",
+  "generator_source_hashes": {
+    "__init__.py": "0e545c055de9cfa32cf58a5e67172cdca10503756f6af40859ca4ac7a4aabd1f",
+    "demand.py": "2c33a5388c93fd6f0f30705b9b0e834187aabf1dbe072a8e1be5c7eb71ac3ea3",
+    "generation.py": "da2d4c51d3456b66e6ae3cd2ee892c2cb58aab375ba6e8680eb6102c63a268f3",
+    "market.py": "c13dc4541ce4c735f9a6b1d6e7206a9109140cd870d233a875bad3faf489405b",
+    "reproducibility.py": "ee5531e02217395115dfa0ca957e623c319301a25d5446d358ad507e0a0988e7",
+    "runner.py": "ce9df2b71e0ad30f008bb5ffd81adbfa9939029fdc2fa735bed15818f70b7f06",
+    "schemas.py": "f0bb84b6fe2bf0f4050cbdfa768eddfdde278d2363527d14c2458fe8adb7fbc1",
+    "validation.py": "0b0b82156dd23aab8252449b249c84a76c12302fd4ebb9da8b1f4bbdedf0fa66"
+  }
+}

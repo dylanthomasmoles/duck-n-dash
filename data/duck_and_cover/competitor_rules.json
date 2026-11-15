@@ -1,0 +1,282 @@
+{
+  "rules": [
+    {
+      "insurer": "Duck and Cover",
+      "products": [
+        {
+          "cover_name": "Bronze",
+          "cover_tier": 1,
+          "product_factor": 1.0
+        },
+        {
+          "cover_name": "Silver",
+          "cover_tier": 2,
+          "product_factor": 1.0
+        },
+        {
+          "cover_name": "Gold",
+          "cover_tier": 3,
+          "product_factor": 1.0
+        }
+      ],
+      "age_ceiling_months": null,
+      "excluded_breeds": [],
+      "excluded_regions": [],
+      "price_factor": 1.0,
+      "age_slope": 0.0,
+      "timeout_probability": 0.0
+    },
+    {
+      "insurer": "FeatherSure",
+      "products": [
+        {
+          "cover_name": "FeatherSure Essential",
+          "cover_tier": 1,
+          "product_factor": 1.0
+        },
+        {
+          "cover_name": "FeatherSure Select",
+          "cover_tier": 2,
+          "product_factor": 1.025
+        },
+        {
+          "cover_name": "FeatherSure Premier",
+          "cover_tier": 3,
+          "product_factor": 1.05
+        }
+      ],
+      "age_ceiling_months": 156,
+      "excluded_breeds": [],
+      "excluded_regions": [
+        "Highlands"
+      ],
+      "price_factor": 0.875,
+      "age_slope": 0.0,
+      "timeout_probability": 0.014
+    },
+    {
+      "insurer": "BillShield",
+      "products": [
+        {
+          "cover_name": "BillShield Essential",
+          "cover_tier": 1,
+          "product_factor": 1.0
+        },
+        {
+          "cover_name": "BillShield Select",
+          "cover_tier": 1,
+          "product_factor": 1.025
+        },
+        {
+          "cover_name": "BillShield Premier",
+          "cover_tier": 3,
+          "product_factor": 1.05
+        }
+      ],
+      "age_ceiling_months": 120,
+      "excluded_breeds": [
+        "Muscovy"
+      ],
+      "excluded_regions": [],
+      "price_factor": 0.9199999999999999,
+      "age_slope": 0.12,
+      "timeout_probability": 0.016
+    },
+    {
+      "insurer": "PondProtect",
+      "products": [
+        {
+          "cover_name": "PondProtect Essential",
+          "cover_tier": 2,
+          "product_factor": 1.0
+        },
+        {
+          "cover_name": "PondProtect Select",
+          "cover_tier": 2,
+          "product_factor": 1.025
+        }
+      ],
+      "age_ceiling_months": 180,
+      "excluded_breeds": [],
+      "excluded_regions": [
+        "Greater London"
+      ],
+      "price_factor": 0.965,
+      "age_slope": -0.12,
+      "timeout_probability": 0.012
+    },
+    {
+      "insurer": "QuackAssure",
+      "products": [
+        {
+          "cover_name": "QuackAssure Essential",
+          "cover_tier": 1,
+          "product_factor": 1.0
+        },
+        {
+          "cover_name": "QuackAssure Select",
+          "cover_tier": 2,
+          "product_factor": 1.025
+        },
+        {
+          "cover_name": "QuackAssure Premier",
+          "cover_tier": 3,
+          "product_factor": 1.05
+        },
+        {
+          "cover_name": "QuackAssure Elite",
+          "cover_tier": 3,
+          "product_factor": 1.075
+        }
+      ],
+      "age_ceiling_months": 96,
+      "excluded_breeds": [
+        "Call"
+      ],
+      "excluded_regions": [],
+      "price_factor": 1.01,
+      "age_slope": 0.0,
+      "timeout_probability": 0.014
+    },
+    {
+      "insurer": "ReedMutual",
+      "products": [
+        {
+          "cover_name": "ReedMutual Essential",
+          "cover_tier": 2,
+          "product_factor": 1.0
+        },
+        {
+          "cover_name": "ReedMutual Select",
+          "cover_tier": 3,
+          "product_factor": 1.025
+        }
+      ],
+      "age_ceiling_months": 150,
+      "excluded_breeds": [
+        "Muscovy"
+      ],
+      "excluded_regions": [],
+      "price_factor": 1.055,
+      "age_slope": 0.12,
+      "timeout_probability": 0.016
+    },
+    {
+      "insurer": "MarshGuard",
+      "products": [
+        {
+          "cover_name": "MarshGuard Essential",
+          "cover_tier": 1,
+          "product_factor": 1.0
+        },
+        {
+          "cover_name": "MarshGuard Select",
+          "cover_tier": 2,
+          "product_factor": 1.025
+        }
+      ],
+      "age_ceiling_months": 132,
+      "excluded_breeds": [],
+      "excluded_regions": [
+        "Highlands"
+      ],
+      "price_factor": 1.1,
+      "age_slope": -0.12,
+      "timeout_probability": 0.012
+    },
+    {
+      "insurer": "DrakeDirect",
+      "products": [
+        {
+          "cover_name": "DrakeDirect Essential",
+          "cover_tier": 1,
+          "product_factor": 1.0
+        }
+      ],
+      "age_ceiling_months": 108,
+      "excluded_breeds": [
+        "Muscovy"
+      ],
+      "excluded_regions": [],
+      "price_factor": 1.145,
+      "age_slope": 0.0,
+      "timeout_probability": 0.014
+    },
+    {
+      "insurer": "WingWise",
+      "products": [
+        {
+          "cover_name": "WingWise Essential",
+          "cover_tier": 1,
+          "product_factor": 1.0
+        },
+        {
+          "cover_name": "WingWise Select",
+          "cover_tier": 2,
+          "product_factor": 1.025
+        },
+        {
+          "cover_name": "WingWise Premier",
+          "cover_tier": 3,
+          "product_factor": 1.05
+        }
+      ],
+      "age_ceiling_months": 168,
+      "excluded_breeds": [],
+      "excluded_regions": [],
+      "price_factor": 1.19,
+      "age_slope": 0.12,
+      "timeout_probability": 0.016
+    },
+    {
+      "insurer": "DownCover",
+      "products": [
+        {
+          "cover_name": "DownCover Essential",
+          "cover_tier": 1,
+          "product_factor": 1.0
+        },
+        {
+          "cover_name": "DownCover Select",
+          "cover_tier": 2,
+          "product_factor": 1.025
+        },
+        {
+          "cover_name": "DownCover Premier",
+          "cover_tier": 3,
+          "product_factor": 1.05
+        }
+      ],
+      "age_ceiling_months": 144,
+      "excluded_breeds": [],
+      "excluded_regions": [],
+      "price_factor": 1.2349999999999999,
+      "age_slope": -0.12,
+      "timeout_probability": 0.012
+    }
+  ],
+  "site_factors": {
+    "PondCompare": 1.0,
+    "QuackQuote": 1.01,
+    "WaddleMarket": 0.985
+  },
+  "month_inflation_factor": 1.004,
+  "feathersure_reprice": {
+    "month": "2025-10-01",
+    "factor": 1.12
+  },
+  "own_rollout": {
+    "month": "2025-09-01",
+    "factor": 0.97
+  },
+  "fixed_panel": true,
+  "nonresponse_priority": [
+    "age_ceiling",
+    "breed_exclusion",
+    "region_exclusion",
+    "timeout"
+  ],
+  "persistent_log_price_sd": 0.02,
+  "monthly_ar1": 0.9,
+  "monthly_innovation_sd": 0.006
+}

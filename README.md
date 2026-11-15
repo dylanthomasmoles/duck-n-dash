@@ -153,8 +153,9 @@ ratio or difference ranking without automatic calibration or pairing.
 
 See the [usage guide](docs/dashboard-engine.md#analytical-displays-and-plot-data)
 for APIs, formatting, diagnostics and limitations. The demo's paired predictions
-are illustrative preparation-SQL columns; realistic synthetic-data battle testing
-and the next plot-enhancement wave remain deferred.
+are illustrative preparation-SQL columns. The separate Duck and Cover suite below
+is now available; dashboard construction and battle testing against it remain
+subsequent work.
 
 ## Time-series enhancements
 
@@ -181,6 +182,37 @@ prepare timezones; there is no automatic sampling or point limit. The demo uses
 an explicitly bounded first-day intraday example. See the guide for precision,
 coverage, prepared-frame APIs and datetime filter behaviour.
 
+## Duck and Cover data suite
+
+A separate data-only build is available under `data/duck_and_cover/`:
+
+- **Trading:** 300,000 complete three-cover quote attempts with correlated duck
+  risks, repeat quotes, MDD, pricing changes and mutually exclusive outcomes.
+- **Competitors:** 3,000 fixed risks across three sites for 18 months; 3,833,072
+  returned product offers plus complete response/underwriting truth.
+- **Demand evaluation:** 900,000 product rows with actual logistic and histogram
+  GBM probabilities, chronological splits and training-only preprocessing.
+- **Pricing scenarios:** 30,000 paired OOT quotes across base/up/down offers
+  (90,000 rows), scored through the latent joint choice process.
+
+Events, keyed latent truth, fitted models, reference metrics, schemas, hashes and
+validation reports accompany the data. Existing fixtures/demo and DuckNDash
+analytical/plot functionality are unchanged. The generation-only dependency group
+keeps scikit-learn out of runtime dependencies.
+
+```sh
+uv sync --locked --group generation
+uv run --locked --group generation python scripts/generate_duck_and_cover.py
+uv run --locked --group generation python scripts/generate_duck_and_cover.py --validate-only
+uv run --locked --group generation python -m unittest discover -s tests
+```
+
+The first generation command refuses existing generated files; use a new output
+directory or explicit `--overwrite` to regenerate. The full default suite passes
+211 validation checks. See [schemas, generation and reproduction instructions](docs/duck-and-cover-data.md)
+for all output paths, model limitations, grain/join hazards and full-suite content
+comparison via `--compare-to`. No dashboard build is included in this data phase.
+
 ## Local Python environment
 
 The project targets Python 3.12 (`.python-version` and `pyproject.toml`). Use uv's
@@ -204,7 +236,8 @@ uv sync --locked
 On 12 November 2026, the local environment was rebuilt because its interpreter
 under `/tmp/pricing-python` had lost its standard library. The repaired `.venv`
 uses uv's persistent managed Python 3.12.12. No dependency or lockfile changes
-were needed. The standard uv test command passes all 100 tests; the million-row
+were needed. The original engine suite has 100 tests; the optional generation group adds
+ten data tests (110 total with that group enabled). The million-row
 benchmark verifies fixed/control result equivalence, connection/cache reuse and
 bounded histogram/box, heatmap and double-lift payloads.
 Streamlit startup and its local health endpoint were also verified.

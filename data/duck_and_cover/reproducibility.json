@@ -1,0 +1,34 @@
+{
+  "passed": true,
+  "scope": "entire generated suite",
+  "seed": 42,
+  "parameters": {
+    "trading_rows": 300000,
+    "scenario_sample": 30000,
+    "panel_risks": 3000,
+    "months": 18,
+    "sites": 3
+  },
+  "files_compared": [
+    "trading.parquet",
+    "competitor_risks.parquet",
+    "competitor_quotes.parquet",
+    "demand_evaluation.parquet",
+    "pricing_scenarios.parquet",
+    "events.parquet",
+    "trading_truth.parquet",
+    "risk_truth.parquet",
+    "competitor_response_truth.parquet",
+    "traffic_expectations.parquet",
+    "competitor_rules.json",
+    "demand_assumptions.json",
+    "model_configuration.json",
+    "model_evaluation.json",
+    "model_gbm.joblib",
+    "model_logistic.joblib",
+    "reference_results.json",
+    "validation.json"
+  ],
+  "comparison": "Actual SHA-256 identity and recorded hashes; byte-identical reference/validation reports",
+  "manifest_difference": "Only the reproduction_command output-directory path differs"
+}

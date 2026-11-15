@@ -13,3 +13,8 @@ dependencies = [
     "sqlglot>=30.31.0",
     "streamlit",
 ]
+
+[dependency-groups]
+generation = [
+    "scikit-learn>=1.9.1",
+]

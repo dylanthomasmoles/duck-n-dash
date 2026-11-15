@@ -1,0 +1,172 @@
+{
+  "feature_names": [
+    "duck_age_months",
+    "flock_size",
+    "mdd_applied",
+    "month_index",
+    "weekday",
+    "hour",
+    "log_premium_bronze",
+    "log_premium_silver",
+    "log_premium_gold",
+    "silver_to_bronze",
+    "gold_to_silver",
+    "log_offered_premium",
+    "offered_to_silver",
+    "breed",
+    "region",
+    "sex",
+    "channel",
+    "pricing_model",
+    "cover_level"
+  ],
+  "numeric_features": [
+    "duck_age_months",
+    "flock_size",
+    "mdd_applied",
+    "month_index",
+    "weekday",
+    "hour",
+    "log_premium_bronze",
+    "log_premium_silver",
+    "log_premium_gold",
+    "silver_to_bronze",
+    "gold_to_silver",
+    "log_offered_premium",
+    "offered_to_silver"
+  ],
+  "categorical_features": [
+    "breed",
+    "region",
+    "sex",
+    "channel",
+    "pricing_model",
+    "cover_level"
+  ],
+  "input_category_codes": {
+    "breed": [
+      "Mallard",
+      "Pekin",
+      "Runner",
+      "Muscovy",
+      "Call",
+      "Aylesbury"
+    ],
+    "region": [
+      "Marshlands",
+      "Greater London",
+      "North West",
+      "Lake District",
+      "Midlands",
+      "Coast",
+      "Highlands"
+    ],
+    "sex": [
+      "Female",
+      "Male"
+    ],
+    "channel": [
+      "Direct",
+      "PondCompare",
+      "QuackQuote",
+      "WaddleMarket"
+    ],
+    "pricing_model": [
+      "Balanced v1",
+      "Balanced v1 \u00b7 A",
+      "Value v2 \u00b7 B",
+      "Value v2 \u00b7 rollout"
+    ],
+    "cover_level": [
+      "Bronze",
+      "Silver",
+      "Gold"
+    ]
+  },
+  "training_product_rows": 533883,
+  "train_end_exclusive": "2026-01-01",
+  "validation_end_exclusive": "2026-04-01",
+  "train_max_timestamp": "2025-12-31T23:56:32.340229",
+  "preprocessing_fit_split": "train",
+  "fit_uses_all_training_rows": true,
+  "thread_limit": 1,
+  "training_numeric_means": [
+    53.89776411685706,
+    2.0525002669124133,
+    0.24438500570349683,
+    5.611459814228961,
+    2.71720770281129,
+    14.05579312321239,
+    4.637783538724756,
+    5.0212327630968385,
+    5.414624151750411,
+    1.4674868581919058,
+    1.4821451022361922,
+    5.024546817857336,
+    1.054573731227307
+  ],
+  "fitted_category_codes": [
+    [
+      0.0,
+      1.0,
+      2.0,
+      3.0,
+      4.0,
+      5.0
+    ],
+    [
+      0.0,
+      1.0,
+      2.0,
+      3.0,
+      4.0,
+      5.0,
+      6.0
+    ],
+    [
+      0.0,
+      1.0
+    ],
+    [
+      0.0,
+      1.0,
+      2.0,
+      3.0
+    ],
+    [
+      0.0,
+      1.0,
+      2.0,
+      3.0
+    ],
+    [
+      0.0,
+      1.0,
+      2.0
+    ]
+  ],
+  "logistic": {
+    "class_name": "sklearn.linear_model.LogisticRegression",
+    "solver": "lbfgs",
+    "C": 1.0,
+    "max_iter": 400,
+    "tol": 0.0001,
+    "n_iter": [
+      51
+    ],
+    "random_state": 203644534
+  },
+  "gbm": {
+    "class_name": "sklearn.ensemble.HistGradientBoostingClassifier",
+    "loss": "log_loss",
+    "max_iter": 80,
+    "max_leaf_nodes": 15,
+    "learning_rate": 0.08,
+    "min_samples_leaf": 40,
+    "l2_regularization": 5.0,
+    "max_bins": 127,
+    "early_stopping": false,
+    "random_state": 203644534
+  },
+  "limitation": "Independent fitted binary probabilities are retained and may sum above 1; do not use them as coherent scenario choice probabilities."
+}
