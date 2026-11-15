@@ -134,6 +134,22 @@ Do not compare different populations as though their discrimination were identic
 
 ## Customisation, errors and migration
 
+For temporal metrics, fill defaults to activity: final replacements apply only
+between a group's first/last observed reporting buckets. Select fill="all" for
+the old complete-axis behaviour. Scopes do not redefine activity; zero observations
+count and absent groups have no span. Rolling outputs are null outside the span,
+even if their windows contain earlier observations; select fill="all" to retain
+those tails. Pre-reporting history still contributes within the span.
+Dataset.missing_dates remains an independent unknown/no_activity choice.
+
+Choose average_lines="mean" for source-period volume and "overall" for ratios of
+totals. True means overall; mappings select modes per y metric. Rolling references
+unwrap their source rather than averaging rolling points. Means include all
+non-null final source-period values, including zero/nonzero fills, and depend on
+display grain. Hover identifies source/mode; labels extend inward at the endpoint
+and follow legend toggles. The trading starter demonstrates both modes while
+preserving the author's seven-week windows and pricing-model grouping.
+
 Prefer trace metadata to parsing labels: `(trace.meta or {}).get("metric")`
 identifies an aggregated metric, `role` distinguishes reference/exposure/row/etc,
 `source` identifies columns, and `group` maps grouping fields to values. customise

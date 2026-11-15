@@ -188,12 +188,15 @@ class Metric:
     null_value: float | None = None
     additive: bool = False
     scope: str | None = None
+    fill: Literal['activity', 'all'] | Control = 'activity'
 
     def __post_init__(self):
         if not self.name or self.name.startswith("__de_"):
             raise ValueError("Metric name must be nonempty and cannot start with __de_")
         if self.null_value is not None and not isfinite(self.null_value):
             raise ValueError("null_value must be finite")
+        if not isinstance(self.fill, Control) and self.fill not in ('activity', 'all'):
+            raise ValueError('fill must be activity or all')
 
     @property
     def label(self):
@@ -249,8 +252,11 @@ class RollingMetric:
     format: str | None = None
     null_value: float | None = None
     additive: bool | None = None
+    fill: Literal['activity', 'all'] | Control | None = None
 
     def __post_init__(self):
+        if self.fill is not None and not isinstance(self.fill, Control) and self.fill not in ('activity', 'all'):
+            raise ValueError('fill must be activity or all')
         if not isinstance(self.metric, (Metric, str)) or isinstance(self.metric, str) and not self.metric:
             raise ValueError("RollingMetric source must be a Metric, DerivedMetric or registered name")
         if not isinstance(self.window, (CalendarWindow, NumericWindow, DurationWindow)):
@@ -304,6 +310,26 @@ class QuerySpec:
             time_bound_ns(self.end, upper=True)
         if self.start and self.end and time_bound_ns(self.start) > time_bound_ns(self.end, upper=True):
             raise ValueError("start must precede end")
+
+
+def reference_modes(value, names):
+    """Normalize the public average_lines/modes contract without guessing SQL semantics."""
+    from collections.abc import Mapping
+    if value is False:
+        return {}
+    if value is True:
+        value = 'overall'
+    if isinstance(value, str):
+        if value not in ('mean', 'overall'):
+            raise ValueError('Reference mode must be mean or overall')
+        return dict.fromkeys(names, value)
+    if not isinstance(value, Mapping):
+        raise ValueError('average_lines must be False, True, mean, overall, or a metric-to-mode mapping')
+    if set(value).difference(names):
+        raise ValueError(f'Unknown reference metrics: {set(value).difference(names)}')
+    if any(mode not in ('mean', 'overall') for mode in value.values()):
+        raise ValueError('Reference mode must be mean or overall')
+    return {name: value[name] for name in names if name in value}
 
 
 @dataclass(frozen=True)

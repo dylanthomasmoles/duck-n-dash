@@ -115,7 +115,7 @@ class WindowTests(unittest.TestCase):
         with self.engine(RollingMetric('quotes', CalendarWindow(periods=3)), dataset=unknown) as engine:
             frame = engine.query(QuerySpec(('quotes_3d',), grain='daily', start=date(2024, 3, 1), end=date(2024, 3, 1)))
             self.assertIsNone(frame['quotes_3d'][0])  # Feb 28 has no observation
-        with self.engine(RollingMetric('quotes', CalendarWindow(periods=3), null_value=-1)) as engine:
+        with self.engine(RollingMetric('quotes', CalendarWindow(periods=3), null_value=-1, fill='all')) as engine:
             empty = engine.query(QuerySpec(('quotes_3d',), grain='daily', start=date(2024, 3, 10), end=date(2024, 3, 10)))
             self.assertEqual(empty['quotes_3d'][0], -1)
 

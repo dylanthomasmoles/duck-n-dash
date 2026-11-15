@@ -160,7 +160,8 @@ class DuckDBEngine(PopulationStages):
                     alias=metric.alias or f"{source.label} · {description}",
                     format=metric.format if metric.format is not None else source.format,
                     null_value=metric.null_value if metric.null_value is not None else source.null_value,
-                    additive=metric.additive if metric.additive is not None else source.additive)
+                    additive=metric.additive if metric.additive is not None else source.additive,
+                    fill=metric.fill if metric.fill is not None else source.fill)
         return registry
 
     def __enter__(self):
@@ -359,7 +360,8 @@ class DuckDBEngine(PopulationStages):
             condition = condition[:token.start] + f"${key}" + condition[token.end + 1:]
         return condition
 
-    def _ordered_metric(self, name, *, axis, match, temporal, window=None, stack=(), cohort=(), intraday=False):
+    def _ordered_metric(self, name, *, axis, match, temporal, window=None, stack=(), cohort=(), intraday=False,
+                        unwindowed=False):
         if name not in self.metrics:
             raise ValueError(f"Unknown metric: {name}")
         if name in stack:
@@ -369,7 +371,8 @@ class DuckDBEngine(PopulationStages):
             if window is not None:
                 raise ValueError("Rolling a rolling metric is not supported")
             return self._ordered_metric(metric.metric, axis=axis, match=match, temporal=temporal,
-                                        window=metric.window, stack=stack + (name,), cohort=cohort, intraday=intraday)
+                                        window=None if unwindowed else metric.window, stack=stack + (name,), cohort=cohort,
+                                        intraday=intraday, unwindowed=unwindowed)
         if isinstance(metric, DerivedMetric):
             tree = sqlglot.parse_one(metric.formula, read="duckdb")
             if tree.find(exp.AggFunc) or tree.find(exp.Select) or tree.find(exp.Window):
@@ -379,7 +382,8 @@ class DuckDBEngine(PopulationStages):
                     if node.table:
                         raise ValueError("Derived metric references cannot be qualified")
                     expression = self._ordered_metric(node.name, axis=axis, match=match, temporal=temporal,
-                        window=window, stack=stack + (name,), cohort=cohort, intraday=intraday)
+                        window=window, stack=stack + (name,), cohort=cohort, intraday=intraday,
+                        unwindowed=unwindowed)
                     return exp.Paren(this=sqlglot.parse_one(expression, read="duckdb"))
                 return node
             return tree.transform(dependency).sql(dialect="duckdb")
@@ -453,6 +457,12 @@ class DuckDBEngine(PopulationStages):
         replacement = metric.null_value
         if replacement is None and temporal and metric.additive and self.dataset.missing_dates == "no_activity":
             replacement = 0
+        if temporal and metric.fill == 'activity':
+            # Empty COUNT and authored aggregate expressions can return non-null
+            # values without observations. They do not establish source activity.
+            if replacement is not None:
+                expression = f'coalesce(({expression}), {float(replacement)!r})'
+            return f'CASE WHEN grid.__de_active THEN ({expression}) END'
         return f"coalesce(({expression}), {float(replacement)!r})" if replacement is not None else expression
 
     def _compile_numeric(self, spec):
@@ -565,7 +575,7 @@ class DuckDBEngine(PopulationStages):
             self._refresh()
             return self._effective_time_bounds(spec)
 
-    def _compile_time(self, spec):
+    def _compile_time(self, spec, *, unwindowed=False):
         axis, remaining, cohort, low, high = self._time_reporting(spec)
         if axis in spec.group_by:
             raise ValueError('Time column cannot also be a grouping column')
@@ -583,27 +593,84 @@ class DuckDBEngine(PopulationStages):
         groups = [self._column(c) for c in spec.group_by]
         dimensions = ', '.join(groups)
         prefix = dimensions + ', ' if groups else ''
-        dimension_cte = f', dimensions AS (SELECT DISTINCT {dimensions} FROM raw)' if groups else ''
+        # Post-filter calculations use reporting rows, but source/upfront group
+        # identities must survive when only their rolling history is in range.
+        dimension_source = (self._history_source if self._history_source and
+                            all(g in self._upfront_columns for g in spec.group_by) else 'raw')
+        dimension_cte = f', dimensions AS (SELECT DISTINCT {dimensions} FROM {dimension_source})' if groups else ''
         match = ' AND '.join(f'r.{g} IS NOT DISTINCT FROM grid.{g}' for g in groups) or 'TRUE'
-        outputs = [f'{self._fill_metric(name, self._ordered_metric(name, axis=axis, match=match, temporal=True, cohort=cohort, intraday=spec.grain in ("second", "minute", "hourly")), temporal=True)} AS {quote(name)}' for name in spec.metrics]
+        outputs = []
+        for name in spec.metrics:
+            expression = self._ordered_metric(name, axis=axis, match=match, temporal=True, cohort=cohort,
+                intraday=spec.grain in ('second', 'minute', 'hourly'), unwindowed=unwindowed)
+            outputs.append(f'{self._fill_metric(name, expression, temporal=True)} AS {quote(name)}')
+        activity_match = ' AND '.join(f'a.{g} IS NOT DISTINCT FROM d.{g}' for g in groups) or 'TRUE'
         axis_expression = 'CAST(__de_period AS DATE)' if self._columns[axis] == 'DATE' else 'CAST(__de_period AS TIMESTAMP_NS)'
         sql = f"""WITH raw AS (SELECT *, epoch_ns(CAST({quote(axis)} AS TIMESTAMP_NS)) AS __de_ns FROM {self._report_source} WHERE {where}),
             bounds AS (SELECT {low_sql} AS lo, {high_sql} AS hi FROM raw HAVING count(*) >= 0)
-            {dimension_cte}, periods AS (
+            {dimension_cte}, activity AS (
+                SELECT {prefix}min(date_trunc('{unit}', {_time_sql('r.__de_ns')})) AS __de_first_bucket,
+                    max(date_trunc('{unit}', {_time_sql('r.__de_ns')})) AS __de_last_bucket
+                FROM raw r CROSS JOIN bounds b WHERE r.__de_ns BETWEEN b.lo AND b.hi
+                {'GROUP BY ' + dimensions if groups else ''}
+            ), periods AS (
                 SELECT CAST(p AS TIMESTAMP_NS) AS __de_period, lo, hi FROM bounds,
                 LATERAL generate_series(date_trunc('{unit}', {_time_sql('lo')}),
                     date_trunc('{unit}', {_time_sql('hi')}), INTERVAL '1 {unit}') s(p) WHERE lo <= hi
             ), grid AS (
-                SELECT {prefix}__de_period, greatest(epoch_ns(__de_period), lo) AS __de_low_ns,
+                SELECT {''.join(f'd.{g}, ' for g in groups)}__de_period,
+                    coalesce(__de_period BETWEEN a.__de_first_bucket AND a.__de_last_bucket, FALSE) AS __de_active,
+                    greatest(epoch_ns(__de_period), lo) AS __de_low_ns,
                     least(epoch_ns(CAST(__de_period + INTERVAL '1 {unit}' AS TIMESTAMP_NS))-1, hi) AS __de_endpoint_ns
-                FROM periods {'CROSS JOIN dimensions' if groups else ''}
+                FROM periods {'CROSS JOIN dimensions d' if groups else ''}
+                LEFT JOIN activity a ON {activity_match}
             ) SELECT {axis_expression} AS {quote(axis)}, {prefix}{', '.join(outputs)} FROM grid
             ORDER BY {', '.join([quote(axis)] + groups)}"""
         return sql, params
 
     @population_query
-    def time_series_averages(self, spec):
-        """Unwindowed reporting-population references, without registry mutation."""
+    def time_series_averages(self, spec, modes='overall'):
+        """Mean source-period or overall reporting-population references per group."""
+        from .models import reference_modes
+        from functools import reduce
+        selected = reference_modes(modes, spec.metrics)
+        if not selected:
+            import polars as pl
+            return (self._connection.sql(f'SELECT {", ".join(self._column(g) for g in spec.group_by)} '
+                    f'FROM {self._report_source} WHERE FALSE').pl() if spec.group_by else pl.DataFrame())
+        if self.dataset.post_filter_columns and any(self._has_rolling(n) for n in selected):
+            self._compile(replace(spec, metrics=tuple(selected)))  # Preserve rolling-input restrictions.
+        frames = []
+        for mode in ('overall', 'mean'):
+            names = tuple(n for n in selected if selected[n] == mode)
+            if names:
+                subset = replace(spec, metrics=names)
+                frames.append(self._overall_references(subset) if mode == 'overall' else self._mean_references(subset))
+        if spec.group_by:
+            frame = reduce(lambda a,b: a.join(b, on=list(spec.group_by), how='full', coalesce=True, nulls_equal=True), frames)
+            frame = frame.sort(list(spec.group_by), nulls_last=True)
+        else:
+            frame = reduce(lambda a,b: a.hstack(b), frames)
+        return frame.select(list(spec.group_by) + list(selected))
+
+    def _mean_references(self, spec):
+        if spec.grain == 'overall':
+            raise ValueError('Mean references require a temporal display grain')
+        key = ('time_means', repr(spec), repr(self.metrics))
+        def compute():
+            self._set_scopes(spec.filters)
+            sql, params = self._compile_time(spec, unwindowed=True)
+            groups = [self._column(g) for g in spec.group_by]
+            values = [f'AVG({quote(n)}) AS {quote(n)}' for n in spec.metrics]
+            sql = f'SELECT {", ".join(groups + values)} FROM ({sql}) AS __de_period_values'
+            if groups:
+                sql += ' GROUP BY ' + ', '.join(groups) + ' ORDER BY ' + ', '.join(groups)
+            sql, params = self._bind(sql, params)
+            return self._connection.sql(sql, params=params).pl()
+        return self._cached(key, compute)
+
+    def _overall_references(self, spec):
+        """Grain-independent unwindowed totals/ratios, without registry mutation."""
         with self._lock:
             self._refresh()
             axis, remaining, _, _, _ = self._time_reporting(spec)

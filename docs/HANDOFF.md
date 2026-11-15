@@ -1,5 +1,98 @@
 # DuckNDash — project handoff
 
+## Rolling activity boundaries
+
+At the author's clarification, fill="activity" now masks rolling outputs outside
+the first/last observed reporting buckets, including tails whose windows still
+contain earlier values. This applies to rolling averages and derived outputs too.
+fill="all" retains full-axis evaluation. Source history remains available for
+calculations inside activity; no source rows or intermediate values are filled.
+General regression tests cover calendar/duration tails, inheritance/overrides,
+reporting filters, derived metrics and history inside activity. All 152 tests pass;
+the million-row benchmark also passes with explicit activity/all rolling-tail
+checks. Commands: `.venv/bin/python -m unittest discover -s tests` and
+`.venv/bin/python scripts/benchmark.py --rows 1000000`.
+
+## Test scope
+
+Removed `tests/test_battle_test_starters.py` and its four dataset-dashboard tests
+at the author's request. The trading, competitor, demand and scenario dashboards
+are flexible author examples, not regression contracts. Keep tests focused on
+general engine, plotting and UI functionality using controlled fixtures; retain
+the synthetic data-generation tests. No dashboard implementation was changed.
+The full remaining suite passes: 152 tests via
+`.venv/bin/python -m unittest discover -s tests`.
+Historical checkpoint counts below describe their original runs.
+
+## Completed build: fill policies and average references
+
+Follow [time-series-fill-averages-plan.md](time-series-fill-averages-plan.md),
+implemented and verified. Activity-limited filling is the default per
+metric; fill="all" explicitly restores full-axis filling. Reference lines gain
+"mean" (period values) and "overall" (reporting-population metric) modes, including
+per-metric selection. Rolling references use the unwindowed source. Labels move
+inside the right endpoint and retain linked legend toggles; background boxes are
+deferred.
+
+The screenshot motivating this change showed full-period quote totals presented
+as averages, plus clipped reference labels. Preserve existing local trading and
+demand dashboard edits. The plot code now lives in duckndash/plots/aggregate.py,
+not the former plots.py. Inspect current files before applying the plan.
+
+Builder instructions: [fill-averages-builder-prompt.md](fill-averages-builder-prompt.md).
+Do not treat historical average-reference behaviour below as the new specification.
+
+Metric/DerivedMetric.fill defaults to activity; RollingMetric inherits its source
+unless overridden. Shared reporting observations define first/last display buckets
+per group, independent of scopes or nonzero tests. Explicit replacements and
+automatic additive zeros stay inside that span, including COUNT's generated zeros;
+rolling outputs stay null outside the span, even with earlier window observations.
+Pre-reporting history still contributes inside the span. Use
+fill="all" to migrate charts that intentionally need the former full-axis filling.
+All metric helper families pass through the policy and cache definitions include it.
+
+References accept mean, overall, True (overall), False and per-y mappings. Means
+aggregate unwindowed source expressions at display grain with the requested
+metric's resolved null/fill settings, including all non-null fills. Overall remains
+grain-independent and suitable for ratios of totals. Registry immutability,
+mixed/null-group alignment, post-filter restrictions, batching and applied Controls
+are retained. Labels extend top left from each right endpoint and use trace text
+for linked toggling; hover/metadata identifies mode and source grain.
+
+Trading's quote-volume reference is now mean, and conversion is overall. Those
+two settings are the only edits to the starting trading experiment; its seven-week
+rolls, unknown-data declaration, explicit quote replacement and pricing-model
+grouping remain. demand_dashboard.py is byte-identical to the starting snapshot.
+
+Validation: 13 focused fill/reference tests pass. The current full suite passes all 152 tests
+after removal of the four dashboard-specific tests described above. The original
+155-test run had one pre-existing demand-starter assertion tied to the author's
+former custom confusion-table shape. Updated two intentional legacy-fill
+assertions: inactive singleton endpoints now stay singleton, and an explicit
+full-axis rolling override uses fill="all". Tests also cover valid
+history-only groups with unrelated post-filter columns and reserved activity
+metadata aliases, so new filling does not erase rolling groups or shadow columns.
+
+Commands: `.venv/bin/python -m unittest discover -s tests`, focused
+`-p test_fill_references.py`, and
+`.venv/bin/python scripts/benchmark.py --rows 1000000`.
+
+Million-row benchmark passes: weekly query 0.1627 s, intraday query 0.9343 s,
+combined fill/reference checks 2.3168 s in one local synthetic run. Activity mean
+uses 120 buckets (8,333.3333 requests); all-axis mean uses 122 (8,196.7213).
+The benchmark also verifies unwrapped duration-source means and retained rolling
+membership, totals, cache reuse and session isolation. These are smoke timings,
+not production capacity guarantees.
+
+The reported trading chart was visually checked in both supplied light/dark TOML
+themes: labels extend inward, and toggling a series hides its reference line and
+label together. Both temporary preview servers were stopped. No boxes/collision
+system, broad plotting refactor, denominator inference, commit or publishing.
+Guide/README/authoring migration notes describe the new defaults and modes.
+Whole-worktree whitespace checking still reports the author's existing trailing
+space at demand_dashboard.py:38; the changed implementation/docs/tests pass scoped
+git diff --check, and that unrelated file was preserved.
+
 ## Plot package tidy-up
 
 Replaced plots.py plus the standalone rows.py/roc.py plot implementations with

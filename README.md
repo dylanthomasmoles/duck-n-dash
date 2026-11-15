@@ -179,9 +179,22 @@ Filter("event_time", widget="datetime_range")
 Intraday x must be a prepared timezone-free timestamp. New grains are second,
 minute and hourly; datetime endpoints are exact/inclusive and dates cover whole
 days. Duration windows use (endpoint-duration, endpoint], preserving history.
-Reference lines recalculate unwindowed source metrics over the reporting population,
-including scopes; they never average plotted ratios. Duration parameters accept
+Overall reference lines recalculate unwindowed source metrics over the reporting
+population, including scopes. Duration parameters accept
 applied Controls. Annotations are presentation only and do not change query keys.
+
+Metrics now default to `fill="activity"`: replacements stay between the first and
+last observed display buckets per group. Use `fill="all"` to retain full-axis
+filling. This is independent of Dataset.missing_dates. Rolling outputs also stop
+at activity boundaries, even when earlier observations remain in the window.
+Pre-reporting history still contributes inside the activity span, and fill values
+never enter intermediate expressions.
+
+Use `average_lines="mean"` for mean source-period volume, `"overall"` for reporting
+totals/ratios, or a per-metric mapping. `True` keeps its overall meaning. Mean
+references unwrap rolling dependencies, use the selected grain and include every
+non-null final period value, including replacements. Labels extend inward and
+toggle with their series. See the guide for migration and null semantics.
 
 Second-level completion yields 86,400 points/day/group. Authors choose ranges and
 prepare timezones; there is no automatic sampling or point limit. The demo uses
@@ -276,8 +289,11 @@ uv sync --locked
 On 12 November 2026, the local environment was rebuilt because its interpreter
 under `/tmp/pricing-python` had lost its standard library. The repaired `.venv`
 uses uv's persistent managed Python 3.12.12. No dependency or lockfile changes
-were needed. The current suite has 142 tests with the optional generation group
-enabled, including ten data-generation tests. The million-row
+were needed. The current suite has 152 tests with the optional generation group
+enabled, including ten data-generation tests. Tests cover general functionality
+using controlled fixtures; the four dataset dashboards are flexible author
+examples, and their plot selections, widget keys and output shapes are not test
+contracts. The million-row
 benchmark verifies fixed/control result equivalence, connection/cache reuse and
 bounded histogram/box, heatmap and double-lift payloads.
 Streamlit startup and its local health endpoint were also verified.

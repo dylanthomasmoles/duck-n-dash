@@ -182,7 +182,7 @@ class TimeEnhancementTests(unittest.TestCase):
                 self.assertEqual(ref.line.color,line.line.color)
                 self.assertFalse(ref.showlegend)
             quotes_b=next(r for r in references if r.name.startswith('Quotes · B'))
-            self.assertEqual(len(quotes_b.x),2) # additive completed zeros are legitimate displayed points
+            self.assertEqual(len(quotes_b.x),1) # activity fill does not invent a trailing group history
             ratio_b=next(r for r in references if r.name.startswith('ratio · B'))
             self.assertEqual(len(ratio_b.x),1)
             self.assertEqual(ratio_b.mode,'text')

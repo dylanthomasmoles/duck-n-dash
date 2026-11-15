@@ -7,7 +7,7 @@ import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 
 from ..models import (BinSpec, Control, DateAnnotation, DatetimeAnnotation,
-                      Predicate, QuerySpec, time_bound_ns, ns_iso)
+                      Predicate, QuerySpec, time_bound_ns, ns_iso, reference_modes, RollingMetric)
 from ..theme import series_color, trace_meta
 from .base import (BasePlot, _metric_names, _layout, _group_columns, _group_label,
                    _grouped_frames, _ordered_groups)
@@ -54,7 +54,7 @@ class TimeSeriesPlot(BasePlot):
     title: str | None = None
     customise: Callable | None = None
     annotations: tuple[DateAnnotation | DatetimeAnnotation, ...] = ()
-    average_lines: bool = False
+    average_lines: bool | str | dict[str, str] | Control = False
 
     def __post_init__(self):
         if isinstance(self.annotations, (DateAnnotation, DatetimeAnnotation)):
@@ -65,6 +65,8 @@ class TimeSeriesPlot(BasePlot):
             raise TypeError('Annotations must be DateAnnotation or DatetimeAnnotation objects')
         self.y = _metric_names(self.y, required=True)
         self.group_by = _group_columns(self.group_by)
+        if not isinstance(self.average_lines, Control):
+            reference_modes(self.average_lines, self.y)
         if not isinstance(self.grain, Control):
             if self.grain == "overall":
                 raise ValueError("TimeSeriesPlot requires a calendar grain; use XYPlot for overall aggregation")
@@ -84,7 +86,8 @@ class TimeSeriesPlot(BasePlot):
         query = query or self.query
         effective = replace(query, filters=tuple(filters) + query.filters)
         frame = self.data(engine, filters, query=query)
-        average = engine.time_series_averages(effective) if self.average_lines else None
+        modes = reference_modes(self.average_lines, query.metrics)
+        average = engine.time_series_averages(effective, modes=modes) if modes else None
         bounds = engine.time_series_bounds(effective) if self.annotations else None
         return self.figure_from_data(frame, engine.metrics, query=query,
                                      x=query.x or engine.dataset.time_column,
@@ -93,10 +96,11 @@ class TimeSeriesPlot(BasePlot):
     def figure_from_data(self, frame, metrics, *, query=None, x=None, average_frame=None, reporting_bounds=None):
         query = query or self.query
         x = x or query.x
-        if self.average_lines and average_frame is None:
+        modes = reference_modes(self.average_lines, query.metrics)
+        if modes and average_frame is None:
             raise ValueError('average_frame is required when average_lines is enabled')
         figure = _xy_figure_from_data(self, frame, metrics, query=query, x=x, apply_customise=False)
-        if self.average_lines:
+        if modes:
             groups = frame.partition_by(list(query.group_by), as_dict=True) if query.group_by else {(): frame}
             references = average_frame.partition_by(list(query.group_by), as_dict=True) if query.group_by else {(): average_frame}
             index = 0
@@ -105,6 +109,8 @@ class TimeSeriesPlot(BasePlot):
                 for name in query.metrics:
                     primary = figure.data[index]
                     index += 1
+                    if name not in modes:
+                        continue
                     if reference is None or not reference.height:
                         continue
                     value = reference[name][0]
@@ -116,16 +122,24 @@ class TimeSeriesPlot(BasePlot):
                     except ValueError:
                         label = str(value)
                     coordinates = [points[x][0], points[x][-1]] if points.height > 1 else [points[x][0]]
+                    source = metrics[name]
+                    if isinstance(source, RollingMetric):
+                        source = metrics[source.metric]
+                    description = (f'Mean {query.grain} source {source.label}' if modes[name] == 'mean'
+                                   else f'Overall source {source.label}')
+                    format_spec = ':' + metrics[name].format if metrics[name].format else ''
                     figure.add_scatter(x=coordinates, y=[value]*len(coordinates),
                                        mode='lines+text' if len(coordinates)>1 else 'text',
                                        text=['', label] if len(coordinates)>1 else [label],
                                        texttemplate=(['', '%{y' + (':' + metrics[name].format if metrics[name].format else '') + '}']
                                                      if len(coordinates)>1 else ['%{y' + (':' + metrics[name].format if metrics[name].format else '') + '}']),
-                                       textposition='top right', line=dict(color=primary.line.color, dash='solid'),
+                                       textposition='top left', line=dict(color=primary.line.color, dash='solid'),
                                        textfont=dict(color=primary.line.color),
                                        legendgroup=primary.legendgroup, showlegend=False,
-                                       meta={**primary.meta,'role':'reference'},
-                                       name=f'{primary.name} · reference', hoverinfo='skip')
+                                       meta={**primary.meta, 'role':'reference', 'reference_mode':modes[name],
+                                             'source_grain':query.grain if modes[name] == 'mean' else None},
+                                       name=f'{primary.name} · reference · {description}',
+                                       hovertemplate=description + '<br>%{y' + format_spec + '}<extra></extra>')
             figure.update_layout(legend_groupclick='togglegroup')
         if self.annotations and frame.height:
             bounds = [time_bound_ns(v, upper=i == 1) if v is not None and not isinstance(v, int) else v

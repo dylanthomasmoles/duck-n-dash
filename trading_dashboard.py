@@ -1,4 +1,5 @@
 """Trading starter: uv run --locked streamlit run trading_dashboard.py."""
+from duckndash import CalendarWindow
 from pathlib import Path
 
 import duckndash as dnd
@@ -10,13 +11,15 @@ DATA_DIR = Path(__file__).resolve().parent / "data" / "duck_and_cover"
 def build_dashboard(data_dir=DATA_DIR):
     # One source row = one complete quote, including quotes that did not sell.
     dataset = dnd.Dataset(str(data_dir / "trading.parquet"),
-                          time_column="quote_datetime", missing_dates="no_activity")
+                          time_column="quote_datetime", missing_dates="unknown")
     metrics = (
-        dnd.Metric("quotes", "COUNT(*)", "Quotes", ",.0f", additive=True),
+        dnd.Metric("quotes", "COUNT(*)", "Quotes", ",.0f", additive=True, null_value=0),
         dnd.Metric("sales", "SUM(CAST(sold AS INTEGER))", "Sales", ",.0f", additive=True),
         dnd.DerivedMetric("conversion", "sales / NULLIF(quotes, 0)", "Conversion", ".1%"),
         dnd.Metric("gwp", "SUM(written_premium)", "Written premium (£)", ",.0f", additive=True),
         dnd.DerivedMetric("average_premium", "gwp / NULLIF(sales, 0)", "Premium per sale (£)", ",.2f"),
+        dnd.RollingMetric("quotes", CalendarWindow(grain='weeks', periods=7), name='quotes_rolling'),
+        dnd.RollingMetric("conversion", CalendarWindow(grain='weeks', periods=7), name='conversion_rolling')
     )
     grain = dnd.Control("grain", "selectbox", "weekly", label="Trend grain",
                         options=("daily", "weekly", "monthly"))
@@ -35,10 +38,12 @@ def build_dashboard(data_dir=DATA_DIR):
                 dnd.KPICard("Premium per sale", "average_premium"),
             ), max_columns=3),
             dnd.PlotGroup("Trading examples", (
-                dnd.TimeSeriesPlot("Quote volumes", y="quotes", grain=grain),
-                dnd.TimeSeriesPlot("Conversion trend", y="conversion", grain=grain,
+                dnd.TimeSeriesPlot("Quote volumes", y="quotes_rolling", grain=grain, group_by='pricing_model', average_lines="mean"),
+                dnd.TimeSeriesPlot("Conversion", y="conversion", grain=grain, group_by='pricing_model', average_lines="overall",
                                    annotations=(dnd.DateAnnotation("2026-04-01", "Rural flock demand shift"),)),
-                dnd.OneWayPlot("Conversion by breed", x="breed", bar="quotes", y="conversion"),
+                dnd.TimeSeriesPlot("Rolling Conversion", y="conversion_rolling", grain=grain, group_by='pricing_model',
+                                   annotations=(dnd.DateAnnotation("2026-04-01", "Rural flock demand shift"),)),
+                dnd.OneWayPlot("Conversion by breed", x="breed", bar="quotes", y="conversion", group_by='pricing_model',shared_bars=True),
             ), max_columns=2),
             dnd.DataTable("Channel summary", query=dnd.QuerySpec(
                 ("quotes", "sales", "conversion", "gwp", "average_premium"), group_by=("channel",))),

@@ -3,6 +3,7 @@ from pathlib import Path
 
 import polars as pl
 import duckndash as dnd
+import numpy as np
 #import streamlit as st
 
 
@@ -34,6 +35,25 @@ def build_dashboard(data_dir=DATA_DIR):
         customise=lambda fig: (fig.update_traces(texttemplate="%{z:,.0f}", selector={"type": "heatmap"}),
                                fig.update_xaxes(title="Predicted class"),
                                fig.update_yaxes(title="Actual class", autorange="reversed")))
+                               
+    class_bins = dnd.BinSpec(
+    mode="explicit",
+    edges=(-np.inf, CLASSIFICATION_THRESHOLD, np.inf),
+    labels=CLASSES,
+    )
+
+    confusion = dnd.HeatmapPlot(
+        "GBM confusion heatmap",
+        x="predicted_gbm_class",
+        y="purchased",
+        z="product_rows",
+        x_bins=class_bins,
+        y_bins=class_bins,
+        show_other=False,
+        customise=lambda fig: (fig.update_traces(texttemplate="%{z:,.0f}", selector={"type": "heatmap"}),
+                               fig.update_xaxes(title="Predicted class"),
+                               fig.update_yaxes(title="Actual class", autorange="reversed"))
+    )
     return dnd.Dashboard(
         "Duck and Cover · Demand", dataset, metrics,
         filters=dnd.FilterGroup("evaluation", (

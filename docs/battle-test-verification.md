@@ -1,5 +1,10 @@
 # Battle-test implementation verification
 
+Historical checkpoint record: the four dashboard-specific starter tests listed
+below were subsequently removed at the author's request. Current tests target
+general functionality rather than dashboard contents; see [HANDOFF.md](HANDOFF.md)
+for the current suite results.
+
 Completed 15 November 2026. All four builds were implemented in order, with the
 full suite, focused tests and documentation checkpointed before the next build.
 No commit, release, publishing, packaging, deployment, new dataset or separate

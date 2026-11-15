@@ -64,14 +64,14 @@ print(source.version())  # resolved file paths, sizes and nanosecond modificatio
 Only local files are supported in v1. Fetch remote snapshots upstream. Preparation SQL may reference other local Parquet files, but automatic version tracking covers only declared `paths`; call Refresh after changing other preparation inputs.
 
 `missing_dates` defaults to `"no_activity"`: absent rows contribute no observations;
-additive metrics fill empty totals with zero. Choose `"unknown"` explicitly when
+additive metrics can fill empty totals with zero within group activity. Choose `"unknown"` explicitly when
 a time bucket/window with an absent calendar day for a grouping combination means
 unknown metrics. Ratios remain null unless configured otherwise. This is a
 dataset-level declaration; individual metric null replacement remains available.
 
 ## Metric: author an aggregate once
 
-`Metric(name, formula, alias=None, format=None, null_value=None, additive=False)` defines an aggregate SQL expression. Names are stable query keys, aliases are presentation labels and `format` is a Plotly/D3 format string. Metric names should not overlap source x or grouping columns.
+`Metric(name, formula, alias=None, format=None, null_value=None, additive=False, scope=None, fill="activity")` defines an aggregate SQL expression. Names are stable query keys, aliases are presentation labels and `format` is a Plotly/D3 format string. Metric names should not overlap source x or grouping columns.
 
 ```python
 Metric("conversion", "SUM(sales) / NULLIF(SUM(quotes), 0)",
@@ -1074,41 +1074,94 @@ the axis. There are no shaded periods or point callouts. customise runs last.
 ### Aggregate reference lines
 
 ```python
-TimeSeriesPlot("Conversion", y=("conversion", "planned_conversion"),
-               group_by="product", average_lines=True)
+TimeSeriesPlot("Weekly volume", y="quotes", grain="weekly", average_lines="mean")
+TimeSeriesPlot("Conversion", y="conversion", grain="weekly", average_lines="overall")
+TimeSeriesPlot("Mixed", y=("quotes", "conversion"), grain="monthly",
+               average_lines={"quotes": "mean", "conversion": "overall"})
 ```
 
-`average_lines=False` by default. When enabled, each metric/group receives its own
-solid, colour-matched reference, with no additional pooled group reference. Values
-are recomputed in DuckDB from underlying reporting-period rows under shared/scoped
-filters; plotted points and period ratios are never averaged. For rolling metrics,
-the source is used without its window. Derived expressions recursively unwrap
-rolling dependencies, retaining their expression and scopes. The plot's x column
-defines the population even when a window uses another column. A SUM metric's
-reference is its reporting-period total, not a mean of bucket totals.
+`average_lines=False` disables references. `True` remains an alias for `"overall"`.
+A mapping enables only its listed y metrics; unknown metric names/modes are errors.
+The same setting can be bound to an applied Control.
 
-References span first to last non-null displayed points, including legitimate
-zero-filled points. Null references/all-null series are omitted. Singletons get
-only a label at their coordinate, with no invented line extent. Labels use the
-metric's Plotly format above the right endpoint. References share the primary
-series' legend group and toggle together without separate legend entries.
-Explicit palette colours and margins support the labels; automatic collision
-avoidance is not implemented. customise owns any final styling changes.
+- `"mean"` averages final source-period values at the display grain, including
+  every non-null observed or filled value (zero and nonzero replacements included).
+  Null periods are excluded. This is an unweighted mean of period values.
+- `"overall"` recalculates the metric over all reporting observations under the
+  same shared/static filters, groups and metric scopes. For conversion this is
+  the ratio of total sales to total quotes, rather than a mean of period ratios.
+  For a SUM/COUNT volume it is a reporting total, not an average volume.
 
-`engine.time_series_averages(spec)` returns group/metric columns without changing
-the registered definitions. Caches depend on effective reporting population and
-resolved definitions, allowing reuse across grains with the same population.
-Presentation settings do not change primary analytical cache keys or batching.
+Neither mode infers denominators or weighting from author SQL. For RollingMetric,
+references use the unwindowed source. Derived expressions recursively unwrap
+rolling dependencies while retaining their expression and scopes. For mean, that
+source expression is evaluated at the display grain using the requested metric's
+resolved null/fill settings; plotted rolling points are never averaged. A seven-
+week rolling quote line therefore has a mean **weekly source volume** at weekly
+resolution, not a mean seven-week volume. Hover/name and reference metadata identify
+mode and source grain. Metric formats and series colours are preserved.
 
-For prepared figures, `figure_from_data(..., average_frame=...)` requires the
-separate reference frame when enabled. Never infer references from plot points.
-With prepared annotation figures, pass
-`reporting_bounds=engine.time_series_bounds(spec)` for exact source/reporting
-bounds; this returns inclusive nanosecond integers. Date/datetime bound pairs are
-also accepted. Without explicit reporting_bounds, prepared figures use query
-bounds and otherwise their available point extent. Normal `figure(engine)` passes
-exact effective bounds automatically. Primary `data()` and plot-derived tables
-exclude reference frames and presentation objects.
+Each metric/group has its own reference. Endpoints remain the first/last non-null
+primary-series points, including legitimate filled values and valid rolling tails.
+Null references and all-null series are omitted. Singletons get only a label.
+Text is positioned **top left at the right endpoint**, extending inward. Trace
+text/line share the primary legend group and toggle together. Customisation runs
+last. There are no translucent label boxes or automatic collision/overlap handling.
+
+`engine.time_series_averages(spec, modes="overall")` returns one row per group with
+requested reference metric columns. Modes accepts mean, overall, True/False or
+an explicit metric-to-mode mapping. Mapping frames contain only selected metrics;
+an empty mapping returns an empty group-schema frame. The active metric registry
+is never changed. Mean cache keys include display grain, reporting population,
+scopes and resolved definitions; overall results retain reuse across grains for
+identical populations. Primary-query batching is unchanged.
+
+Prepared `figure_from_data(..., average_frame=...)` still requires the auxiliary
+reference frame whenever references are enabled. Supply it using the engine and
+the same modes; do not derive overall/source references from plotted points.
+For annotation figures pass `reporting_bounds=engine.time_series_bounds(spec)`
+for exact inclusive nanosecond bounds. Date/datetime bound pairs are also accepted;
+without bounds, rendering uses query bounds or the primary frame's extent.
+Primary data()/plot-derived tables continue to exclude reference/presentation data.
+
+### Temporal fill policy
+
+Metric and DerivedMetric add `fill="activity" | "all"`, defaulting to **activity**.
+RollingMetric adds `fill=None`, inheriting its source unless overridden. General
+and model metric helpers accept the same fill keyword. Applied Controls can bind
+fill settings without changing the session connection.
+
+```python
+quotes = dnd.metrics.Count("quotes")  # activity is implicit
+legacy = dnd.metrics.Sum("legacy", "quotes", fill="all")
+ratio = dnd.DerivedMetric("conversion", "sales / NULLIF(quotes, 0)", null_value=0)
+rolling = dnd.RollingMetric("quotes", dnd.CalendarWindow(grain="weeks", periods=7),
+                            name="quotes_rolling")  # inherits source fill
+```
+
+Activity spans the first through last observed **display bucket per group** after
+shared dashboard/static filters and reporting bounds. It is independent of metric
+scopes and values: a genuine zero observation establishes activity. A group with
+no reporting observations has no span. Source rows/expressions are not completed
+or filled; the policy applies to final results.
+
+With activity, explicit null_value and automatic additive zeros (when the Dataset
+uses missing_dates="no_activity") apply only inside that span. Inactive ends remain
+null, including empty COUNT outputs that would otherwise manufacture zeros.
+Interior gaps retain normal SQL/null behaviour unless a replacement applies.
+With all, replacements apply over the complete reporting axis, restoring the
+former full-axis behaviour. It does not add missing source rows or bypass unknown
+coverage checks. Without a replacement, nulls remain null. With activity, rolling
+outputs are also null outside the span, even if earlier observations remain in
+the window. Pre-reporting history still contributes to calculations inside the
+span; use fill="all" to retain rolling tails beyond it.
+
+Dataset.missing_dates answers whether absent calendar observations are unknown or
+no activity. Metric.fill answers **where final temporal results are allowed**. Under unknown,
+leave null_value=None to retain unknown results; explicit null_value=0 fills unknown
+results inside activity unless fill="all" is chosen. Non-temporal replacements
+remain unchanged. To migrate charts requiring the old full-axis zeros/replacements,
+set fill="all" on the relevant source/derived metric or override it on the roll.
 
 ### Intraday grains and bounds
 
@@ -1237,11 +1290,11 @@ General helpers live directly in `duckndash.metrics`, with model helpers in
 
 | Helper | Signature after name | Defaults |
 |---|---|---|
-| Count | `column=None, alias=None, format=",.0f", *, null_value=None, additive=True, scope=None` | Counts rows, or non-null column values |
-| Sum | `column, alias=None, format=None, *, null_value=None, additive=True, scope=None` | SQL SUM; empty/all-null is null |
-| Mean | `column, alias=None, format=None, *, null_value=None, additive=False, scope=None` | SQL AVG; nulls omitted |
-| model.BrierScore | `*, actual, prediction, alias=None, format=".4f", null_value=None, additive=False, scope=None` | Mean squared probability error |
-| model.Accuracy | `*, actual, prediction, threshold=.5, alias=None, format=".1%", null_value=None, additive=False, scope=None` | Mean correct binary classifications |
+| Count | `column=None, alias=None, format=",.0f", *, null_value=None, additive=True, scope=None, fill="activity"` | Counts rows, or non-null column values |
+| Sum | `column, alias=None, format=None, *, null_value=None, additive=True, scope=None, fill="activity"` | SQL SUM; empty/all-null is null |
+| Mean | `column, alias=None, format=None, *, null_value=None, additive=False, scope=None, fill="activity"` | SQL AVG; nulls omitted |
+| model.BrierScore | `*, actual, prediction, alias=None, format=".4f", null_value=None, additive=False, scope=None, fill="activity"` | Mean squared probability error |
+| model.Accuracy | `*, actual, prediction, threshold=.5, alias=None, format=".1%", null_value=None, additive=False, scope=None, fill="activity"` | Mean correct binary classifications |
 
 Identifiers are quoted as column names, never interpreted as expressions. Model
 helpers exclude pairs with null actual/prediction; authors supply binary 0/1 targets

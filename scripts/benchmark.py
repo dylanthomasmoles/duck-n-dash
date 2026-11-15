@@ -185,13 +185,35 @@ def main():
             last = time_bound_ns(traffic_query.end, upper=True)
             expected = engine._connection.sql('SELECT sum(failures) FROM prepared WHERE epoch_ns(ts) > ? AND epoch_ns(ts) <= ?',
                                                params=[last-5_000_000_000,last]).fetchall()[0][0]
-            assert traffic['failures_5s'][-1] == (expected or 0)
+            assert traffic['failures_5s'][-1] == expected
             start = perf_counter()
             assert_frame_equal(engine.query(traffic_query), traffic)
             minute_query = replace(traffic_query, grain='minute')
             assert_frame_equal(engine.time_series_averages(minute_query), reference)
             intraday = dict(source_rows=args.rows, display_points=traffic.height,
                             query_seconds=round(intraday_seconds,6), cached_seconds=round(perf_counter()-start,6))
+
+            extended=replace(traffic_query,start=origin-timedelta(seconds=1),end=traffic_query.end+timedelta(seconds=1))
+            start=perf_counter()
+            extended_frame=engine.query(extended)
+            assert extended_frame['requests'][0] is None and extended_frame['requests'][-1] is None
+            assert extended_frame['failures_5s'][-1] is None
+            active=engine._connection.sql("SELECT date_diff('second',min(ts),max(ts))+1 FROM prepared").fetchall()[0][0]
+            source_failures=engine._connection.sql('SELECT SUM(failures) FROM prepared').fetchall()[0][0]
+            means=engine.time_series_averages(extended,modes={'requests':'mean','failures_5s':'mean','failure_rate':'overall'})
+            assert isclose(means['requests'][0],args.rows/active,rel_tol=1e-10)
+            assert isclose(means['failures_5s'][0],source_failures/active,rel_tol=1e-10)
+            engine.set_metrics(tuple(replace(m,fill='all') if m.name in ('requests','failures_5s') else m for m in traffic_metrics))
+            all_frame=engine.query(extended)
+            assert all_frame['requests'][0]==0 and all_frame['requests'][-1]==0
+            all_last=time_bound_ns(extended.end,upper=True)
+            expected_tail=engine._connection.sql('SELECT sum(failures) FROM prepared WHERE epoch_ns(ts) > ? AND epoch_ns(ts) <= ?',
+                params=[all_last-5_000_000_000,all_last]).fetchall()[0][0]
+            assert all_frame['failures_5s'][-1]==expected_tail
+            all_mean=engine.time_series_averages(extended,modes={'requests':'mean'})['requests'][0]
+            assert isclose(all_mean,args.rows/extended_frame.height,rel_tol=1e-10)
+            fill_references=dict(seconds=round(perf_counter()-start,6),activity_buckets=active,
+                axis_buckets=extended_frame.height,activity_mean=means['requests'][0],all_axis_mean=all_mean)
 
         filtered_dataset = replace(dataset, post_filter_columns=(Column('relative_income',
             'income / NULLIF(AVG(income) OVER (), 0)'),))
@@ -244,7 +266,8 @@ def main():
             concurrent = list(pool.map(session, range(3)))
         print(json.dumps(dict(source_rows=args.rows, parquet_bytes=path.stat().st_size,
                               single_session=single, control_comparison=control_comparison, distributions=distributions,
-                              analytical_displays=analytical_displays, intraday=intraday, filtered_statistics=filtered_statistics, raw_payload=raw_payload, roc=roc_benchmark,
+                              analytical_displays=analytical_displays, intraday=intraday, fill_references=fill_references,
+                              filtered_statistics=filtered_statistics, raw_payload=raw_payload, roc=roc_benchmark,
                               concurrent_sessions=concurrent,
                               concurrent_elapsed_seconds=round(perf_counter()-start, 4),
                               process_peak_rss_native_units=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss), indent=2))
