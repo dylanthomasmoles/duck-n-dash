@@ -17,7 +17,7 @@ import duckdb
 from polars.testing import assert_frame_equal
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from duckndash import Dataset, DuckDBEngine, Metric, QuerySpec, RollingMetric, CalendarWindow, Control, BinSpec, HistogramPlot, BoxPlot, HeatmapPlot, DoubleLiftPlot, DurationWindow, DerivedMetric
+from duckndash import Dataset, DuckDBEngine, Metric, QuerySpec, RollingMetric, CalendarWindow, Control, BinSpec, HistogramPlot, BoxPlot, HeatmapPlot, DoubleLiftPlot, DurationWindow, DerivedMetric, Column, Predicate, ScatterPlot, metrics as metric_helpers
 from duckndash.models import resolve_controls, time_bound_ns
 
 
@@ -193,13 +193,58 @@ def main():
             intraday = dict(source_rows=args.rows, display_points=traffic.height,
                             query_seconds=round(intraday_seconds,6), cached_seconds=round(perf_counter()-start,6))
 
+        filtered_dataset = replace(dataset, post_filter_columns=(Column('relative_income',
+            'income / NULLIF(AVG(income) OVER (), 0)'),))
+        with DuckDBEngine(filtered_dataset, (metric_helpers.Mean('relative_mean', 'relative_income'),)) as engine:
+            filtered_query = QuerySpec(('relative_mean',), group_by=('segment',),
+                filters=(Predicate('income', 'range', (25.,75.)),))
+            start = perf_counter()
+            filtered = engine.query(filtered_query)
+            filtered_seconds = perf_counter()-start
+            expected = engine._connection.sql('''WITH filtered AS (SELECT *, income/AVG(income) OVER () AS relative
+                FROM prepared WHERE income BETWEEN 25 AND 75)
+                SELECT segment, AVG(relative) AS relative_mean FROM filtered GROUP BY segment ORDER BY segment''').pl()
+            assert_frame_equal(filtered, expected, check_exact=False)
+            start = perf_counter()
+            assert_frame_equal(engine.query(filtered_query),filtered)
+            filtered_statistics = dict(query_seconds=round(filtered_seconds,6),
+                cached_seconds=round(perf_counter()-start,6), output_rows=filtered.height)
+
+        with DuckDBEngine(dataset) as engine:
+            raw_plot=ScatterPlot('Individual rows','income','current_prediction',
+                filters=(Predicate('day','eq',date(2025,1,1)),))
+            start=perf_counter()
+            raw=raw_plot.data(engine)
+            expected_count=engine._connection.sql("SELECT count(*) FROM prepared WHERE day=DATE '2025-01-01'").fetchall()[0][0]
+            assert raw.height==expected_count
+            assert raw.columns==['income','current_prediction']
+            raw_payload=dict(query_seconds=round(perf_counter()-start,6),rows=raw.height,
+                json_bytes=len(raw_plot.figure_from_data(raw).to_json().encode('utf-8')))
+
+        roc_dataset=replace(dataset, columns=(Column('binary_actual','CAST(income >= 50 AS INTEGER)'),
+            Column('probability','FLOOR(income)/100.0')))
+        with DuckDBEngine(roc_dataset) as engine:
+            start=perf_counter()
+            roc_result=engine.roc('binary_actual','probability',weight='exposure')
+            roc_seconds=perf_counter()-start
+            assert roc_result.diagnostics['probability']['eligible_rows']==args.rows
+            defined=roc_result.auc['auc'][0] is not None
+            if defined:
+                assert isclose(roc_result.auc['auc'][0],1.,abs_tol=1e-12)
+            expected_thresholds=engine._connection.sql('SELECT COUNT(DISTINCT probability) FROM prepared').fetchall()[0][0]
+            assert roc_result.curves.height==(expected_thresholds+1 if defined else 0)
+            start=perf_counter()
+            assert_frame_equal(engine.roc('binary_actual','probability',weight='exposure').curves,roc_result.curves)
+            roc_benchmark=dict(query_seconds=round(roc_seconds,6),cached_seconds=round(perf_counter()-start,6),
+                thresholds=roc_result.curves.height,eligible_rows=args.rows,auc=roc_result.auc['auc'][0])
+
         single = session()
         start = perf_counter()
         with ThreadPoolExecutor(max_workers=3) as pool:
             concurrent = list(pool.map(session, range(3)))
         print(json.dumps(dict(source_rows=args.rows, parquet_bytes=path.stat().st_size,
                               single_session=single, control_comparison=control_comparison, distributions=distributions,
-                              analytical_displays=analytical_displays, intraday=intraday,
+                              analytical_displays=analytical_displays, intraday=intraday, filtered_statistics=filtered_statistics, raw_payload=raw_payload, roc=roc_benchmark,
                               concurrent_sessions=concurrent,
                               concurrent_elapsed_seconds=round(perf_counter()-start, 4),
                               process_peak_rss_native_units=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss), indent=2))

@@ -1,15 +1,13 @@
 """Streamlit orchestration; analytics live in engine.py."""
 from dataclasses import dataclass
+from .base import BaseDisplay
 
 from .models import Predicate, Control, resolve_controls, naive_datetime
 from .plots import XYPlot, TimeSeriesPlot, OneWayPlot, BarPlot, HistogramPlot, BoxPlot, HeatmapPlot, DoubleLiftPlot
 from .displays import DataTable, ScenarioTable, KPICard
 
 
-_DISPLAY_TYPES = (XYPlot, TimeSeriesPlot, OneWayPlot, BarPlot, HistogramPlot, BoxPlot,
-                  HeatmapPlot, DoubleLiftPlot, DataTable, ScenarioTable, KPICard)
-Display = (XYPlot | TimeSeriesPlot | OneWayPlot | BarPlot | HistogramPlot | BoxPlot |
-           HeatmapPlot | DoubleLiftPlot | DataTable | ScenarioTable | KPICard)
+Display = BaseDisplay
 
 
 def _collection(value, item_type, argument):
@@ -214,13 +212,13 @@ class PlotGroup:
     title: str | None = None
 
     def __post_init__(self):
-        self.plots = (self.plots,) if isinstance(self.plots, _DISPLAY_TYPES) else tuple(self.plots)
+        self.plots = (self.plots,) if isinstance(self.plots, BaseDisplay) else tuple(self.plots)
         self.validate()
 
     def validate(self):
         if isinstance(self.max_columns, bool) or not isinstance(self.max_columns, int) or self.max_columns < 1:
             raise ValueError("PlotGroup.max_columns must be a positive integer")
-        if any(not isinstance(p, _DISPLAY_TYPES) for p in self.plots):
+        if any(not isinstance(p, BaseDisplay) for p in self.plots):
             raise TypeError("PlotGroup.plots must contain only supported plot objects; nested groups are not supported")
 
     def render(self, render_plot, *, selected):
@@ -255,6 +253,8 @@ class Dashboard:
     def validate(self):
         from collections import Counter
         for item in self.plots:
+            if not isinstance(item, (BaseDisplay, PlotGroup)):
+                raise TypeError("Dashboard.plots must contain BaseDisplay or PlotGroup instances")
             if isinstance(item, PlotGroup):
                 item.validate()
         for kind, definitions in (("filter group", self.filters), ("plot", self.leaf_plots),
@@ -317,7 +317,10 @@ class Dashboard:
 
         def render_plot(plot):
             kwargs = {"query": queries[plot.name]} if plot.name in queries else {}
-            plot.render(engine, applied, key=f"{self.name}:plot:{plot.name}", **kwargs)
+            # Metric scopes select aggregation inputs, never row/distribution
+            # populations. Explicit static scoped predicates still fail there.
+            filters = applied if getattr(plot, 'supports_scopes', True) else tuple(p for p in applied if p.scope is None)
+            plot.render(engine, filters, key=f"{self.name}:plot:{plot.name}", **kwargs)
 
         for item in layout:
             if isinstance(item, PlotGroup):

@@ -9,6 +9,7 @@ from dataclasses import replace
 import sqlglot
 from sqlglot import exp
 from sqlglot.tokens import TokenType
+from .populations import PopulationStages, population_query
 
 
 def quote(name):
@@ -21,7 +22,82 @@ def _time_sql(ns):
     return f'make_timestamp((({ns}) // 1000) - CASE WHEN ({ns}) % 1000 < 0 THEN 1 ELSE 0 END)'
 
 
-class DuckDBEngine:
+def _binary_roc(engine, actual, predictions, weight, filters):
+    import polars as pl
+    from .models import ROCResult
+    if any(f.scope is not None for f in filters):
+        raise ValueError('ROC queries do not support scoped predicates')
+    for column in (actual,) + predictions + ((weight,) if weight is not None else ()):
+        engine._column(column)
+        if not engine._numeric_column(column) and engine._columns[column] != 'BOOLEAN':
+            raise ValueError(f'ROC input must be numeric/binary: {column}')
+    where, params = engine._where(filters)
+    weight_sql = f'CAST({quote(weight)} AS DOUBLE)' if weight is not None else '1.0::DOUBLE'
+    frames, summaries, diagnostics = [], [], {}
+    for prediction in predictions:
+        inputs = f'''WITH inputs AS (SELECT CAST({quote(actual)} AS DOUBLE) AS actual,
+            CAST({quote(prediction)} AS DOUBLE) AS score, {weight_sql} AS weight
+            FROM {engine._report_source} WHERE {where})'''
+        stats = engine._connection.sql(inputs + '''SELECT count(*) AS total_rows,
+            count(*) FILTER (WHERE actual IS NOT NULL AND (NOT isfinite(actual) OR actual NOT IN (0,1))) AS invalid_actual,
+            count(*) FILTER (WHERE score IS NOT NULL AND (NOT isfinite(score) OR score<0 OR score>1)) AS invalid_prediction,
+            count(*) FILTER (WHERE weight IS NOT NULL AND (NOT isfinite(weight) OR weight<0)) AS invalid_weight,
+            count(*) FILTER (WHERE actual IS NULL OR score IS NULL OR weight IS NULL) AS null_pair_rows,
+            count(*) FILTER (WHERE actual IS NOT NULL AND score IS NOT NULL AND weight=0) AS zero_weight_rows,
+            count(*) FILTER (WHERE actual IS NOT NULL AND score IS NOT NULL AND weight>0) AS eligible_rows,
+            coalesce(sum(weight),0) AS total_known_weight,
+            coalesce(sum(weight) FILTER (WHERE actual IS NULL OR score IS NULL OR weight=0),0) AS excluded_known_weight,
+            count(*) FILTER (WHERE weight IS NULL) AS unknown_weight_rows,
+            coalesce(sum(weight) FILTER (WHERE actual IS NOT NULL AND score IS NOT NULL AND weight>0),0) AS eligible_weight,
+            coalesce(sum(weight) FILTER (WHERE actual=1 AND score IS NOT NULL AND weight>0),0) AS positive_weight,
+            coalesce(sum(weight) FILTER (WHERE actual=0 AND score IS NOT NULL AND weight>0),0) AS negative_weight
+            FROM inputs''', params=params).pl().row(0,named=True)
+        for field, message in (('invalid_actual','finite binary 0/1 targets'),
+                               ('invalid_prediction','finite probabilities in [0, 1]'),
+                               ('invalid_weight','finite nonnegative weights')):
+            if stats[field]:
+                raise ValueError(f'ROC {prediction}: requires {message}; {stats[field]} invalid rows')
+        stats['excluded_rows'] = stats['total_rows'] - stats['eligible_rows']
+        from math import isfinite
+        if not all(isfinite(stats[name]) for name in ('total_known_weight','eligible_weight','positive_weight','negative_weight')):
+            raise ValueError(f'ROC {prediction}: weight totals overflow; use smaller finite weights')
+        stats['reason'] = None
+        area = None
+        if stats['positive_weight'] == 0 or stats['negative_weight'] == 0:
+            stats['reason'] = 'AUC undefined: eligible population must contain positive and negative weight.'
+        else:
+            sql = inputs + ''', eligible AS (
+                SELECT * FROM inputs WHERE actual IS NOT NULL AND score IS NOT NULL AND weight>0),
+                blocks AS (SELECT score,
+                    sum(CASE WHEN actual=1 THEN weight ELSE 0 END) AS positive,
+                    sum(CASE WHEN actual=0 THEN weight ELSE 0 END) AS negative
+                    FROM eligible GROUP BY score),
+                cumulative AS (SELECT score AS threshold,
+                    sum(positive) OVER (ORDER BY score DESC ROWS UNBOUNDED PRECEDING) AS true_positive_weight,
+                    sum(negative) OVER (ORDER BY score DESC ROWS UNBOUNDED PRECEDING) AS false_positive_weight,
+                    sum(positive) OVER () AS total_positive, sum(negative) OVER () AS total_negative FROM blocks),
+                curve AS (SELECT 'Infinity'::DOUBLE AS threshold,0.0 AS true_positive_weight,
+                    0.0 AS false_positive_weight,0.0 AS tpr,0.0 AS fpr
+                    UNION ALL SELECT threshold,true_positive_weight,false_positive_weight,
+                        true_positive_weight/total_positive,false_positive_weight/total_negative FROM cumulative),
+                trapezoids AS (SELECT *, lag(fpr) OVER (ORDER BY threshold DESC) AS previous_fpr,
+                    lag(tpr) OVER (ORDER BY threshold DESC) AS previous_tpr FROM curve)
+                SELECT *, sum((fpr-previous_fpr)*(tpr+previous_tpr)/2) OVER () AS auc
+                FROM trapezoids ORDER BY threshold DESC'''
+            frame = engine._connection.sql(sql,params=params).pl()
+            area = frame['auc'][0]
+            frames.append(frame.select('threshold','fpr','tpr','true_positive_weight','false_positive_weight')
+                          .with_columns(pl.lit(prediction).alias('model')).select('model',pl.all().exclude('model')))
+        summaries.append(dict(model=prediction,auc=area))
+        diagnostics[prediction] = stats
+    curves = pl.concat(frames) if frames else pl.DataFrame(schema={
+        'model':pl.String,'threshold':pl.Float64,'fpr':pl.Float64,'tpr':pl.Float64,
+        'true_positive_weight':pl.Float64,'false_positive_weight':pl.Float64})
+    return ROCResult(curves,pl.DataFrame(summaries,schema={'model':pl.String,'auc':pl.Float64}),diagnostics)
+
+
+
+class DuckDBEngine(PopulationStages):
     def __init__(self, dataset: Dataset, metrics=(), *, cache_entries=64, threads=2,
                  memory_limit="512MB"):
         self.dataset = dataset
@@ -35,6 +111,10 @@ class DuckDBEngine:
         self._version = None
         self._scope_params = {}
         self._scoped_filters = ()
+        self._report_source = 'prepared'
+        self._history_source = None
+        self._population_key = None
+        self._population_depth = 0
         try:
             self._refresh()
         except Exception:
@@ -94,11 +174,17 @@ class DuckDBEngine:
             self._connection.close()
 
     def _refresh(self):
-        version = self.dataset.version()
+        version = (self.dataset.version(), repr(self.dataset))
         if version != self._version:
             self._connection.read_parquet(self.dataset.files(), union_by_name=True).create_view("source", replace=True)
-            self._connection.sql(self.dataset.preparation_sql).create_view("prepared", replace=True)
-            self._columns = {r[0]: r[1] for r in self._connection.execute("DESCRIBE prepared").fetchall()}
+            sql = self.dataset.preparation_sql
+            available = self._connection.sql(sql).columns
+            sql = self._append_columns(sql, self.dataset.columns, available)
+            self._connection.sql(sql).create_view("prepared", replace=True)
+            self._upfront_columns = {r[0]: r[1] for r in self._connection.execute("DESCRIBE prepared").fetchall()}
+            self._post_names = {c.name.lower() for c in self.dataset.post_filter_columns}
+            post_sql = self._append_columns('SELECT * FROM prepared', self.dataset.post_filter_columns, self._upfront_columns)
+            self._columns = {r[0]: str(r[1]) for r in self._connection.sql(post_sql).description}
             if any(c.startswith("__de_") for c in self._columns):
                 raise ValueError("Source columns beginning __de_ are reserved")
             self._cache.clear()
@@ -134,6 +220,7 @@ class DuckDBEngine:
 
     def filter_options(self, column, kind="values"):
         def compute():
+            self._check_filter_column(column)
             c = self._column(column)
             if kind == 'datetime_range':
                 from datetime import datetime, timedelta
@@ -152,6 +239,7 @@ class DuckDBEngine:
     def _where(self, filters):
         clauses, params = [], []
         for f in filters:
+            self._check_filter_column(f.column)
             if f.scope is not None:
                 continue
             c = self._column(f.column)
@@ -185,6 +273,7 @@ class DuckDBEngine:
         self._scope_params = {}
         known = {m.scope for m in self.metrics.values() if m.scope is not None}
         for f in self._scoped_filters:
+            self._check_filter_column(f.column)
             self._column(f.column)
             if f.scope not in known:
                 raise ValueError(f"Unknown metric scope: {f.scope}")
@@ -295,6 +384,10 @@ class DuckDBEngine:
                 return node
             return tree.transform(dependency).sql(dialect="duckdb")
         column = (window.column if window else None) or axis
+        if window is not None:
+            referenced = {c.name.lower() for c in self._metric_ast(name).find_all(exp.Column)}
+            if referenced.intersection(self._post_names) or column.lower() in self._post_names:
+                raise ValueError('Post-filter columns cannot be rolling inputs (including indirect metric dependencies)')
         c = self._column(column)
         if temporal:
             if window is not None and not isinstance(window, (CalendarWindow, DurationWindow)):
@@ -321,17 +414,18 @@ class DuckDBEngine:
             if window and column != axis and cohort:
                 predicate, values = self._where(cohort)
                 condition += " AND (" + self._bind_condition(predicate, values) + ")"
-        expression = f"(SELECT {self._metric(name)} FROM raw r WHERE {match} AND {condition})"
+        source = self._history_source if window is not None and self._history_source else 'raw'
+        expression = f"(SELECT {self._metric(name)} FROM {source} r WHERE {match} AND {condition})"
         if temporal and self.dataset.missing_dates == "unknown":
             if isinstance(window, DurationWindow):
                 unit = window.unit[:-1]
-                coverage = f"(SELECT count(DISTINCT date_trunc('{unit}', {_time_sql(observed)})) FROM raw r WHERE {match} AND {condition})"
+                coverage = f"(SELECT count(DISTINCT date_trunc('{unit}', {_time_sql(observed)})) FROM {source} r WHERE {match} AND {condition})"
                 expected = f"date_diff('{unit}', {_time_sql(f'({lo}) + 1')}, {_time_sql('grid.__de_endpoint_ns')}) + 1"
             elif isinstance(window, CalendarWindow) or not intraday:
-                coverage = f"(SELECT count(DISTINCT CAST({_time_sql(observed)} AS DATE)) FROM raw r WHERE {match} AND {condition})"
+                coverage = f"(SELECT count(DISTINCT CAST({_time_sql(observed)} AS DATE)) FROM {source} r WHERE {match} AND {condition})"
                 expected = f"date_diff('day', CAST({_time_sql(lo)} AS DATE), CAST({_time_sql('grid.__de_endpoint_ns')} AS DATE)) + 1"
             else:
-                coverage, expected = f"(SELECT count(*) FROM raw r WHERE {match} AND {condition})", '1'
+                coverage, expected = f"(SELECT count(*) FROM {source} r WHERE {match} AND {condition})", '1'
                 return f"CASE WHEN {coverage} >= 1 THEN {expression} END"
             expression = f"CASE WHEN {coverage} = {expected} THEN {expression} END"
         return expression
@@ -379,7 +473,7 @@ class DuckDBEngine:
         match = " AND ".join(f"r.{g} IS NOT DISTINCT FROM grid.{g}" for g in groups) or "TRUE"
         values = [f"{self._fill_metric(n, self._ordered_metric(n, axis=spec.x, match=match, temporal=False, cohort=bounds))} AS {quote(n)}" for n in spec.metrics]
         prefix = dimensions + ", " if groups else ""
-        sql = f"""WITH raw AS (SELECT * FROM prepared WHERE {where}),
+        sql = f"""WITH raw AS (SELECT * FROM {self._report_source} WHERE {where}),
             grid AS (SELECT DISTINCT {prefix}{x} AS __de_endpoint FROM raw
                      WHERE {display} AND {x} IS NOT NULL)
             SELECT __de_endpoint AS {x}, {prefix}{', '.join(values)} FROM grid
@@ -388,6 +482,10 @@ class DuckDBEngine:
 
     def _compile(self, spec):
         self._set_scopes(spec.filters)
+        if any(self._has_rolling(name) for name in spec.metrics):
+            axes = spec.group_by + ((spec.x or self.dataset.time_column,) if spec.x or self.dataset.time_column else ())
+            if any(column.lower() in self._post_names for column in axes):
+                raise ValueError('Post-filter columns cannot define rolling inputs, axes or groups')
         if not spec.metrics:
             raise ValueError("At least one metric is required")
         if len(set(spec.group_by)) != len(spec.group_by):
@@ -413,7 +511,7 @@ class DuckDBEngine:
             if len(set(dimensions)) != len(dimensions):
                 raise ValueError("x cannot also be a grouping column")
             metrics = [f"{self._metric(m, fill=True)} AS {quote(m)}" for m in spec.metrics]
-            sql = f"SELECT {', '.join(dimensions + metrics)} FROM prepared WHERE {where}"
+            sql = f"SELECT {', '.join(dimensions + metrics)} FROM {self._report_source} WHERE {where}"
             if dimensions:
                 sql += f" GROUP BY {', '.join(dimensions)} ORDER BY {', '.join(dimensions)}"
             return sql, params
@@ -454,11 +552,13 @@ class DuckDBEngine:
             high_default = f'max(epoch_ns(CAST({t} AS TIMESTAMP_NS)))'
             if self._columns[axis] == 'DATE':
                 high_default += ' + 86400000000000 - 1'
-            sql = f'SELECT min(epoch_ns(CAST({t} AS TIMESTAMP_NS))), {high_default} FROM prepared WHERE {where}'
+            source = self._report_source if axis.lower() in self._post_names else 'prepared'
+            sql = f'SELECT min(epoch_ns(CAST({t} AS TIMESTAMP_NS))), {high_default} FROM {source} WHERE {where}'
             left, right = self._connection.sql(sql, params=params).fetchall()[0]
             return low if low is not None else left, high if high is not None else right
         return self._cached(('time_bounds', axis, repr(remaining), low, high), compute)
 
+    @population_query
     def time_series_bounds(self, spec):
         """Inclusive nanosecond reporting bounds for presentation and references."""
         with self._lock:
@@ -487,7 +587,7 @@ class DuckDBEngine:
         match = ' AND '.join(f'r.{g} IS NOT DISTINCT FROM grid.{g}' for g in groups) or 'TRUE'
         outputs = [f'{self._fill_metric(name, self._ordered_metric(name, axis=axis, match=match, temporal=True, cohort=cohort, intraday=spec.grain in ("second", "minute", "hourly")), temporal=True)} AS {quote(name)}' for name in spec.metrics]
         axis_expression = 'CAST(__de_period AS DATE)' if self._columns[axis] == 'DATE' else 'CAST(__de_period AS TIMESTAMP_NS)'
-        sql = f"""WITH raw AS (SELECT *, epoch_ns(CAST({quote(axis)} AS TIMESTAMP_NS)) AS __de_ns FROM prepared WHERE {where}),
+        sql = f"""WITH raw AS (SELECT *, epoch_ns(CAST({quote(axis)} AS TIMESTAMP_NS)) AS __de_ns FROM {self._report_source} WHERE {where}),
             bounds AS (SELECT {low_sql} AS lo, {high_sql} AS hi FROM raw HAVING count(*) >= 0)
             {dimension_cte}, periods AS (
                 SELECT CAST(p AS TIMESTAMP_NS) AS __de_period, lo, hi FROM bounds,
@@ -501,6 +601,7 @@ class DuckDBEngine:
             ORDER BY {', '.join([quote(axis)] + groups)}"""
         return sql, params
 
+    @population_query
     def time_series_averages(self, spec):
         """Unwindowed reporting-population references, without registry mutation."""
         with self._lock:
@@ -518,13 +619,14 @@ class DuckDBEngine:
                     params.extend((low, high))
                 groups = [self._column(g) for g in spec.group_by]
                 outputs = [f'{self._metric(name, fill=True, unwindowed=True)} AS {quote(name)}' for name in spec.metrics]
-                sql = f"SELECT {', '.join(groups + outputs)} FROM prepared WHERE {where}"
+                sql = f"SELECT {', '.join(groups + outputs)} FROM {self._report_source} WHERE {where}"
                 if groups:
                     sql += f" GROUP BY {', '.join(groups)} ORDER BY {', '.join(groups)}"
                 sql, params = self._bind(sql, params)
                 return self._connection.sql(sql, params=params).pl()
             return self._cached(key, compute)
 
+    @population_query
     def query(self, spec: QuerySpec):
         if not spec.metrics or len(set(spec.metrics)) != len(spec.metrics):
             raise ValueError("Request at least one metric, without duplicates")
@@ -542,6 +644,7 @@ class DuckDBEngine:
                 return self._connection.sql(sql, params=params).pl()
             return self._cached(key, compute)
 
+    @population_query
     def explain(self, spec):
         with self._lock:
             self._refresh()
@@ -550,7 +653,44 @@ class DuckDBEngine:
             return {"sql": sql, "parameters": params,
                     "plan": self._connection.sql(sql, params=params).explain()}
 
+    @population_query
+    def rows(self, columns, *, filters=(), order_by=(), non_null=()):
+        """Project selected individual rows after stages; preserve duplicates/null y."""
+        if any(f.scope is not None for f in filters):
+            raise ValueError('Row queries do not support scoped predicates')
+        columns = (columns,) if isinstance(columns, str) else tuple(columns)
+        order_by = (order_by,) if isinstance(order_by, str) else tuple(order_by)
+        non_null = (non_null,) if isinstance(non_null, str) else tuple(non_null)
+        if not columns or len(set(columns)) != len(columns):
+            raise ValueError('Row queries require unique projected columns')
+        for column in columns + order_by + non_null:
+            self._column(column)
+        key = ('rows', columns, repr(filters), order_by, non_null)
+        def compute():
+            where, params = self._where(filters)
+            for column in non_null:
+                where += f' AND {quote(column)} IS NOT NULL'
+            sql = f'SELECT {", ".join(quote(c) for c in columns)} FROM {self._report_source} WHERE {where}'
+            if order_by:
+                sql += ' ORDER BY ' + ', '.join(quote(c) for c in order_by)
+            return self._connection.sql(sql, params=params).pl()
+        return self._cached(key, compute)
+
+    @population_query
+    def roc(self, actual, prediction, *, weight=None, filters=()):
+        """Exact binary ROC thresholds/AUC, computed server-side per model."""
+        predictions = (prediction,) if isinstance(prediction,str) else tuple(prediction)
+        if not predictions or len(set(predictions)) != len(predictions):
+            raise ValueError('ROC requires unique prediction columns')
+        key = ('roc',actual,predictions,weight,repr(filters))
+        return self._cached(key,lambda: _binary_roc(self,actual,predictions,weight,filters))
+
     def bin_edges(self, column, spec: BinSpec):
+        with self._lock:
+            self._refresh()
+        if column.lower() in self._post_names and not self._population_depth:
+            with self._lock, self._population(()):
+                return self.bin_edges(column,spec)
         def compute():
             c = self._column(column)
             if spec.mode == "explicit":
@@ -561,7 +701,7 @@ class DuckDBEngine:
                 tail = (1 - spec.inner_fraction) / 2
                 fractions = [tail, 1 - tail]
             values = self._connection.sql(
-                f"SELECT quantile_cont({c}, ?) FROM prepared WHERE isfinite({c})", params=[fractions]).fetchall()[0][0]
+                f"SELECT quantile_cont({c}, ?) FROM {self._report_source if column.lower() in self._post_names else 'prepared'} WHERE isfinite({c})", params=[fractions]).fetchall()[0][0]
             if not values or any(v is None for v in values):
                 return ()
             if spec.mode == "quantile":
@@ -570,7 +710,7 @@ class DuckDBEngine:
             if low == high:
                 return (float(low),)
             return tuple([float('-inf')] + [low + (high-low)*i/spec.n for i in range(spec.n+1)] + [float('inf')])
-        return self._cached(("bins", column, spec), compute)
+        return self._cached(("bins", column, spec, self._population_key if column.lower() in self._post_names else None), compute)
 
     def _bin_label(self, factor, low, high, final):
         from math import ceil, floor, isinf
@@ -584,6 +724,7 @@ class DuckDBEngine:
             return str(start) if start == end else f"{start}-{end}" if start < end else f"Empty ({low:g}-{high:g})"
         return f"{low:g}–{'' if final else '<'}{high:g}"
 
+    @population_query
     def one_way(self, factor, bar, lines=(), *, filters=(), bins=None,
                 levels=None, max_categories=20, show_other=True, group_by=()):
         with self._lock:
@@ -622,7 +763,7 @@ class DuckDBEngine:
                         bucket = f"CASE WHEN {c} IS NULL THEN NULL ELSE 'Outside bins' END"
                     params = labels + params
                     ordered = labels + ["Outside bins", None]
-                sql = f"WITH rows AS (SELECT *, {bucket} AS __de_category FROM prepared WHERE {where})"
+                sql = f"WITH rows AS (SELECT *, {bucket} AS __de_category FROM {self._report_source} WHERE {where})"
                 names = tuple(dict.fromkeys((bar,) + tuple(lines)))
                 # Rank on aggregates, but form Other from original rows before reaggregation.
                 if ordered is None:
@@ -667,7 +808,7 @@ class DuckDBEngine:
         c = self._column(column)
         where, params = self._where(filters)
         projection = ', '.join(groups + [f'{c} AS __de_value'])
-        return f'SELECT {projection} FROM prepared WHERE ({where}) AND {c} IS NOT NULL AND isfinite({c})', params
+        return f'SELECT {projection} FROM {self._report_source} WHERE ({where}) AND {c} IS NOT NULL AND isfinite({c})', params
 
     def _histogram_edges(self, column, bins):
         """Finite, stable source edges; explicit intervals never acquire tails."""
@@ -679,8 +820,8 @@ class DuckDBEngine:
         def bounds():
             c = self._column(column)
             return self._connection.sql(
-                f'SELECT min({c}), max({c}) FROM prepared WHERE isfinite({c})').fetchall()[0]
-        low, high = self._cached(('finite_bounds', column), bounds)
+                f"SELECT min({c}), max({c}) FROM {self._report_source if column.lower() in self._post_names else 'prepared'} WHERE isfinite({c})").fetchall()[0]
+        low, high = self._cached(('finite_bounds', column, self._population_key if column.lower() in self._post_names else None), bounds)
         if low is None:
             return ()
         low, high = float(low), float(high)
@@ -695,6 +836,7 @@ class DuckDBEngine:
         return tuple(sorted(set(low if edge == float('-inf') else high if edge == float('inf') else float(edge)
                                 for edge in edges)))
 
+    @population_query
     def histogram(self, column, *, filters=(), bins=BinSpec(n=10), group_by=()):
         """Count finite source rows into stable numeric bins, including empty cells."""
         filters = tuple(filters)
@@ -734,6 +876,7 @@ class DuckDBEngine:
             return self._connection.sql(sql, params=params).pl()
         return self._cached(key, compute)
 
+    @population_query
     def box_summary(self, column, *, filters=(), group_by=()):
         """Continuous quartiles and observed 1.5-IQR whiskers, without samples."""
         filters = tuple(filters)
@@ -804,6 +947,7 @@ class DuckDBEngine:
         expression = ('CASE ' + ' '.join(cases) + f' ELSE {other} END') if cases else str(other)
         return expression, params, [(label, False) for label in identities] + [('Other', True)], other
 
+    @population_query
     def heatmap(self, x, y, z, *, hover_metrics=(), x_bins=None, y_bins=None,
                 x_levels=None, y_levels=None, rank_by=None, max_categories=20,
                 show_other=True, filters=()):
@@ -834,7 +978,7 @@ class DuckDBEngine:
                 outputs = ', '.join(f'{self._metric(name, fill=True)} AS {quote(name)}' for name in names)
                 allowed = [f'__de_{axis} != {mapping[3]}' for axis, mapping in zip(('x', 'y'), mappings)
                            if not show_other and mapping[3] is not None]
-                sql = f'''WITH raw AS (SELECT * FROM prepared WHERE {where}),
+                sql = f'''WITH raw AS (SELECT * FROM {self._report_source} WHERE {where}),
                     mapped AS (SELECT *, {mappings[0][0]} AS __de_x, {mappings[1][0]} AS __de_y FROM raw)
                     SELECT __de_x AS x_order, __de_y AS y_order, {outputs} FROM mapped
                     WHERE {' AND '.join(allowed) or 'TRUE'} GROUP BY __de_x, __de_y ORDER BY __de_y, __de_x'''
@@ -849,6 +993,7 @@ class DuckDBEngine:
                 return frame
             return self._cached(key, compute)
 
+    @population_query
     def scenario_table(self, scenario_column, base, metrics, *, group_by=(), filters=()):
         """Align scenario aggregates to a base with null-safe dimension matching."""
         metrics = (metrics,) if isinstance(metrics, str) else tuple(metrics)
@@ -884,6 +1029,7 @@ class DuckDBEngine:
                     self._connection.execute('DROP VIEW IF EXISTS __de_scenarios')
             return self._cached(key, compute)
 
+    @population_query
     def double_lift(self, actual, base_prediction, candidate_prediction, *, exposure=None,
                     ranking='ratio', buckets=10, filters=()):
         """Paired, exposure-weighted lift buckets with indivisible score ties."""
@@ -906,7 +1052,7 @@ class DuckDBEngine:
             cte = f'''WITH inputs AS (SELECT CAST({quote(actual)} AS DOUBLE) AS __de_actual,
                 CAST({quote(base_prediction)} AS DOUBLE) AS __de_base,
                 CAST({quote(candidate_prediction)} AS DOUBLE) AS __de_candidate,
-                {weight} AS __de_weight FROM prepared WHERE {where}),
+                {weight} AS __de_weight FROM {self._report_source} WHERE {where}),
                 scored AS (SELECT *, {score} AS __de_score FROM inputs),
                 classified AS (SELECT *, coalesce(isfinite(__de_actual) AND isfinite(__de_base)
                     AND isfinite(__de_candidate) AND isfinite(__de_weight) AND __de_weight > 0

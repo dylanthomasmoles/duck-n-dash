@@ -1,0 +1,165 @@
+# DuckNDash authoring manual
+
+Use `import duckndash as dnd`. Start with one source grain, define reusable columns
+and metrics, then choose displays and applied filter/control groups. Keep analyses
+inside the public API rather than reproducing aggregation in callbacks.
+
+## Starting points
+
+The four root-level starters are complete runnable scripts over committed data:
+
+Demand also includes a GBM confusion heatmap and matching 2×2 table at
+`CLASSIFICATION_THRESHOLD = 0.5`. Edit that author variable to change the cutoff;
+it is not an exposed Control. Rows are actual classes and columns are predicted
+classes, with prediction >= cutoff treated as Purchased. Both displays follow
+the applied evaluation filters and exclude missing/invalid pairs. Small public
+HeatmapPlot/DataTable subclasses complete absent classes with zero counts and
+pivot the same primary data into the conventional matrix table. No raw rows reach
+either display. These are binary **product** decisions, not a mutually exclusive
+three-product quote-choice model.
+
+```sh
+uv run --locked streamlit run trading_dashboard.py
+uv run --locked streamlit run competitor_dashboard.py
+uv run --locked streamlit run demand_dashboard.py
+uv run --locked streamlit run scenario_dashboard.py
+```
+
+Run one at a time, or add `--server.port 8502` etc. The generation dependency group
+is needed only for regenerating data, not dashboard viewing. Verify edits with
+`uv run --locked --group generation python -m unittest discover -s tests` and
+`uv run --locked python scripts/benchmark.py --rows 1000000`.
+
+All starters use `dnd.run(build_dashboard, ...)`; pass the factory so construction
+errors can be rendered after page setup. For your own app, import the starter's
+public definitions or copy its structure. No hidden/private engine calls are needed.
+Use the standard Streamlit TOML examples in examples/themes for process-wide
+appearance; see the usage guide's separate-process launch commands.
+
+## Choose the right calculation
+
+| Author request | Public component |
+|---|---|
+| New row value available to filters | Dataset.columns with Column |
+| Rank/normalization over selected rows | Dataset.post_filter_columns with Column |
+| Aggregate source/column values | metrics.Count/Sum/Mean or custom Metric SQL |
+| Combine aggregates, e.g. conversion | DerivedMetric with NULLIF denominator |
+| Smooth a metric while retaining history | RollingMetric + CalendarWindow/NumericWindow/DurationWindow |
+| Aggregate by exact x values | XYPlot |
+| Aggregate by calendar/time buckets | TimeSeriesPlot |
+| Individual rows, no aggregation | ScatterPlot / LinePlot |
+| Factor exposure plus response | OneWayPlot |
+| Counts/quartiles without raw browser rows | HistogramPlot/BoxPlot |
+| Two factors | HeatmapPlot |
+| Compare paired model predictions | DoubleLiftPlot |
+| Exact binary discrimination / weighted ROC | ROCPlot |
+| Tabular aggregates / plot data | DataTable / DataTable.from_plot |
+| Alternatives versus a named base | ScenarioTable |
+| Bespoke Plotly or native display | BasePlot / BaseDisplay dataclass subclass |
+
+## Runnable recipes and source grains
+
+| Script | Source and authored defaults | Examples to extend |
+|---|---|---|
+| [Trading](../trading_dashboard.py) | trading.parquet; all quotes | Ratios of sales/quotes; applied grain; time trends; breed one-way; channel table |
+| [Competitors](../competitor_dashboard.py) | competitor_quotes.parquet; PondCompare, all tiers | Post-filter rank per monthly risk/site/tier, scoped competitor selection, monthly rank trend |
+| [Demand](../demand_dashboard.py) | demand_evaluation.parquet; OOT, all covers | Column residual, model helper Brier, exact ROC, scatter and aggregate residual histogram |
+| [Scenarios](../scenario_dashboard.py) | pricing_scenarios.parquet; all alternatives kept separate | Rowwise expected sales/premium, grouped totals and changes versus base |
+
+These complete scripts are the executable recipes. For an example that needs
+Silver specifically, select Silver and Apply filters; the preserved author default
+for demand is all covers. For rank, select the comparison market first, then select
+the competitor in the separate scoped Rank trend group. Clearing the scoped pick
+pools remaining competitors; excluding it from the shared market yields null rank.
+
+For full public signatures, formats and data-frame contracts see
+[classes and usage](dashboard-engine.md). For source schemas and join hazards see
+[Duck and Cover data](duck-and-cover-data.md).
+
+## Populations before appearance
+
+Preparation SQL is for genuine source preparation. Reusable derived values belong
+in columns. Upfront columns evaluate once conceptually over prepared rows;
+post-filter columns evaluate over shared dashboard and display filters, including
+reporting bounds. Scopes select metric inputs afterwards, without recalculating
+post-filter ranks or statistics. Post-filter columns cannot be filters or rolling
+inputs. Source/upfront rolling calculations preserve pre-reporting history.
+
+For competitive rank, use the competitor starter: its shared insurer/site/tier/date
+filters define the competitive market; the separate scoped competitor selector
+chooses whose ranks to average. Include snapshot month in the rank partition so
+repeat collections do not compete with historical prices. Ranking is per returned
+product; insurers with multiple products per tier contribute multiple rows. Do not
+describe this as cheapest-product-per-insurer or matched-panel ranking.
+
+For demand residuals, the demand starter declares `Column("residual", "purchased -
+prediction_gbm")` upfront, feeds it to HistogramPlot and uses model.BrierScore.
+Keep product rows explicit: three rows represent each quote. A pooled product rate
+is not quote conversion. Never use purchased-only costs or latent truth as features.
+
+Trading is one quote attempt per row; sales/premium fields must not accidentally
+filter out unsuccessful quotes from conversion denominators. Scenarios are three
+mutually exclusive alternatives for each sampled quote: aggregate within scenario,
+never sum all scenarios as one portfolio. See the starter comments for extensions.
+
+Dataset defaults to `missing_dates="no_activity"` (preserving the author's local
+default). Choose `unknown` explicitly when missing calendar days mean unavailable
+observations. Sparse monthly collections use no_activity; absent averages remain
+null rather than inventing zero prices.
+
+## Verification and errors
+
+Check numerical results against direct DuckDB SQL at the same grain and population,
+then render the app and exercise Apply/Clear and display selection. For rank, check
+ties and cross-month independence, and verify that changing the scoped competitor
+does not redefine ranks. For model metrics, compare non-null binary pairs.
+
+For a row-level residual view use `dnd.ScatterPlot("Residuals", x="prediction_gbm",
+y="residual")` as in demand_dashboard.py. For an ordered row curve use
+`dnd.LinePlot("Curve", x="prediction_gbm", y="residual", order_by="quote_id")`.
+These preserve duplicate observations, omit null x and retain null y gaps. They
+do not aggregate by x; use XYPlot/TimeSeriesPlot for aggregation. Both support
+group_by and hover_columns; only required columns reach the browser. Every selected
+row still reaches the browser, so choose filters deliberately. Native histograms
+remain aggregate-only even when fed a derived column. See the public-extension
+section of the usage guide for a complete dataclass extension example.
+
+ROCPlot supports a probability column or tuple and optional per-row weight. It
+keeps every exact tied threshold, has per-model missing-pair exclusions and errors
+for other invalid binary/probability/weight values. Single-class populations have
+undefined AUC and a reason. Its primary table is thresholds; use plot.auc() and
+plot.diagnostics() for auxiliary summaries. On the committed OOT/Silver population,
+the exact SQL AUC agrees with the independent sklearn evaluation in the saved JSON.
+Do not compare different populations as though their discrimination were identical.
+
+## Customisation, errors and migration
+
+Prefer trace metadata to parsing labels: `(trace.meta or {}).get("metric")`
+identifies an aggregated metric, `role` distinguishes reference/exposure/row/etc,
+`source` identifies columns, and `group` maps grouping fields to values. customise
+still runs last and can override colours or template explicitly. Plotly-native
+exports outside Streamlit use native defaults, not the browser's resolved theme.
+
+Move a row-level window expression previously attempted as Metric into a Column
+at the appropriate stage, then aggregate its output with metrics.Mean etc. This
+does not require editing preparation SQL. Upfront columns cannot depend on later
+post-filter declarations. A rank calculated before filters is a different measure
+from a post-filter rank; name and document the intended population.
+
+General helpers are `metrics.Count/Sum/Mean` and binary helpers are
+`metrics.model.BrierScore/Accuracy`; there is no basic namespace or ratio helper.
+Keep custom SQL for bespoke measures. Row-level ScatterPlot/LinePlot differ from
+aggregating XYPlot/TimeSeriesPlot. Custom displays inherit BaseDisplay/BasePlot
+and should be dataclasses if their definition fields contain Controls.
+
+The runner displays expected configuration/data errors and logs unexpected errors.
+Supply application-specific missing-data instructions. It preserves stop/rerun,
+and replacing boilerplate does not change applied widget state or session engines.
+Use a custom main when you need additional page orchestration; no CLI or process
+launcher is added to the package.
+
+Column errors identify duplicate names or unresolved dependencies. A post-filter
+predicate or rolling input is rejected rather than silently changing the population.
+An empty mean is null; use explicit null_value only if zero has a valid meaning.
+Clarify ambiguous grains, weighting, competitive populations and denominators with
+the author before interpreting an unfamiliar requirement.

@@ -111,7 +111,7 @@ class WindowTests(unittest.TestCase):
                 start=date(2024, 3, 1), end=date(2024, 3, 1)))
             self.assertEqual(frame['conversion_2d'][0], .4)  # A sales / all quotes
             self.assertAlmostEqual(frame['delta'][0], 3/8 - .4)
-        unknown = Dataset(str(self.path), time_column='quote_date')
+        unknown = Dataset(str(self.path), time_column='quote_date', missing_dates='unknown')
         with self.engine(RollingMetric('quotes', CalendarWindow(periods=3)), dataset=unknown) as engine:
             frame = engine.query(QuerySpec(('quotes_3d',), grain='daily', start=date(2024, 3, 1), end=date(2024, 3, 1)))
             self.assertIsNone(frame['quotes_3d'][0])  # Feb 28 has no observation

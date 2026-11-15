@@ -1,5 +1,181 @@
 # DuckNDash — project handoff
 
+## Plot package tidy-up
+
+Replaced plots.py plus the standalone rows.py/roc.py plot implementations with
+`duckndash/plots/`: base (BasePlot/shared helpers), aggregate (XY/time/one-way/bar),
+distributions (histogram/box), analytical (heatmap/double-lift/ROC) and rows
+(scatter/line). Public root/plots exports and all constructor signatures are
+preserved. BaseDisplay remains in root base.py, which retains the former BasePlot
+import for extensions. The exact ROC calculation is an internal engine.py helper.
+Plot method bodies were checked against the starting worktree, not the last
+commit, to retain all existing local behaviour. No dashboard content was edited.
+
+Validation: all 12 public plot constructor signatures are unchanged; 21 plot
+class/helper implementations retain the same ASTs apart from relocating the
+BasePlot theme import. Root/plots imports and former plots.py/base.py serialized
+class references are covered by a compatibility test. The million-row benchmark
+passes. Full suite: 143 tests, 142 pass; the demand starter test is blocked by an
+unfinished local `dnd.HeatmapPlot(x=)` expression in demand_dashboard.py, left
+untouched. The remaining 142 tests also pass independently. No commit made.
+
+## Follow-up: confusion matrix examples
+
+Demand now includes a GBM confusion heatmap and matching conventional 2×2 table
+at CLASSIFICATION_THRESHOLD=0.5 (an author variable, not a dashboard Control).
+Both respect evaluation filters, use actual classes as rows and predicted classes
+as columns, and treat prediction >= cutoff as positive. Invalid/missing binary
+pairs are excluded. Local public HeatmapPlot/DataTable subclasses fill absent
+cells with zeros and pivot the same aggregate data; no engine changes were needed.
+OOT Silver/Bronze have no positive predictions at .5, so preserving the zero column
+matters. Product-row classification is distinct from quote conversion/choice.
+
+## Completed build: battle-test authoring improvements
+
+The implementation specification is [battle-test-improvements-plan.md](battle-test-improvements-plan.md),
+agreed 15 November 2026. All four builds are implemented and verified. The overall goal is to let authors
+and coding agents build the Duck and Cover analytical dashboards through reusable
+public components, with less custom SQL, Plotly and Streamlit glue, while keeping
+population/aggregation semantics explicit.
+
+Build order: (1) derived columns and metric helpers, (2) public extensions and
+row-level plots, (3) exact ROC/AUC, (4) in-app runner and Streamlit-native themes.
+Update documentation/examples and verify each build before proceeding. General
+helpers live directly under metrics (Count, Sum, Mean), with model.BrierScore and
+model.Accuracy; no basic namespace or ratio helpers. Post-filter statistics use
+shared filtered rows, before metric scopes; they cannot be filters or rolling inputs.
+
+Preserve existing local edits, especially models.py, plots.py, README/handoff and
+the four dashboard starters. Inspect their current contents before implementation.
+The builder prompt is [battle-test-builder-prompt.md](battle-test-builder-prompt.md).
+Packaging, deployment, MCP and synthetic regeneration are outside this build.
+
+### Checkpoint 1 verified: columns/helpers
+
+Column stages and metrics.Count/Sum/Mean, metrics.model.BrierScore/Accuracy are
+implemented. Shared filters/reporting bounds precede post-filter windows, scopes
+follow; post-filter columns cannot filter or enter rolling dependencies. Separate
+history populations preserve existing rolling semantics. All analytical query
+paths use the stages; post-filter bins follow their population. Source/upfront
+metadata and bins remain stable. Definitions/files/populations govern caches.
+
+119 tests pass, including 9 column/helper tests. Baseline had two failures caused
+by tests implicitly assuming unknown dates; these now explicitly request unknown,
+preserving the author's no_activity default. The million-row benchmark passes;
+new filtered-statistic check matches direct SQL (7 rows; 0.0192 s query, 0.0045 s
+cached, local synthetic run). Competitor/demand starters render on full data.
+The competitor rank now uses a post-filter Column (not preparation SQL), with the
+author's RANK expression partitioned by collection month as well as risk/site/tier.
+A scoped competitor selector picks which ranks to average. Dashboard routes
+metric scopes only to aggregating displays, so box/histogram views still work.
+Demand demonstrates an upfront residual histogram and model helpers. Documentation
+is in authoring.md and the column/helper section of dashboard-engine.md.
+
+### Checkpoint 2 verified: extensions/rows
+
+Exported BaseDisplay and BasePlot; all built-ins inherit the public contract and
+grids/dashboard accept external subclasses. Dataclass extensions resolve controls;
+default BasePlot figure/render and customise are available. Existing batching is
+preserved. ScatterPlot/LinePlot and engine.rows project selected columns after
+stages, preserve duplicate x/null y, omit null x and reject explicit scoped filters.
+Lines sort by x within groups with optional tie order. No sampling/capping occurs.
+
+123 tests pass; four focused tests cover custom Plotly/native displays, controls,
+hidden-query suppression, grids, duplicates, ordering, projection and columns.
+Demand's residual scatter renders against full data. Million-row benchmark passes;
+the one-day row example sends 2,740 points / 66,689 JSON bytes, 0.0043 s query in
+this local run. Docs/API examples are in dashboard-engine.md and authoring.md.
+
+### Checkpoint 3 verified: exact binary ROC/AUC
+
+ROCPlot and engine.roc return exact per-score tied thresholds, a separate AUC frame
+and per-model diagnostic dictionary (ROCResult). Shared/static filters and column
+stages apply; explicit scopes are rejected. Null pairs/weights and zero weights
+are excluded; other non-null invalid binary/probability/weight values raise.
+Single-class/empty populations have null AUC, empty curves and reasons. Curves
+include the origin and all tied-score blocks, with no point reduction. Tables can
+reuse primary curves; legend/captions show AUC and eligibility, and overrides run last.
+
+130 tests pass, including seven ROC tests with independent pairwise weighted AUC.
+OOT/Silver AUC matches saved sklearn results within 1e-12: logistic 0.6015718752,
+GBM 0.6040630778 (99,655 exact threshold points combined). Demand renders with ROC.
+Million-row weighted tied-score benchmark: 101 points, AUC 1, 0.0339 s query /
+0.0007 s cached locally. Exact curves may approach raw row counts; no caps/sampling.
+No runtime fitting or dependencies added. Full API/limits are in dashboard-engine.md.
+
+### Checkpoint 4 verified: runner/themes and final audit
+
+run accepts a Dashboard or factory, configures the page first and centralises
+expected data/configuration errors, unexpected-error logging and stop/rerun flow.
+All four starters and main.py use it, retaining author captions/missing-data
+instructions. Streamlit's native TOML chart palettes replace hardcoded categorical
+colours, preserving series/reference and grouped/distribution coordination.
+Native Plotly is the fallback outside an app. Trace meta identifies role, metric,
+source and grouping values; author callbacks run last. Theme examples and separate
+process commands are documented, with no independent style/theme-selection API.
+
+Final suite: **142 tests pass**, including full-data integration of all four
+starters, exact rank/filter comparisons, saved ROC evaluation and scenario identities.
+Million-row benchmark passes: filtered stats 7 rows / 0.0163 s, exact weighted ROC
+101 thresholds / 0.0357 s, and explicitly filtered raw scatter 2,740 rows / 66,822
+JSON bytes. Existing windows, controls, distribution and analytical checks pass.
+Both light/dark TOML themes were visually inspected in the browser; reference and
+grouped bar/line/histogram/box coordination were checked. Local preview processes
+were stopped afterwards. All original data files are byte-unchanged; no dependency
+or generator changes, commit or release. Authored no_activity default, solid
+one-way lines, all-cover demand default and existing starter content are preserved.
+
+The authoring entry point is **authoring.md**; full signatures and frame contracts
+are in dashboard-engine.md. **battle-test-verification.md** records the completion
+audit, actual commands and remaining friction (payloads, explicit competitive
+populations, returned-product weighting, deliberate rolling restrictions and
+future joins/dashboard authoring). Do not automatically implement those as new scope.
+
+## Future priorities: authoring documentation first
+
+The agreed future direction is recorded in [ROADMAP.md](ROADMAP.md). The initial
+manual is now available in [authoring.md](authoring.md). The most
+important future development is accurate, runnable authoring documentation that
+enables GitHub Copilot, Codex, Claude Code, Cursor and similar coding agents to
+implement an author's dashboard specification using DuckNDash's existing Python
+components. Broader documentation/authoring refinement remains future work, not an
+instruction to start implementing roadmap items automatically.
+
+Product emphasis: assemble familiar business dashboards from ready-made
+components in Python, analogous to the authoring experience of Power BI with code
+instead of a GUI. The analytical engine supports that component-based experience.
+Continue battle testing and use its friction/examples to inform the manual.
+Packaging/public distribution and deployment recipes are future items. A bespoke
+MCP layer is deferred: documentation and ordinary code authoring come first.
+
+## Dashboard starters
+
+Added four editable root-level Streamlit scripts for the main Duck and Cover
+datasets: trading_dashboard.py, competitor_dashboard.py, demand_dashboard.py and
+scenario_dashboard.py. Launch with `uv run --locked streamlit run <script>`; see
+README.md for commands and the example displays. These are starting templates,
+not completed analytical dashboards. Each exposes build_dashboard(data_dir=...)
+and includes comments suggesting extensions. They use `import duckndash as dnd`.
+
+Trading demonstrates metrics/derived conversion, applied grain, time series,
+one-way and a summary. Competitors uses returned offers, defaulting to PondCompare
+and all tiers; no response-rate or matched-panel claims. Demand defaults to OOT/all covers
+and includes actual/predicted rates, Brier scores and double lift. Scenarios derives
+expected sales/premium rowwise and groups all comparisons by scenario, including
+ScenarioTable versus base. No truth joins or model fitting are needed. Supporting
+truth/panel/event files are left as extension inputs.
+
+All four starters were rendered against the full committed datasets with Streamlit
+AppTest; trading filter Apply/Clear and applied grain were also exercised. All
+110 existing tests pass. Existing demo, engine, generator and generated artifacts
+remain unchanged.
+
+Competitor snapshot time series must use `missing_dates="no_activity"`: the
+collections are monthly observations, so unobserved intervening dates must not
+trigger the engine's daily completeness check for unknown data. The starter uses
+monthly grain. Verified all 10 insurers have 18 non-null monthly means matching
+direct SQL over the returned offers; the Streamlit dashboard renders successfully.
+
 ## Completed build: Duck and Cover datasets
 
 The agreed specification is retained in
@@ -71,9 +247,10 @@ seed is 42; all timestamps are timezone free and monetary outputs are decimal(18
   data fixtures were verified unchanged. No dashboards or analytical/plot code
   were added or modified. This work is recorded as v3.2.
 
-The next phase is dashboard construction and battle testing against these data,
-recording capability gaps/friction. It is not part of this build. Generated data
-and model artifacts are included in the v3.2 commit.
+The data build above was completed in v3.2. Dashboard construction and battle
+testing now have the starter scripts described at the top of this handoff;
+record capability gaps/friction as the analysis grows. Generated data and model
+artifacts are included in the v3.2 commit.
 
 ### Follow-up: stronger observable demand signal
 

@@ -176,7 +176,7 @@ Dashboard('Single UI', Dataset('data/quotes.parquet'), (),
 
     def test_missing_parquet(self):
         from duckndash import Dashboard, Dataset
-        with patch("main.build_dashboard", return_value=Dashboard("Missing", Dataset("/missing-data.parquet"), ())), self.assertLogs(level='ERROR'):
+        with patch("main.build_dashboard", return_value=Dashboard("Missing", Dataset("/missing-data.parquet"), ())):
             # Use a small script importing main so the patch applies across AppTest execution.
             app = AppTest.from_string("from main import main\nmain()").run()
         self.assertIn("Unable to load dashboard", app.error[0].value)

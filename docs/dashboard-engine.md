@@ -1,5 +1,17 @@
 # DuckNDash classes and usage
 
+Plot implementations are organised under `duckndash/plots/`: `base.py` contains
+BasePlot/shared helpers, `aggregate.py` the aggregated XY/time/one-way/bar plots,
+`distributions.py` histogram/box, `analytical.py` heatmap/double-lift/ROC, and
+`rows.py` scatter/line. The package exports all public plot classes; `dnd.*` and
+`from duckndash.plots import ...` remain supported. BaseDisplay stays separate
+from Plotly-specific code in duckndash/base.py; its former BasePlot import also
+continues to resolve. ROC computation lives in engine.py, not a plotting module.
+
+For the current authoring path and battle-test recipes, start with
+[the authoring manual](authoring.md). The column-stage and helper additions below
+extend the original API sections; Dataset now defaults to `missing_dates="no_activity"`.
+
 ## Architecture and quick start
 
 The library lives in `duckndash`. DuckDB reads Parquet and performs all data filtering, aggregation, ranking, binning and rolling calculations. Polars is the result container, not a second query backend. Plotly graph_objects builds figures, and Streamlit handles viewer state.
@@ -51,7 +63,11 @@ print(source.version())  # resolved file paths, sizes and nanosecond modificatio
 
 Only local files are supported in v1. Fetch remote snapshots upstream. Preparation SQL may reference other local Parquet files, but automatic version tracking covers only declared `paths`; call Refresh after changing other preparation inputs.
 
-`missing_dates` is `"unknown"` by default. In this mode, a time bucket/window with an absent calendar day for a grouping combination has unknown metrics. With `"no_activity"`, absent rows contribute no observations; additive metrics fill empty totals with zero. Ratios remain null unless configured otherwise. This is a dataset-level declaration; individual metric null replacement is still available.
+`missing_dates` defaults to `"no_activity"`: absent rows contribute no observations;
+additive metrics fill empty totals with zero. Choose `"unknown"` explicitly when
+a time bucket/window with an absent calendar day for a grouping combination means
+unknown metrics. Ratios remain null unless configured otherwise. This is a
+dataset-level declaration; individual metric null replacement remains available.
 
 ## Metric: author an aggregate once
 
@@ -1176,3 +1192,262 @@ against direct SQL, reference ratios and grain-independent cache reuse. A local
 cached primary/reference checks. These are synthetic smoke checks, not production
 capacity measurements. Realistic synthetic-data generation and battle testing
 remain the subsequent phase.
+
+## Derived columns and metric helpers
+
+`Column(name: str, expression: str)` is immutable, trusted author SQL. Dataset adds
+`columns: tuple[Column, ...] = ()` and `post_filter_columns: tuple[Column, ...] = ()`.
+Both accept iterables normalized to tuples. Execution order is:
+
+`preparation_sql → columns → shared filters/reporting bounds → post_filter_columns → metric scopes → aggregation`
+
+Columns within each stage are evaluated in declaration order. A column may use
+source or earlier columns, not itself/later declarations. Duplicate names (case
+insensitive), source collisions, reserved `__de_` names and unresolved references
+raise configuration errors. Upfront columns are normal prepared columns and can
+be filtered, binned, plotted or used in rolling metrics. Post-filter expressions
+can use window functions on the complete shared population, before scopes.
+
+```python
+dataset = dnd.Dataset("data/duck_and_cover/competitor_quotes.parquet",
+    post_filter_columns=(dnd.Column("price_rank", """
+        RANK() OVER (
+            PARTITION BY snapshot_month, risk_id, comparison_site, cover_tier
+            ORDER BY premium
+        )
+    """),))
+average_rank = dnd.metrics.Mean("rank", "price_rank", "Average rank", ".2f", scope="competitor")
+# Shared market filters change ranks; a scoped insurer selector only selects the
+# rows whose ranks are averaged. RANK gives ties such as 1, 1, 3.
+```
+
+Post-filter columns cannot appear in any predicate (including static/scoped
+predicates), filter widgets or rolling inputs/axes/grouping columns. DerivedMetric dependencies are
+checked recursively. Shared reporting bounds are applied before post-filter
+calculations; source/upfront rolling metrics use a separate history population,
+retaining observations before the reporting start. Metric scopes do not change
+post-filter statistics. All aggregate/distribution/scenario/double-lift paths use
+the same stages. Source/upfront bins remain source-stable; post-filter factor and
+histogram bins use their filtered population. Filter options come only from
+source/upfront metadata. Definition, file-version and population changes invalidate
+the relevant cached results; engines remain isolated per session.
+
+General helpers live directly in `duckndash.metrics`, with model helpers in
+`duckndash.metrics.model`. They return ordinary Metric objects:
+
+| Helper | Signature after name | Defaults |
+|---|---|---|
+| Count | `column=None, alias=None, format=",.0f", *, null_value=None, additive=True, scope=None` | Counts rows, or non-null column values |
+| Sum | `column, alias=None, format=None, *, null_value=None, additive=True, scope=None` | SQL SUM; empty/all-null is null |
+| Mean | `column, alias=None, format=None, *, null_value=None, additive=False, scope=None` | SQL AVG; nulls omitted |
+| model.BrierScore | `*, actual, prediction, alias=None, format=".4f", null_value=None, additive=False, scope=None` | Mean squared probability error |
+| model.Accuracy | `*, actual, prediction, threshold=.5, alias=None, format=".1%", null_value=None, additive=False, scope=None` | Mean correct binary classifications |
+
+Identifiers are quoted as column names, never interpreted as expressions. Model
+helpers exclude pairs with null actual/prediction; authors supply binary 0/1 targets
+and probability predictions. Accuracy uses prediction >= threshold, with finite
+threshold in [0,1]. These lightweight helpers do not validate every source value.
+There is no basic namespace, weighting/log-loss API or ratio helper.
+
+Use `DerivedMetric("conversion", "sales / NULLIF(quotes, 0)")` for ratios of
+aggregates; use `Metric("mean_ratio", "AVG(numerator / NULLIF(denominator, 0))")`
+for a mean of row ratios. They answer different questions.
+
+Dashboard routes global metric-scoped selections only to displays supporting
+metric scopes. Row/distribution displays see shared selections; explicitly passing
+scoped predicates to their public data methods still raises an error.
+
+## Public display extensions and individual rows
+
+`BaseDisplay` defines `name`, optional `title`, and
+`render(engine, filters=(), *, key=None)`. Subclass it for non-Plotly displays.
+`BasePlot` additionally requires `data(engine, filters=())` and
+`figure_from_data(frame, metrics=None)`. Its default `figure(engine, filters=())`
+passes the primary Polars frame and engine metric registry to figure_from_data,
+then applies optional `customise(figure)` last. Default render calls Streamlit's
+Plotly chart. Extensions can override these methods to add auxiliary frames.
+Existing built-in constructors/figure callbacks remain supported.
+
+Use dataclasses for definition fields so Dashboard's recursive applied-Control
+resolution can copy and resolve them. Dashboard/PlotGroup accept BaseDisplay
+instances; nested groups remain unsupported. Extensions receive unique keys,
+participate in visibility/grid layout, and are not queried when hidden. Built-in
+compatible metric queries retain batching; extensions need not implement batching.
+`supports_scopes=True` is the BaseDisplay default; set False for row displays to
+receive only shared dashboard predicates. Static scoped predicates should be
+rejected by row APIs, rather than silently ignored. Primary frames can be reused
+with DataTable.from_plot without calling figure/customise.
+
+```python
+from dataclasses import dataclass
+import plotly.graph_objects as go
+import duckndash as dnd
+
+@dataclass
+class ActualVersusPrediction(dnd.BasePlot):
+    name: str
+    title: str | None = None
+    customise: object = None
+    supports_scopes = False
+
+    def data(self, engine, filters=()):
+        return engine.rows(("prediction_gbm", "purchased"), filters=filters)
+
+    def figure_from_data(self, frame, metrics=None):
+        return go.Figure(go.Scatter(x=frame["prediction_gbm"],
+                                   y=frame["purchased"], mode="markers"))
+```
+
+Prefer ScatterPlot for this ordinary case. Extensions serve bespoke rendering;
+use BaseDisplay.render with native Streamlit elements when Plotly is unnecessary.
+No fixed built-in acceptance list is required.
+
+`ScatterPlot(name, x, y, group_by=(), hover_columns=(), filters=(), title=None,
+customise=None)` and `LinePlot(..., order_by=())` consume **columns, not metrics**.
+One y string or multiple y columns are accepted; group/hover/order arguments accept
+a string or tuple. Source, upfront and post-filter columns work. Both expose the
+BasePlot methods and work in groups/plot-derived tables. Scatter uses markers;
+Line sorts by group, x and optional order_by columns (ascending). Equal x rows are
+preserved; specify order_by for deterministic tie order. Without a tie key, tied
+line order is unspecified. Null x rows are omitted after post-filter calculation;
+null y rows remain gaps and connectgaps=False. Each group/y is its own trace.
+
+`engine.rows(columns, *, filters=(), order_by=(), non_null=())` returns a Polars
+frame with exactly the requested columns, preserving duplicate rows. Explicit
+non_null columns are checked after shared filtering/column stages. Ordering and
+non-null columns need not be projected. Scoped predicates are rejected. Row-query
+caches depend on projection, filters, ordering and exclusions and are invalidated
+with dataset/definition changes.
+
+There is no implicit sampling, deduplication, row limit or browser-payload guard.
+Filter/select deliberately: row plots send all selected observations to Plotly.
+HistogramPlot/BoxPlot still send only server-aggregated bins/quartiles; the demand
+starter uses an upfront residual in both HistogramPlot and ScatterPlot.
+
+## Exact binary ROC/AUC
+
+```python
+roc = dnd.ROCPlot("Demand ROC", actual="purchased",
+                  prediction=("prediction_logistic", "prediction_gbm"))
+# Optional nonnegative per-row weight column: weight="exposure".
+dnd.DataTable.from_plot("ROC thresholds", roc)
+```
+
+`ROCPlot(name, actual, prediction, weight=None, filters=(), title=None,
+customise=None)` takes a prediction string or tuple of probability columns. It
+inherits BasePlot and works in dashboards/grids. Source, upfront and post-filter
+columns work. Shared dashboard/static filters precede post-filter calculations;
+explicit scoped predicates are rejected. No model fitting occurs.
+
+`engine.roc(actual, prediction, *, weight=None, filters=())` returns ROCResult:
+
+- `curves`: primary Polars frame, ordered per model by descending threshold:
+  model (string), threshold, fpr, tpr, true_positive_weight, false_positive_weight
+  (doubles). Includes an Infinity threshold at (0,0), then every distinct score
+  block, ending at (1,1). Tied scores enter together. Single-class/empty models
+  have no curve rows.
+- `auc`: Polars frame with model and nullable double auc, integrated in DuckDB
+  using exact threshold trapezoids. No collinear-point removal or approximation.
+- `diagnostics`: dictionary keyed by prediction, containing total/eligible/excluded
+  rows, null_pair_rows, zero_weight_rows, eligible/positive/negative weight totals,
+  total_known_weight, excluded_known_weight, unknown_weight_rows, invalid-value
+  counts and an explanatory reason when AUC is undefined.
+
+Targets must be finite 0/1 values (numeric or boolean); predictions must be finite
+in [0,1]; weights must be finite and nonnegative. Missing actual/prediction/weight
+rows and zero-weight pairs are excluded. Every non-null invalid value raises a
+clear model-specific error, even when another field is missing or weight is zero.
+Eligibility and diagnostics are computed separately for each prediction. Without
+weights, every pair has weight one. Single-class, all-zero-weight and empty
+populations produce null AUC with a reason, rather than an exception.
+
+`plot.data()` and DataTable.from_plot return curves only. `plot.auc()` and
+`plot.diagnostics()` expose auxiliary results. `figure_from_data(frame, metrics=None,
+*, auc=None, diagnostics=None)` accepts those frames independently; without auc,
+legend labels show model names only. Normal figure/render supplies AUC legend
+labels, a neutral chance diagonal and eligibility captions. customise runs last.
+Caches include selected models, weights, filters, dataset/column definitions and
+source versions; returned frames/nested diagnostics are independent copies.
+
+Exact curves can approach one point per selected row per model. They are smaller
+than source records but are not bounded to a fixed number of bins. Filter carefully
+when populations have many distinct prediction scores. Binary-only ROC is
+supported; multiclass ROC, PR curves and confidence intervals are not supplied.
+
+## App runner and Streamlit-native themes
+
+```python
+dnd.run(build_dashboard, page_title="Duck and Cover · Trading", page_icon="🦆",
+        caption="One row per quote.",
+        missing_data_message="Put the author's Parquet files in the configured data directory.")
+```
+
+`run(dashboard, *, page_title=None, page_icon=None, caption=None, layout="wide",
+missing_data_message=None)` accepts a Dashboard instance or zero-argument factory.
+Factories are recommended: page configuration occurs before factory construction,
+and configuration/data errors during construction can be shown in the app. Default
+title is the Dashboard name for an instance and DuckNDash for a factory. Captions
+are optional; missing-data instructions are author-supplied, never a library-owned
+generator command. The four starters and main.py now use this runner.
+
+FileNotFoundError receives the author's missing-data message (or a useful default).
+ValueError, TypeError, DuckDB errors and Streamlit API configuration errors are
+displayed with their explanation. Unexpected exceptions are logged with traceback,
+and the page receives a concise message directing the author to logs. Streamlit
+stop/rerun control flow propagates. Existing custom main functions and direct
+Dashboard.render calls remain supported; run is not a subprocess/CLI launcher.
+
+Charts use Streamlit's own Plotly template/palette at app render time, including
+TOML chartCategoricalColors/chartSequentialColors and native light/dark settings.
+Series/reference labels share colours; grouped bars/lines and histogram/box margins
+also remain coordinated. Exposure bars, chance diagonals and annotation markers
+retain deliberately neutral colours. The author's solid one-way lines are preserved.
+Outside a Streamlit run context, built-in/default BasePlot figures use native
+Plotly defaults. Standalone exported figures do not automatically inherit the app's
+browser-resolved palette; set explicit colours/template in customise for exports.
+
+Every built-in trace has a `meta` dictionary with `role`, `metric`, `source` and
+`group` (column-to-value mapping). Missing metric/source identities are None.
+Roles include metric, reference, exposure, histogram, box, heatmap, actual,
+prediction, row, roc and chance. Heatmap source is its two factor columns; row/ROC
+sources are the y/prediction column. Extensions should supply their own metadata.
+Labels remain presentation only. Author overrides run last:
+
+```python
+def highlight_references(figure):
+    figure.update_traces(line_width=3,
+        selector=lambda trace: (trace.meta or {}).get("role") == "reference")
+```
+
+There is no independent style system, semantic colour map or per-page theme API.
+Two standard Streamlit files are supplied in examples/themes/light.toml and
+dark.toml. To inspect them in **separate processes/terminals**, prepare directories
+from the repository root:
+
+```sh
+mkdir -p /tmp/dnd-light/.streamlit /tmp/dnd-dark/.streamlit
+cp examples/themes/light.toml /tmp/dnd-light/.streamlit/config.toml
+cp examples/themes/dark.toml /tmp/dnd-dark/.streamlit/config.toml
+```
+
+In terminal 1 (set project_dir to your checkout; the example below matches this
+checkout), launch with the light configuration as the working directory:
+
+```sh
+project_dir=/Users/dylanmoles/Code/gcp-hosted-streamlit-dashboard
+cd /tmp/dnd-light
+"$project_dir/.venv/bin/python" -m streamlit run "$project_dir/main.py" --server.port 8611 --server.address 127.0.0.1
+```
+
+In terminal 2:
+
+```sh
+project_dir=/Users/dylanmoles/Code/gcp-hosted-streamlit-dashboard
+cd /tmp/dnd-dark
+"$project_dir/.venv/bin/python" -m streamlit run "$project_dir/main.py" --server.port 8612 --server.address 127.0.0.1
+```
+
+Open the two localhost ports. Alternatively copy one example to the project's
+.streamlit/config.toml and run a starter normally. Streamlit owns configuration
+loading, so a multipage app shares its process theme; separate pages are not
+promised independent themes.

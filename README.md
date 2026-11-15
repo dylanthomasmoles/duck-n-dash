@@ -16,6 +16,13 @@ See **[the v1 class and usage guide](docs/dashboard-engine.md)** for complete ex
 
 For current project status, accepted decisions and remaining work, read [the handoff](docs/HANDOFF.md).
 
+Start new dashboards with the [authoring manual](docs/authoring.md), including
+column stages, metric helpers and the four runnable battle-test starters.
+
+See the [future roadmap](docs/ROADMAP.md) for longer-term priorities. The initial
+authoring manual now helps coding agents turn an author's specification into a
+working DuckNDash dashboard using the Python API.
+
 ## Import convention
 
 `dnd` is the planned common alias for DuckNDash:
@@ -154,8 +161,7 @@ ratio or difference ranking without automatic calibration or pairing.
 See the [usage guide](docs/dashboard-engine.md#analytical-displays-and-plot-data)
 for APIs, formatting, diagnostics and limitations. The demo's paired predictions
 are illustrative preparation-SQL columns. The separate Duck and Cover suite below
-is now available; dashboard construction and battle testing against it remain
-subsequent work.
+is now available, with standalone dashboard starters described below.
 
 ## Time-series enhancements
 
@@ -196,8 +202,8 @@ A separate data-only build is available under `data/duck_and_cover/`:
   (90,000 rows), scored through the latent joint choice process.
 
 Events, keyed latent truth, fitted models, reference metrics, schemas, hashes and
-validation reports accompany the data. Existing fixtures/demo and DuckNDash
-analytical/plot functionality are unchanged. The generation-only dependency group
+validation reports accompany the data. The data-generation build left existing
+fixtures/demo and DuckNDash analytical/plot functionality unchanged. The generation-only dependency group
 keeps scikit-learn out of runtime dependencies.
 
 ```sh
@@ -211,7 +217,41 @@ The first generation command refuses existing generated files; use a new output
 directory or explicit `--overwrite` to regenerate. The full default suite passes
 211 validation checks. See [schemas, generation and reproduction instructions](docs/duck-and-cover-data.md)
 for all output paths, model limitations, grain/join hazards and full-suite content
-comparison via `--compare-to`. No dashboard build is included in this data phase.
+comparison via `--compare-to`.
+
+## Duck and Cover dashboard starters
+
+Four standalone scripts provide editable examples for the four main datasets.
+Run one command from the repository root:
+
+| Script / command | Starting examples |
+|---|---|
+| `uv run --locked streamlit run trading_dashboard.py` | Quote/sales metrics, conversion trends, breed one-way and channel summary |
+| `uv run --locked streamlit run competitor_dashboard.py` | Monthly insurer prices, offer distributions and tier summary |
+| `uv run --locked streamlit run demand_dashboard.py` | Actual/predicted purchase rates, Brier scores and logistic-versus-GBM double lift |
+| `uv run --locked streamlit run scenario_dashboard.py` | Expected conversion/profit and changes versus base prices |
+
+Each script has its own `build_dashboard()`, metrics, plots and extension comments;
+edit these definitions to build out your analysis. Trading includes an applied
+grain control; filter groups use Apply/Clear. Display selection repacks plot groups.
+The existing `main.py` demo remains available. Run separate apps on different ports
+with `--server.port 8502` etc. No generation dependencies or model fitting are needed
+to view the committed data.
+
+Competitors starts on PondCompare/all tiers and describes **returned product offers**,
+not response rates or a matched insurer panel. Demand starts on OOT/all covers;
+clearing those filters pools product rows, not quote conversion. Scenario queries
+keep alternatives separate so three scenarios are never added into one sales or
+profit total. Supporting panel, truth and event files are extension inputs rather
+than separate starter dashboards. All paths resolve relative to each script.
+
+The starters now demonstrate Column stages, metric helpers, filtered competitive
+ranks, public BaseDisplay/BasePlot extensions, row-level ScatterPlot/LinePlot,
+exact ROCPlot/AUC and `dnd.run(build_dashboard, ...)`. The competitor selector for
+rank is scoped after shared market filters; it does not redefine the rank population.
+The [authoring manual](docs/authoring.md) explains the distinction and links the
+complete API/data-frame contracts. Standard Streamlit theme examples are under
+examples/themes; no separate styling or CLI system is introduced.
 
 ## Local Python environment
 
@@ -236,8 +276,8 @@ uv sync --locked
 On 12 November 2026, the local environment was rebuilt because its interpreter
 under `/tmp/pricing-python` had lost its standard library. The repaired `.venv`
 uses uv's persistent managed Python 3.12.12. No dependency or lockfile changes
-were needed. The original engine suite has 100 tests; the optional generation group adds
-ten data tests (110 total with that group enabled). The million-row
+were needed. The current suite has 142 tests with the optional generation group
+enabled, including ten data-generation tests. The million-row
 benchmark verifies fixed/control result equivalence, connection/cache reuse and
 bounded histogram/box, heatmap and double-lift payloads.
 Streamlit startup and its local health endpoint were also verified.

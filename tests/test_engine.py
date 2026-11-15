@@ -41,7 +41,7 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(missing['quotes'], 0)
         self.assertIsNone(missing['nipq'])
         self.assertEqual(missing['filled'], 0)
-        with DuckDBEngine(Dataset(str(self.path), time_column='day'), self.metrics + (RollingMetric('quotes', CalendarWindow(periods=3)),)) as engine:
+        with DuckDBEngine(Dataset(str(self.path), time_column='day', missing_dates='unknown'), self.metrics + (RollingMetric('quotes', CalendarWindow(periods=3)),)) as engine:
             unknown = engine.query(QuerySpec(('quotes_3d',), grain='daily'))
             self.assertIsNone(unknown['quotes_3d'][2])
 

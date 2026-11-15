@@ -2,10 +2,9 @@
 from pathlib import Path
 from datetime import datetime
 
-import streamlit as st
 
 from duckndash import (
-    BinSpec, Dashboard, Dataset, Filter, FilterGroup, Metric, DerivedMetric, OneWayPlot,
+    run, BinSpec, Dashboard, Dataset, Filter, FilterGroup, Metric, DerivedMetric, OneWayPlot,
     XYPlot, TimeSeriesPlot, RollingMetric, CalendarWindow, Control, ControlGroup, PlotGroup, BarPlot, HistogramPlot, BoxPlot,
     HeatmapPlot, DoubleLiftPlot, DataTable, ScenarioTable, KPICard, QuerySpec, DateAnnotation, DatetimeAnnotation, DurationWindow,
 )
@@ -40,7 +39,7 @@ def build_dashboard():
 
     rolling_trend = TimeSeriesPlot("NIPQ and rolling average", x="date", y=("nipq", "nipq_rolling"), grain=display_grain,
                     customise=lambda fig: fig.update_traces(mode="lines", line_shape="spline",
-                                                          selector=lambda trace: trace.name.startswith("Net income / quote · ")))
+                                                          selector=lambda trace: trace.meta and trace.meta.get("role") == "metric" and trace.meta.get("metric") == "nipq_rolling"))
 
     return Dashboard(
         "DuckNDash", dataset, metrics,
@@ -94,15 +93,8 @@ def build_dashboard():
 
 
 def main():
-    st.set_page_config(page_title="DuckNDash", layout="wide")
-    try:
-        build_dashboard().render()
-    except ValueError as error:
-        st.error(f"Dashboard configuration error: {error}")
-    except Exception:
-        import logging
-        logging.exception("Dashboard failed")
-        st.error("Unable to load dashboard. Generate the example data with `uv run python fixtures.py` and check the logs.")
+    run(build_dashboard, page_title="DuckNDash",
+        missing_data_message="Unable to load dashboard. Generate the example data with `uv run python fixtures.py` and check the logs.")
 
 
 if __name__ == "__main__":

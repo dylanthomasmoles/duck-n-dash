@@ -130,15 +130,38 @@ class DurationWindow:
 
 
 @dataclass(frozen=True)
+class Column:
+    """Trusted SQL evaluated per row, in declaration order at its dataset stage."""
+    name: str
+    expression: str
+
+    def __post_init__(self):
+        if not isinstance(self.name, str) or not self.name.strip() or self.name.lower().startswith('__de_'):
+            raise ValueError('Column requires a nonempty, non-reserved name')
+        if not isinstance(self.expression, str) or not self.expression.strip():
+            raise ValueError('Column requires a SQL expression')
+
+
+@dataclass(frozen=True)
 class Dataset:
     paths: str | tuple[str, ...]
     preparation_sql: str = "SELECT * FROM source"
     time_column: str | None = None
-    missing_dates: Literal["unknown", "no_activity"] = "unknown"
+    missing_dates: Literal["unknown", "no_activity"] = "no_activity"
+    columns: tuple[Column, ...] = ()
+    post_filter_columns: tuple[Column, ...] = ()
 
     def __post_init__(self):
         if self.missing_dates not in {"unknown", "no_activity"}:
             raise ValueError("missing_dates must be unknown or no_activity")
+        for stage in ('columns', 'post_filter_columns'):
+            definitions = tuple(getattr(self, stage))
+            if any(not isinstance(c, Column) for c in definitions):
+                raise TypeError(f'Dataset.{stage} must contain Column definitions')
+            object.__setattr__(self, stage, definitions)
+        names = [c.name.lower() for c in self.columns + self.post_filter_columns]
+        if len(set(names)) != len(names):
+            raise ValueError('Column names must be unique across both stages')
 
     def files(self):
         patterns = (self.paths,) if isinstance(self.paths, str) else self.paths
@@ -315,3 +338,15 @@ class DoubleLiftResult:
 
     def clone(self):
         return DoubleLiftResult(self.buckets.clone(), dict(self.diagnostics))
+
+
+@dataclass(frozen=True)
+class ROCResult:
+    """Exact tied-threshold curves, separate per-model AUC and diagnostics."""
+    curves: Any
+    auc: Any
+    diagnostics: dict
+
+    def clone(self):
+        from copy import deepcopy
+        return ROCResult(self.curves.clone(), self.auc.clone(), deepcopy(self.diagnostics))

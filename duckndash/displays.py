@@ -1,9 +1,10 @@
 """Independent tables and KPI displays over concrete engine requests."""
 from dataclasses import dataclass, replace
+from .base import BaseDisplay
 import re
 
 from .models import Predicate, QuerySpec
-from .plots import _group_columns, _metric_names
+from .plots.base import _group_columns, _metric_names
 
 
 def _number_options(format_string):
@@ -28,11 +29,15 @@ def _table(frame, metrics, *, key):
 
 
 @dataclass
-class DataTable:
+class DataTable(BaseDisplay):
     name: str
     query: QuerySpec | None = None
     source_plot: object = None
     title: str | None = None
+
+    @property
+    def supports_scopes(self):
+        return getattr(self.source_plot, 'supports_scopes', True)
 
     def __post_init__(self):
         if (self.query is None) == (self.source_plot is None):
@@ -59,7 +64,7 @@ class DataTable:
 
 
 @dataclass
-class ScenarioTable:
+class ScenarioTable(BaseDisplay):
     name: str
     scenario_column: str
     base: object
@@ -94,7 +99,7 @@ class ScenarioTable:
 
 
 @dataclass
-class KPICard:
+class KPICard(BaseDisplay):
     name: str
     metric: str
     filters: tuple[Predicate, ...] = ()

@@ -1,9 +1,27 @@
 """Code-first Streamlit dashboards, powered by DuckDB."""
-from .models import DateAnnotation, DatetimeAnnotation, DurationWindow, DoubleLiftResult, Control, BinSpec, Dataset, Metric, DerivedMetric, RollingMetric, CalendarWindow, NumericWindow, Predicate, QuerySpec
+from .models import (
+    BinSpec, CalendarWindow, Column, Control, Dataset, DateAnnotation,
+    DatetimeAnnotation, DerivedMetric, DoubleLiftResult, DurationWindow,
+    Metric, NumericWindow, Predicate, QuerySpec, ROCResult, RollingMetric,
+)
+from . import metrics
+from .base import BaseDisplay
 from .engine import DuckDBEngine
-from .plots import OneWayPlot, XYPlot, TimeSeriesPlot, BarPlot, HistogramPlot, BoxPlot, HeatmapPlot, DoubleLiftPlot
-from .displays import DataTable, ScenarioTable, KPICard
-from .ui import Dashboard, Filter, FilterGroup, ControlGroup, PlotGroup
+from .plots import (
+    BasePlot, BarPlot, BoxPlot, DoubleLiftPlot, HeatmapPlot, HistogramPlot,
+    LinePlot, OneWayPlot, ROCPlot, ScatterPlot, TimeSeriesPlot, XYPlot,
+)
+from .displays import DataTable, KPICard, ScenarioTable
+from .ui import ControlGroup, Dashboard, Filter, FilterGroup, PlotGroup
+from .app import run
 
-__all__ = ["DateAnnotation", "DatetimeAnnotation", "DurationWindow", "DoubleLiftResult", "HeatmapPlot", "DoubleLiftPlot", "DataTable", "ScenarioTable", "KPICard", "Dataset", "Metric", "DerivedMetric", "RollingMetric", "CalendarWindow", "NumericWindow", "Predicate", "QuerySpec", "BinSpec", "DuckDBEngine",
-           "BarPlot", "HistogramPlot", "BoxPlot", "PlotGroup", "Control", "ControlGroup", "TimeSeriesPlot", "XYPlot", "OneWayPlot", "Filter", "FilterGroup", "Dashboard"]
+__all__ = [
+    "run", "ROCPlot", "ROCResult", "BaseDisplay", "BasePlot", "ScatterPlot",
+    "LinePlot", "Column", "metrics", "DateAnnotation", "DatetimeAnnotation",
+    "DurationWindow", "DoubleLiftResult", "HeatmapPlot", "DoubleLiftPlot",
+    "DataTable", "ScenarioTable", "KPICard", "Dataset", "Metric", "DerivedMetric",
+    "RollingMetric", "CalendarWindow", "NumericWindow", "Predicate", "QuerySpec",
+    "BinSpec", "DuckDBEngine", "BarPlot", "HistogramPlot", "BoxPlot", "PlotGroup",
+    "Control", "ControlGroup", "TimeSeriesPlot", "XYPlot", "OneWayPlot", "Filter",
+    "FilterGroup", "Dashboard",
+]
