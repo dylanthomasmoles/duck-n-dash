@@ -287,7 +287,10 @@ class Dashboard:
         resource_key = f"dashboard:{self.name}:engine"
         signature = repr((self.dataset, self.engine_options))
         existing = st.session_state.get(resource_key)
-        if existing is None or existing[0] != signature:
+        # A source reload can replace DuckNDash's classes while session_state
+        # retains an engine using the previous module globals. Mixing that
+        # engine with new metric classes breaks isinstance-based SQL expansion.
+        if existing is None or existing[0] != signature or type(existing[1]) is not DuckDBEngine:
             if existing:
                 existing[1].close()
             existing = (signature, DuckDBEngine(self.dataset, metrics, **self.engine_options))
@@ -302,18 +305,43 @@ class Dashboard:
             selected = st.multiselect("Displays", names, default=names, key=f"{self.name}:plots")
         from dataclasses import replace
         visible = [p for p in plots if p.name in selected]
-        queries, batches = {}, {}
+        from collections import OrderedDict
+        from duckdb import OutOfMemoryException
+        failures_key = f'{resource_key}:batch_failures'
+        failures = st.session_state.get(failures_key)
+        if failures is None or failures[0] is not engine:
+            failures = (engine, OrderedDict())
+            st.session_state[failures_key] = failures
+        failed_batches = failures[1]
+        queries, batches, batch_members = {}, {}, {}
         for plot in visible:
             if isinstance(plot, (XYPlot, TimeSeriesPlot, KPICard)) or (isinstance(plot, DataTable) and plot.source_plot is None):
                 query = plot.query
                 queries[plot.name] = query
                 effective = replace(query, filters=applied + query.filters)
                 batch_key = repr(replace(effective, metrics=()))
+                batch_members.setdefault(batch_key, []).append(effective)
                 existing_query = batches.get(batch_key)
                 batches[batch_key] = replace(effective, metrics=tuple(dict.fromkeys(
                     (existing_query.metrics if existing_query else ()) + effective.metrics)))
-        for query in batches.values():
-            engine.query(query)
+        for batch_key, query in batches.items():
+            failure_key = (repr(query), repr(engine.metrics))
+            if failure_key in failed_batches:
+                failed_batches.move_to_end(failure_key)
+                continue
+            try:
+                engine.query(query)
+            except OutOfMemoryException:
+                # Combining displays is optional: a larger aggregate plan can
+                # exceed memory even though every original request succeeds.
+                if any(set(member.metrics) == set(query.metrics)
+                       for member in batch_members[batch_key]):
+                    raise
+                failed_batches[failure_key] = None
+                while len(failed_batches) > engine.cache_entries:
+                    failed_batches.popitem(last=False)
+                # Render each original display normally, allowing its own
+                # errors to propagate. Avoid repeating this failed batch on rerun.
 
         def render_plot(plot):
             kwargs = {"query": queries[plot.name]} if plot.name in queries else {}

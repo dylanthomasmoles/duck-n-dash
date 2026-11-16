@@ -165,6 +165,16 @@ is now available, with standalone dashboard starters described below.
 
 ## Time-series enhancements
 
+`RollingMetric` evaluates its source over a window: rolling COUNT/SUM gives a
+total, while rolling conversion retains a ratio of totals. For average weekly
+volume, use `RollingMetric("quotes", CalendarWindow("weeks", 7),
+aggregation="mean")` with an additive source. This divides the window total by
+the available calendar periods, growing from one up to seven; it does not
+average quote rows. Partial first/last periods count once, without extrapolation.
+Rolling coverage checks trim to the group's observed extent, while genuinely
+missing interior dates still follow Dataset.missing_dates. Activity/NA rules apply. Its mean reference uses weekly
+source totals even when the curve is sampled daily or monthly.
+
 ```python
 from duckndash import DateAnnotation, DatetimeAnnotation, DurationWindow
 
@@ -289,7 +299,7 @@ uv sync --locked
 On 12 November 2026, the local environment was rebuilt because its interpreter
 under `/tmp/pricing-python` had lost its standard library. The repaired `.venv`
 uses uv's persistent managed Python 3.12.12. No dependency or lockfile changes
-were needed. The current suite has 152 tests with the optional generation group
+were needed. The current suite has 159 tests with the optional generation group
 enabled, including ten data-generation tests. Tests cover general functionality
 using controlled fixtures; the four dataset dashboards are flexible author
 examples, and their plot selections, widget keys and output shapes are not test

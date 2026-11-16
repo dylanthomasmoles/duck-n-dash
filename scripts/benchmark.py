@@ -66,6 +66,13 @@ def main():
             start = perf_counter()
             fixed_result = engine.query(query)
             fixed_seconds = perf_counter() - start
+            engine.set_metrics(metrics + (RollingMetric('quotes', CalendarWindow(periods=28),
+                name='quotes_mean', aggregation='mean'),))
+            mean_result = engine.query(replace(query,metrics=('quotes_mean',)))
+            # This reporting interval has more than 28 days of real history.
+            from math import isclose
+            assert all(isclose(mean, total/28,rel_tol=1e-10)
+                       for mean,total in zip(mean_result['quotes_mean'],fixed_result['quotes_28d']))
         with DuckDBEngine(dataset, resolve_controls(configurable, {'period': 28})) as engine:
             start = perf_counter()
             configurable_result = engine.query(query)

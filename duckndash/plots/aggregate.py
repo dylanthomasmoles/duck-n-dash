@@ -123,9 +123,12 @@ class TimeSeriesPlot(BasePlot):
                         label = str(value)
                     coordinates = [points[x][0], points[x][-1]] if points.height > 1 else [points[x][0]]
                     source = metrics[name]
+                    source_grain = query.grain
                     if isinstance(source, RollingMetric):
+                        if source.aggregation == 'mean':
+                            source_grain = dict(days='daily',weeks='weekly',months='monthly',years='annually')[source.window.grain]
                         source = metrics[source.metric]
-                    description = (f'Mean {query.grain} source {source.label}' if modes[name] == 'mean'
+                    description = (f'Mean {source_grain} source {source.label}' if modes[name] == 'mean'
                                    else f'Overall source {source.label}')
                     format_spec = ':' + metrics[name].format if metrics[name].format else ''
                     figure.add_scatter(x=coordinates, y=[value]*len(coordinates),
@@ -137,7 +140,7 @@ class TimeSeriesPlot(BasePlot):
                                        textfont=dict(color=primary.line.color),
                                        legendgroup=primary.legendgroup, showlegend=False,
                                        meta={**primary.meta, 'role':'reference', 'reference_mode':modes[name],
-                                             'source_grain':query.grain if modes[name] == 'mean' else None},
+                                             'source_grain':source_grain if modes[name] == 'mean' else None},
                                        name=f'{primary.name} · reference · {description}',
                                        hovertemplate=description + '<br>%{y' + format_spec + '}<extra></extra>')
             figure.update_layout(legend_groupclick='togglegroup')

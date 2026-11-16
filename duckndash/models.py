@@ -253,8 +253,13 @@ class RollingMetric:
     null_value: float | None = None
     additive: bool | None = None
     fill: Literal['activity', 'all'] | Control | None = None
+    aggregation: Literal['source', 'mean'] = 'source'
 
     def __post_init__(self):
+        if self.aggregation not in ('source', 'mean'):
+            raise ValueError('RollingMetric aggregation must be source or mean')
+        if self.aggregation == 'mean' and not isinstance(self.window, CalendarWindow):
+            raise ValueError('RollingMetric mean requires a CalendarWindow')
         if self.fill is not None and not isinstance(self.fill, Control) and self.fill not in ('activity', 'all'):
             raise ValueError('fill must be activity or all')
         if not isinstance(self.metric, (Metric, str)) or isinstance(self.metric, str) and not self.metric:
@@ -271,7 +276,8 @@ class RollingMetric:
                   else (f"{self.window.periods}{dict(seconds='s', minutes='min', hours='h')[self.window.unit]}"
                         if isinstance(self.window, DurationWindow) else f"range{self.window.width:g}"))
         if self.name is None:
-            object.__setattr__(self, "name", f"{source}_{suffix}")
+            mean_suffix = '_mean' if self.aggregation == 'mean' else ''
+            object.__setattr__(self, "name", f"{source}_{suffix}{mean_suffix}")
         Metric(self.name, "", null_value=self.null_value)  # common name/value validation
 
     @property

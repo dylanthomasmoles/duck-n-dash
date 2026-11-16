@@ -153,9 +153,13 @@ class DuckDBEngine(PopulationStages):
                     raise ValueError(f"Unknown rolling source metric: {source_name}")
                 if isinstance(source, RollingMetric):
                     raise ValueError("Rolling a rolling metric is not supported")
+                if metric.aggregation == 'mean' and not source.additive:
+                    raise ValueError('RollingMetric mean requires an additive source metric')
                 window = metric.window
                 description = (f"{window.periods}-{window.grain[:-1]} rolling" if isinstance(window, CalendarWindow)
                                else (f"{window.periods}-{window.unit[:-1]} rolling" if isinstance(window, DurationWindow) else f"{window.width:g}-unit rolling"))
+                if metric.aggregation == 'mean':
+                    description += f' mean per {window.grain[:-1]}'
                 registry[name] = replace(metric, metric=source_name,
                     alias=metric.alias or f"{source.label} · {description}",
                     format=metric.format if metric.format is not None else source.format,
@@ -360,6 +364,18 @@ class DuckDBEngine(PopulationStages):
             condition = condition[:token.start] + f"${key}" + condition[token.end + 1:]
         return condition
 
+    def _rolling_extent(self, window, *, axis, match, cohort):
+        """Shared group observations, independent of metric scopes and values."""
+        column = window.column or axis
+        observed = f'epoch_ns(CAST(r.{self._column(column)} AS TIMESTAMP_NS))'
+        source = self._history_source or 'raw'
+        condition = match
+        if column != axis and cohort:
+            predicate, values = self._where(cohort)
+            condition += ' AND (' + self._bind_condition(predicate, values) + ')'
+        return tuple(f'(SELECT {aggregate}({observed}) FROM {source} r WHERE {condition})'
+                     for aggregate in ('min', 'max'))
+
     def _ordered_metric(self, name, *, axis, match, temporal, window=None, stack=(), cohort=(), intraday=False,
                         unwindowed=False):
         if name not in self.metrics:
@@ -370,9 +386,17 @@ class DuckDBEngine(PopulationStages):
         if isinstance(metric, RollingMetric):
             if window is not None:
                 raise ValueError("Rolling a rolling metric is not supported")
-            return self._ordered_metric(metric.metric, axis=axis, match=match, temporal=temporal,
+            expression = self._ordered_metric(metric.metric, axis=axis, match=match, temporal=temporal,
                                         window=None if unwindowed else metric.window, stack=stack + (name,), cohort=cohort,
                                         intraday=intraday, unwindowed=unwindowed)
+            if metric.aggregation == 'mean' and not unwindowed:
+                first, _ = self._rolling_extent(metric.window, axis=axis, match=match, cohort=cohort)
+                unit = metric.window.grain[:-1]
+                periods = (f"least({metric.window.periods}, greatest(1, date_diff('{unit}', "
+                           f"date_trunc('{unit}', {_time_sql(first)}), "
+                           f"date_trunc('{unit}', {_time_sql('grid.__de_endpoint_ns')})) + 1))")
+                expression = f'({expression}) / ({periods})'
+            return expression
         if isinstance(metric, DerivedMetric):
             tree = sqlglot.parse_one(metric.formula, read="duckdb")
             if tree.find(exp.AggFunc) or tree.find(exp.Select) or tree.find(exp.Window):
@@ -421,13 +445,21 @@ class DuckDBEngine(PopulationStages):
         source = self._history_source if window is not None and self._history_source else 'raw'
         expression = f"(SELECT {self._metric(name)} FROM {source} r WHERE {match} AND {condition})"
         if temporal and self.dataset.missing_dates == "unknown":
+            coverage_lo, coverage_hi = lo, 'grid.__de_endpoint_ns'
+            if window is not None:
+                first, last = self._rolling_extent(window, axis=axis, match=match, cohort=cohort)
+                # Partial edge periods are available data, not missing history.
+                # Duration windows have an exclusive lower endpoint.
+                first = f'({first} - 1)' if isinstance(window, DurationWindow) else first
+                coverage_lo = f'greatest(({lo}), {first})'
+                coverage_hi = f'least(grid.__de_endpoint_ns, {last})'
             if isinstance(window, DurationWindow):
                 unit = window.unit[:-1]
                 coverage = f"(SELECT count(DISTINCT date_trunc('{unit}', {_time_sql(observed)})) FROM {source} r WHERE {match} AND {condition})"
-                expected = f"date_diff('{unit}', {_time_sql(f'({lo}) + 1')}, {_time_sql('grid.__de_endpoint_ns')}) + 1"
+                expected = f"date_diff('{unit}', {_time_sql(f'({coverage_lo}) + 1')}, {_time_sql(coverage_hi)}) + 1"
             elif isinstance(window, CalendarWindow) or not intraday:
                 coverage = f"(SELECT count(DISTINCT CAST({_time_sql(observed)} AS DATE)) FROM {source} r WHERE {match} AND {condition})"
-                expected = f"date_diff('day', CAST({_time_sql(lo)} AS DATE), CAST({_time_sql('grid.__de_endpoint_ns')} AS DATE)) + 1"
+                expected = f"date_diff('day', CAST({_time_sql(coverage_lo)} AS DATE), CAST({_time_sql(coverage_hi)} AS DATE)) + 1"
             else:
                 coverage, expected = f"(SELECT count(*) FROM {source} r WHERE {match} AND {condition})", '1'
                 return f"CASE WHEN {coverage} >= 1 THEN {expression} END"
@@ -656,6 +688,24 @@ class DuckDBEngine(PopulationStages):
     def _mean_references(self, spec):
         if spec.grain == 'overall':
             raise ValueError('Mean references require a temporal display grain')
+        # A per-week rolling mean must be compared with weekly source volumes,
+        # even when the author samples its curve at daily/monthly endpoints.
+        grains = {}
+        for name in spec.metrics:
+            metric = self.metrics[name]
+            grain = spec.grain
+            if isinstance(metric, RollingMetric) and metric.aggregation == 'mean':
+                grain = dict(days='daily', weeks='weekly', months='monthly', years='annually')[metric.window.grain]
+            grains.setdefault(grain, []).append(name)
+        if len(grains) > 1 or next(iter(grains)) != spec.grain:
+            from functools import reduce
+            frames = [self._mean_references(replace(spec, grain=grain, metrics=tuple(names)))
+                      for grain, names in grains.items()]
+            if spec.group_by:
+                frame = reduce(lambda a,b: a.join(b,on=list(spec.group_by),how='full',coalesce=True,nulls_equal=True),frames)
+            else:
+                frame = reduce(lambda a,b: a.hstack(b),frames)
+            return frame.select(list(spec.group_by)+list(spec.metrics))
         key = ('time_means', repr(spec), repr(self.metrics))
         def compute():
             self._set_scopes(spec.filters)

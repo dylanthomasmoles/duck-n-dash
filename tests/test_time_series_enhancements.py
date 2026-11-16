@@ -135,7 +135,7 @@ class TimeEnhancementTests(unittest.TestCase):
             self.assertEqual(frame['seconds'][1],6)
             self.assertIsNone(frame['seconds'][3])
             self.assertEqual(frame['minutes'][3],20)
-            self.assertIsNone(frame['minutes2'][3])
+            self.assertEqual(frame['minutes2'][3],20)  # available startup minute, not missing history
             self.assertEqual(frame['calendar'][2],14)
             # The exact instant includes three intersected second buckets, all observed here.
             self.assertEqual(engine.query(QuerySpec(('seconds',),grain='second',start=datetime(2026,11,14),end=datetime(2026,11,14)))['seconds'][0],9)

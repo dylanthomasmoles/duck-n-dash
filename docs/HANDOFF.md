@@ -1,5 +1,101 @@
 # DuckNDash — project handoff
 
+## Memory-safe dashboard batching
+
+Reproduced the reported 8 MiB allocation failure at 482.2/488.2 MiB in a fresh
+process: the combined weekly quotes_rolling/conversion/conversion_rolling query
+exceeds the default 512MB budget, while individual display queries succeed. No
+Streamlit server processes were found during the focused process check; this
+failure does not require process accumulation to reproduce.
+
+Dashboard now falls back from an OOM in an optional combined batch to rendering
+the original display requests. Individual-query errors still propagate. Failed
+batch signatures are cached per engine/session with an entry-count bound, so
+reruns skip the failed optimisation. No global memory default was increased.
+
+Verified all three grouped trading trends plus references against the full
+300,000-row dataset at 512MB using AppTest, including a subsequent rerun. Added
+general fallback/error-propagation tests; all 161 tests pass. Existing engine,
+rolling-mean and dashboard worktree edits were preserved. The trading script
+currently contains unrelated pasted UI text; the integration check constructed
+an equivalent dashboard without importing or modifying that author file.
+
+## Expanding rolling starts and partial edge periods
+
+Verified the reported defects against trading data: coverage checks required all
+days in the full theoretical window, rejecting group startup history and partial
+last weeks. The author's explicit quote null_value=0 then turned those unknowns
+into zero runs/drops. Rolling calendar/duration coverage is now clipped to each
+group's shared observed extent (using the rolling date column and alternate-axis
+cohort constraints). Genuine missing interior dates remain unknown. Scopes and
+metric values do not redefine that extent.
+
+Calendar aggregation="mean" now divides by elapsed calendar periods from the
+first observed group period, capped at N: one, two, three, ... N. History before
+reporting start contributes to both numerator and divisor. Partial edge periods
+count once without extrapolating a partial week's volume. Interior no-activity
+periods count; unknown interior gaps stay unknown. Activity masking still stops
+outputs beyond the last reporting activity, and fill="all" can retain tails.
+This supersedes the fixed-divisor behaviour recorded in the initial build below.
+
+Validation: all 159 tests pass, including six general rolling-mean tests for
+partial first/last weeks, staggered/null groups, unknown interior gaps versus
+no activity, startup durations, history/reporting filters, scopes and references.
+Updated the former duration assertion that treated absent pre-start history as
+unknown. Commands: `.venv/bin/python -m unittest discover -s tests` and
+`.venv/bin/python scripts/benchmark.py --rows 1000000` (million-row checks pass,
+including calendar mean equivalence once full history is available).
+Manual independent SQL weekly counts confirm first/last values for all four
+trading pricing-model groups: initial averages now 1,946 / 570 / 554 / 3,284;
+the two June-ending trial groups retain partial-final-week averages 910.71/930.29
+rather than dropping to zero. No dashboard-specific tests were introduced.
+Existing local source-reload edits and other work were preserved.
+
+## Explicit rolling calendar averages
+
+Corrected trading quote volumes: the original RollingMetric reevaluated COUNT(*)
+over seven weeks, producing a total. RollingMetric now accepts
+aggregation="mean" for additive CalendarWindow sources; source aggregation remains
+the default so rolling conversion keeps its ratio-of-totals semantics. Calendar
+means divide the window result by its configured number of periods. This is a
+fixed-period rate (seven-week total / seven), including partial windows; it does
+not adapt the denominator to observed weeks. Unknown coverage, final null/fill,
+activity boundaries, scopes and pre-reporting history retain existing semantics.
+No filled observations enter the source or intermediate expressions.
+
+The trading series and title explicitly identify average weekly quotes. Mean
+reference lines for these metrics use the window calendar grain, independent of
+display sampling, with matching hover/metadata. Overall references still unwrap
+to source totals. Other metrics retain their existing reference semantics.
+
+Validation: all 156 tests pass via `.venv/bin/python -m unittest discover -s tests`.
+Three new general tests in tests/test_rolling_means.py cover totals versus means,
+fixed denominators, history, activity tails/all overrides, scoped filters,
+derived use, null coverage, reference units/metadata, validation and cache changes.
+The million-row benchmark passes via
+`.venv/bin/python scripts/benchmark.py --rows 1000000`.
+A manual check of all 316 trading group/week rows confirms each defined quote
+average equals the original window total / seven (peak 4,990.14 versus 34,931).
+No dashboard-specific regression tests were added. Preserved the existing local
+source-reload changes in ui.py, test_hot_reload.py and their documentation.
+
+
+## Development source reload fix
+
+Reproduced the reported DuckDB `sales` column-not-found error by retaining a
+session engine while reimporting DuckNDash modules. The retained engine uses old
+class identities and can mistake a new DerivedMetric for a base SQL metric.
+Dashboard now closes/recreates a retained engine when its concrete class differs
+from the currently imported DuckDBEngine. Ordinary reruns still reuse connections
+and caches; applied filters remain in session state.
+
+An isolated AppTest regression covers annotation edits with module reimports,
+derived/rolling metrics, applied filters, old-connection cleanup and subsequent
+normal reuse. All 153 tests pass via
+`uv run --locked python -m unittest discover -s tests`. The exact binder failure
+was reproduced outside Positron; native Positron UI interaction was not tested.
+The author's local trading_dashboard.py edit was preserved.
+
 ## Rolling activity boundaries
 
 At the author's clarification, fill="activity" now masks rolling outputs outside

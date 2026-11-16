@@ -371,9 +371,21 @@ Dashboard(
 ).render()
 ```
 
-`render()` displays filters in the sidebar, a display-selection multiselect, a Refresh data button, and selected plots. Hidden plots do not execute queries. Engine state is retained across reruns in the browser session. Changing dataset definitions or engine options replaces and closes that session's old engine. Changing resolved metrics updates the existing engine and preserves its connection, metadata and caches. Streamlit session cleanup ultimately releases the connection; for deterministic lifetime outside the UI, use the engine context manager.
+`render()` displays filters in the sidebar, a display-selection multiselect, a Refresh data button, and selected plots. Hidden plots do not execute queries. Engine state is retained across reruns in the browser session. Changing dataset definitions or engine options replaces and closes that session's old engine. Changing resolved metrics updates the existing engine and preserves its connection, metadata and caches. If a development source reload replaces DuckNDash's engine class, the retained engine is closed and recreated to avoid mixing old and new model classes; applied widget settings remain in session state. Ordinary reruns continue to reuse the engine. Streamlit session cleanup ultimately releases the connection; for deterministic lifetime outside the UI, use the engine context manager.
 
 ## Validation and production limits
+
+Compatible dashboard requests are batched as an optimisation. If a combined batch
+exhausts DuckDB memory while no individual display requests that entire batch,
+Dashboard falls back to the original display queries. Failed batch definitions
+are remembered in a bounded per-session cache to avoid repeating the failed plan
+on every rerun. Errors from individual display queries still surface normally.
+
+The default engine memory limit is a conservative `512MB`, not a percentage of
+available RAM. Authors can set `Dashboard(..., engine_options={"memory_limit": "2GB"})`
+for a local workload. This is a DuckDB managed-memory budget per session engine,
+not a reservation or a bound on total Python/Plotly/cache/process memory. Account
+for concurrent sessions when choosing a deployment value.
 
 Run `uv run python -m unittest discover -s tests`. Tests cover calendar windows and missing days, group isolation, history before reporting bounds, ratios and null replacement, category ranking/Other, bins, cache invalidation, Plotly figure construction and Streamlit filter/control groups and plot selection.
 
@@ -469,6 +481,37 @@ Filter("premium", "numeric_range", label="Premium")  # paired text inputs
 ```
 
 Changing display grain does not change a rolling metric's calendar grain or window. QuerySpec and XYPlot no longer accept rolling_days/rolling_periods; migrate those settings to named RollingMetric definitions. Clear resets numeric text endpoints to blank; source min/max remain visible as hints.
+
+RollingMetric defaults to `aggregation="source"`: it reevaluates the source SQL
+over the window. A COUNT or SUM therefore gives a rolling total, while a ratio
+retains its ratio-of-totals semantics. To plot average volume per calendar period:
+
+```python
+RollingMetric("quotes", CalendarWindow("weeks", 7), name="quotes_rolling",
+              aggregation="mean", alias="Average weekly quotes · 7 weeks")
+```
+
+`mean` requires an additive source and a CalendarWindow. It divides the source
+window result by available calendar periods: one, then two, up to the configured
+window length. Periods are counted from the group's first observation on the
+window's date column, using shared filters/cohort constraints independently of
+metric scopes. History before reporting bounds contributes to both numerator and
+denominator. Partial edge periods count once; their totals are not extrapolated
+to full weeks. Interior empty periods still count in the denominator, following
+Dataset.missing_dates for unknown versus no activity.
+
+Rolling calendar/duration coverage checks are clipped to the group's first/last
+observations. A partial initial or final week is not missing coverage. Gaps inside
+that observed extent still produce unknown results under missing_dates="unknown".
+Final null replacements and activity masking remain unchanged; fill="activity"
+still prevents trailing values beyond the activity span. Numeric and duration
+windows retain source aggregation only. Automatically generated mean names add
+`_mean`, and cache keys include the aggregation choice.
+
+For this explicit rolling mean, `average_lines="mean"` uses source totals at
+the **window's calendar grain**, so a weekly rate has a weekly reference even
+when sampled daily or monthly. `overall` still returns the unwindowed source
+total. Other rolling metrics retain display-grain source mean references.
 
 `OneWayPlot` supports additional `group_by` dimensions, like `XYPlot`. Each grouping combination produces its own bar and line traces on a shared category/bin axis. See grouped comparisons below.
 

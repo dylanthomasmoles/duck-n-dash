@@ -18,7 +18,8 @@ def build_dashboard(data_dir=DATA_DIR):
         dnd.DerivedMetric("conversion", "sales / NULLIF(quotes, 0)", "Conversion", ".1%"),
         dnd.Metric("gwp", "SUM(written_premium)", "Written premium (£)", ",.0f", additive=True),
         dnd.DerivedMetric("average_premium", "gwp / NULLIF(sales, 0)", "Premium per sale (£)", ",.2f"),
-        dnd.RollingMetric("quotes", CalendarWindow(grain='weeks', periods=7), name='quotes_rolling'),
+        dnd.RollingMetric("quotes", CalendarWindow(grain='weeks', periods=7), name='quotes_rolling',
+                          aggregation='mean', alias='Quotes per week · 7-week rolling average'),
         dnd.RollingMetric("conversion", CalendarWindow(grain='weeks', periods=7), name='conversion_rolling')
     )
     grain = dnd.Control("grain", "selectbox", "weekly", label="Trend grain",
@@ -38,7 +39,7 @@ def build_dashboard(data_dir=DATA_DIR):
                 dnd.KPICard("Premium per sale", "average_premium"),
             ), max_columns=3),
             dnd.PlotGroup("Trading examples", (
-                dnd.TimeSeriesPlot("Quote volumes", y="quotes_rolling", grain=grain, group_by='pricing_model', average_lines="mean"),
+                dnd.TimeSeriesPlot("Average weekly quotes (7-week rolling)", y="quotes_rolling", grain=grain, group_by='pricing_model', average_lines="mean"),
                 dnd.TimeSeriesPlot("Conversion", y="conversion", grain=grain, group_by='pricing_model', average_lines="overall",
                                    annotations=(dnd.DateAnnotation("2026-04-01", "Rural flock demand shift"),)),
                 dnd.TimeSeriesPlot("Rolling Conversion", y="conversion_rolling", grain=grain, group_by='pricing_model',
