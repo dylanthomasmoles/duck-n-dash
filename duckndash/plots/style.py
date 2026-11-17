@@ -3,6 +3,9 @@ from dataclasses import dataclass, field
 from math import isfinite, log10
 from typing import Mapping
 
+from ..theme import ThemeColour, resolve_colour
+from ..models import RollingMetric
+
 import plotly.graph_objects as go
 from plotly.colors import get_colorscale, validate_colorscale
 
@@ -22,19 +25,19 @@ def _palette(value):
         if isinstance(value, str) or not value:
             raise ValueError('palette must be a nonempty sequence of colours')
         for colour in value:
-            go.scatter.Line(color=colour)
+            go.scatter.Line(color=resolve_colour(colour))
 
 
 @dataclass
 class LineStyle:
-    colour: str | None = None
+    colour: str | ThemeColour | None = None
     dash: str | None = None
     width: float | None = None
     shape: str | None = None
 
     def __post_init__(self):
         _positive(self.width, 'line width')
-        go.scatter.Line(color=self.colour, dash=self.dash, width=self.width, shape=self.shape)
+        go.scatter.Line(color=resolve_colour(self.colour), dash=self.dash, width=self.width, shape=self.shape)
 
 
 @dataclass
@@ -54,7 +57,7 @@ class SeriesStyle:
     source: str | tuple | None = None
     group: Mapping | None = None
     role: str | None = None
-    colour: str | None = None
+    colour: str | ThemeColour | None = None
     line: LineStyle | None = None
     marker: MarkerStyle | None = None
     label: str | None = None
@@ -69,7 +72,7 @@ class SeriesStyle:
         if self.group is not None and not isinstance(self.group, Mapping):
             raise TypeError('group must be a mapping')
         if self.colour is not None:
-            go.scatter.Line(color=self.colour)
+            go.scatter.Line(color=resolve_colour(self.colour))
         if self.line is not None and not isinstance(self.line, LineStyle):
             raise TypeError('line must be LineStyle')
         if self.marker is not None and not isinstance(self.marker, MarkerStyle):
@@ -95,7 +98,7 @@ class AxisStyle:
 
 @dataclass
 class PlotStyle:
-    palette: tuple[str, ...] | None = None
+    palette: tuple[str | ThemeColour, ...] | None = None
     series: tuple[SeriesStyle, ...] = ()
     line: LineStyle = field(default_factory=LineStyle)
     marker: MarkerStyle = field(default_factory=MarkerStyle)
@@ -147,6 +150,7 @@ class HeatmapStyle:
 
 
 def _colour(trace, colour):
+    colour = resolve_colour(colour)
     if trace.type == 'scatter':
         trace.line.color = colour
         trace.marker.color = colour
@@ -161,7 +165,7 @@ def _trace_style(trace, line=None, marker=None):
     if line:
         if line.colour is not None:
             _colour(trace, line.colour)
-        trace.line.update({k: v for k, v in dict(color=line.colour, dash=line.dash, width=line.width, shape=line.shape).items() if v is not None})
+        trace.line.update({k: v for k, v in dict(color=resolve_colour(line.colour), dash=line.dash, width=line.width, shape=line.shape).items() if v is not None})
     if marker:
         if marker.size is not None:
             trace.marker.size = marker.size
@@ -229,6 +233,12 @@ def finish(plot, figure, metrics=None):
         if not isinstance(height, int) or height < 10:
             raise ValueError('height must be an integer of at least 10 pixels')
         figure.layout.height = height
+    # Metric defaults precede all author styling and exclude reference traces.
+    for trace in figure.data:
+        meta = trace.meta or {}
+        if (trace.type == 'scatter' and meta.get('role') == 'metric'
+                and isinstance((metrics or {}).get(meta.get('metric')), RollingMetric)):
+            trace.line.shape = 'spline'
     style = getattr(plot, 'style', None)
     if style:
         links = {}

@@ -151,6 +151,73 @@ class PlotStyleTests(unittest.TestCase):
         fig = plot.figure_from_data(pl.DataFrame(dict(x=[1], y=[2])))
         self.assertIsNone(fig.data[0].texttemplate)
 
+    def test_theme_colours_resolve_per_figure_and_survive_filtering(self):
+        from unittest.mock import patch
+        import plotly.io as pio
+        style = d.PlotStyle(series=(d.SeriesStyle(group={'group': 'second'}, colour=d.ThemeColour(1)),))
+        plot = self.bars(style=style)
+        for streamlit in (False, True):
+            with patch('duckndash.theme._in_streamlit', return_value=streamlit):
+                template = 'streamlit' if streamlit else 'plotly'
+                expected = pio.templates[template].layout.colorway[1]
+                for frame in (self.frame(), self.frame().filter(pl.col('group') == 'second')):
+                    trace = next(t for t in plot.figure_from_data(frame, self.metrics).data if t.meta['group']['group'] == 'second')
+                    self.assertEqual(trace.marker.color, expected)
+                line = d.LinePlot('line', 'x', 'y', style=d.PlotStyle(line=d.LineStyle(colour=d.ThemeColour(1))))
+                fig = line.figure_from_data(pl.DataFrame(dict(x=[1], y=[2])))
+                self.assertEqual(fig.data[0].line.color, expected)
+                self.assertEqual(fig.data[0].marker.color, expected)
+                plot.style = d.PlotStyle(palette=(d.ThemeColour(1), '#123456'))
+                fig = plot.figure_from_data(self.frame(), self.metrics)
+                self.assertEqual(fig.data[0].marker.color, expected)
+                self.assertEqual(fig.data[1].marker.color, '#123456')
+                plot.style = style
+        self.assertEqual(style.series[0].colour, d.ThemeColour(1))
+        for index in (-1, True, 1.5):
+            with self.assertRaises(ValueError):
+                d.ThemeColour(index)
+
+    def test_theme_neutrals_and_linked_reference_colours(self):
+        from unittest.mock import patch
+        from streamlit.elements.lib.streamlit_plotly_theme import FADED_TEXT_05
+        from duckndash.theme import neutral_color, series_color
+        with patch('duckndash.theme._in_streamlit', return_value=True):
+            self.assertEqual(neutral_color(), FADED_TEXT_05)
+            primary = go.Scatter(y=[1], legendgroup='a', meta=dict(role='metric', metric='value'))
+            reference = go.Scatter(y=[2], legendgroup='a', meta=dict(role='reference', metric='value'))
+            plot = SimpleNamespace(style=d.PlotStyle(series=(d.SeriesStyle(role='metric', colour=d.ThemeColour(2)),)), customise=None)
+            fig = finish(plot, go.Figure([primary, reference]))
+            self.assertEqual(fig.data[0].line.color, series_color(2))
+            self.assertEqual(fig.data[1].line.color, series_color(2))
+            self.assertEqual(fig.data[1].textfont.color, series_color(2))
+            plot.customise = lambda fig: fig.update_traces(line_color='#abcdef')
+            fig = finish(plot, go.Figure([primary, reference]))
+            self.assertEqual(fig.data[0].line.color, '#abcdef')
+
+    def test_rolling_spline_default_and_overrides(self):
+        metrics = {
+            'value': d.Metric('value', 'SUM(value)'),
+            'rolling': d.RollingMetric('value', d.NumericWindow(2), name='rolling'),
+        }
+        frame = pl.DataFrame(dict(x=[1, 2, 3], value=[2., 4., 6.], rolling=[2., 3., 5.]))
+        plot = d.XYPlot('trend', 'x', ('value', 'rolling'))
+        fig = plot.figure_from_data(frame, metrics)
+        self.assertIsNone(fig.data[0].line.shape)
+        self.assertEqual(fig.data[1].line.shape, 'spline')
+        self.assertFalse(fig.data[1].connectgaps)
+        self.assertEqual(list(fig.data[1].y), [2., 3., 5.])
+        plot.style = d.PlotStyle(line=d.LineStyle(width=3))
+        self.assertEqual(plot.figure_from_data(frame, metrics).data[1].line.shape, 'spline')
+        plot.style = d.PlotStyle(line=d.LineStyle(shape='linear'))
+        self.assertEqual(plot.figure_from_data(frame, metrics).data[1].line.shape, 'linear')
+        plot.style = d.PlotStyle(series=(d.SeriesStyle(metric='rolling', line=d.LineStyle(shape='hv')),))
+        self.assertEqual(plot.figure_from_data(frame, metrics).data[1].line.shape, 'hv')
+        plot.customise = lambda fig: fig.update_traces(line_shape='linear')
+        self.assertEqual(plot.figure_from_data(frame, metrics).data[1].line.shape, 'linear')
+        reference = go.Scatter(y=[3], meta=dict(role='reference', metric='rolling'))
+        fig = finish(SimpleNamespace(customise=None), go.Figure(reference), metrics)
+        self.assertIsNone(fig.data[0].line.shape)
+
 
 class BuiltinStyleTests(unittest.TestCase):
     def test_all_builders_and_render_apply_options_once(self):

@@ -9,7 +9,7 @@ from plotly.subplots import make_subplots
 
 from ..models import (BinSpec, Control, DateAnnotation, DatetimeAnnotation,
                       Predicate, QuerySpec, time_bound_ns, ns_iso, reference_modes, RollingMetric, CalendarWindow, DurationWindow)
-from ..theme import series_color, trace_meta
+from ..theme import series_color, trace_meta, neutral_color
 from .base import (BasePlot, _metric_names, _layout, _group_columns, _group_label,
                    _grouped_frames, _ordered_groups)
 
@@ -182,9 +182,9 @@ class TimeSeriesPlot(BasePlot):
             for coordinate, labels in combined.items():
                 at = ns_iso(coordinate)
                 figure.add_shape(type='line', x0=at, x1=at, y0=0, y1=1,
-                                 xref='x', yref='paper', line=dict(color='#808080', dash='dash'))
+                                 xref='x', yref='paper', line=dict(color=neutral_color(), dash='dash'))
                 figure.add_annotation(x=at, y=1.04, xref='x', yref='paper', text='<br>'.join(labels),
-                                      showarrow=False, font=dict(color='#808080'))
+                                      showarrow=False, font=dict(color=neutral_color()))
             figure.update_xaxes(range=[ns_iso(min(bounds[0], time_bound_ns(frame[x].min()))),
                                        ns_iso(max(bounds[1], time_bound_ns(frame[x].max())))])
         if self.annotations or self.average_lines:
@@ -305,7 +305,7 @@ class OneWayPlot(BasePlot):
             if len(pooled) != len(pooled_rows):
                 raise ValueError("bar_frame must have one row per category")
             fig.add_trace(go.Bar(x=keys, y=[pooled.get(category) for category in categories],
-                                name=f"{bar.label} · Overall", opacity=.35, marker_color="#808080",
+                                name=f"{bar.label} · Overall", opacity=.35, marker_color=neutral_color(),
                                 meta=trace_meta('exposure',metric=self.bar,source=self.x),
                                 legendgroup="overall", offsetgroup="overall", customdata=x,
                                 hovertemplate="%{customdata}<br>%{y" +

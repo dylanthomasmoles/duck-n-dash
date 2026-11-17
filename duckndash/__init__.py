@@ -31,3 +31,7 @@ from .plots.style import (
 )
 
 __all__ += ['PlotStyle', 'LineStyle', 'MarkerStyle', 'SeriesStyle', 'AxisStyle', 'HeatmapStyle']
+
+from .theme import ThemeColour
+
+__all__ += ["ThemeColour"]

@@ -61,7 +61,7 @@ All reading, filtering, binning and aggregation run in DuckDB. Polars holds fina
 
 For sales-only selections that preserve all quote denominators, see [scoped filters and derived metrics](docs/dashboard-engine.md#scoped-filters-and-derivedmetric-sales-selection-with-all-quotes).
 
-For scatter, line and spline styling, see [customise examples](docs/dashboard-engine.md#plot-styling-with-customise).
+For colours, lines and splines, axes, legends, value labels, and heatmaps, see the [plot styling examples](docs/plot-styling.md).
 
 ## Container
 

@@ -1570,6 +1570,10 @@ is useful for raw-column plots; `group` is a partial mapping of column names to
 values. No matching fields means all traces. Overrides include `colour`, `line`,
 `marker`, and `label`. Later matching rules win. Explicit colour mappings remain
 stable when filtering removes other groups; palettes alone follow series order.
+Rolling metric lines default to `shape="spline"`; ordinary metric lines keep
+straight connections. This changes interpolation only, preserves gaps and plotted
+values, and leaves reference lines straight. Override with
+`PlotStyle(line=LineStyle(shape="linear"))` or a matching `SeriesStyle` rule.
 Global styles apply to primary traces. Auxiliary traces retain their styling
 unless explicitly targeted, with linked reference lines, one-way bars, and
 marginal boxes following primary colours. Average references remain straight
@@ -1648,6 +1652,32 @@ The previous forms have been removed without compatibility aliases.
 | `bar_labels=BarLabels("inside_top")` | `bar_labels="inside_top"` |
 | `SeriesStyle(SeriesSelector(metric="m"), ...)` | `SeriesStyle(metric="m", ...)` |
 | `HeatmapStyle(show_values=True)` | Plot argument `show_values=True` |
+
+### Streamlit themes and stable theme colours
+
+Omit explicit palettes and colours to inherit Streamlit's chart theme. Widths,
+line shapes, marker sizes, and labels can be customized independently. For a
+stable group colour that still adapts to the theme, reference a palette position:
+
+```python
+style = dnd.PlotStyle(
+    line=dnd.LineStyle(width=2, shape="spline"),
+    series=(
+        dnd.SeriesStyle(group={"channel": "Direct"}, colour=dnd.ThemeColour(0)),
+        dnd.SeriesStyle(group={"channel": "Broker"}, colour=dnd.ThemeColour(1)),
+    ),
+)
+```
+
+`ThemeColour` uses zero-based, nonnegative integer positions and wraps around
+when the index exceeds the palette length. It resolves when building each figure,
+so the same style can be reused across themes and filtering cannot change its
+assigned palette slot. It is supported in `SeriesStyle.colour`, `LineStyle.colour`,
+and `PlotStyle.palette`; for example `palette=(dnd.ThemeColour(2), "#f97316")`.
+Explicit CSS colours remain fixed overrides. Outside Streamlit, positions use the
+native Plotly fallback palette. Streamlit resolves its palette and neutral tokens
+in the browser for light/dark mode. Heatmap colour scales remain independently
+configurable through `HeatmapStyle`.
 
 ### The customise escape hatch
 

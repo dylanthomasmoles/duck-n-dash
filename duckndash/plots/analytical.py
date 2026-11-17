@@ -8,7 +8,7 @@ import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 
 from ..models import BinSpec, Predicate
-from ..theme import series_color, trace_meta
+from ..theme import series_color, trace_meta, neutral_color
 from .base import BasePlot, _layout, _metric_names
 
 
@@ -144,7 +144,7 @@ class DoubleLiftPlot(BasePlot):
         exposure_label = 'Exposure' if self.exposure is not None else 'Rows'
         figure.add_trace(go.Bar(
             x=frame['bucket'], y=frame['exposure'], name=exposure_label,
-            marker_color='#808080', opacity=.35, customdata=context,
+            marker_color=neutral_color(), opacity=.35, customdata=context,
             meta=trace_meta('exposure',source=self.exposure),
             hovertemplate='Bucket %{x}<br>Score: %{customdata[0]}–%{customdata[1]}'
                 '<br>Rows: %{customdata[2]}<br>Exposure: %{y}<extra>%{fullData.name}</extra>',
@@ -226,7 +226,7 @@ class ROCPlot(BasePlot):
                 line=dict(color=series_color(len(figure.data))),meta=trace_meta('roc',source=prediction),
                 customdata=data.select('threshold','true_positive_weight','false_positive_weight').rows(),
                 hovertemplate='FPR %{x:.4f}<br>TPR %{y:.4f}<br>Threshold %{customdata[0]}<extra>%{fullData.name}</extra>')
-        figure.add_scatter(x=[0,1],y=[0,1],mode='lines',name='Chance',line=dict(color='#808080',dash='dash'),
+        figure.add_scatter(x=[0,1],y=[0,1],mode='lines',name='Chance',line=dict(color=neutral_color(),dash='dash'),
                            meta=trace_meta('chance'))
         figure.update_xaxes(title='False positive rate',range=[0,1])
         figure.update_yaxes(title='True positive rate',range=[0,1])
