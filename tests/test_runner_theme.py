@@ -74,13 +74,13 @@ class ThemeTests(unittest.TestCase):
         self.temp=tempfile.TemporaryDirectory();self.path=Path(self.temp.name)/'facts.parquet'
         pl.DataFrame({'day':[__import__('datetime').date(2026,1,1)]*4,'g':['A','A','B','B'],
             'x':[1.,2.,3.,4.],'y':[0.,1.,0.,1.],'p':[.1,.8,.2,.9]}).write_parquet(self.path)
-        self.engine=d.DuckDBEngine(d.Dataset(str(self.path),time_column='day'),(d.metrics.Count('rows'),d.metrics.Mean('mean','x')))
+        self.engine=d.DuckDBEngine(d.Dataset(str(self.path)),(d.metrics.Count('rows'),d.metrics.Mean('mean','x')))
 
     def tearDown(self): self.engine.close();self.temp.cleanup()
 
     def test_native_fallback_and_coordinated_metadata(self):
         with patch('duckndash.theme._in_streamlit',return_value=False):
-            plot=d.TimeSeriesPlot('Reference',y='mean',group_by='g',average_lines=True)
+            plot=d.TimeSeriesPlot('Reference',y='mean',group_by='g',average_lines=True, x='day')
             figure=plot.figure(self.engine)
             primary=[t for t in figure.data if t.meta['role']=='metric']
             reference=[t for t in figure.data if t.meta['role']=='reference']

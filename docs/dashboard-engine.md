@@ -33,7 +33,6 @@ from duckndash import (
 
 source = Dataset(
     "data/quotes.parquet",  # a local path, glob, or tuple of paths/globs
-    time_column="date",
 )
 metrics = (
     Metric("quotes", "SUM(quotes)", alias="Quotes", format=",.0f", null_value=0),
@@ -45,6 +44,10 @@ metrics = (
 
 ## Dataset: declare the analytical input
 
+Dataset has no time-column preference. Every temporal plot/query supplies `x`;
+overall queries restrict dates with explicit range predicates. See
+[explicit axes and migration](explicit-time-axes.md).
+
 Use `Dataset` for one prepared dataset. Pass multiple Parquet files or a glob for partitioned snapshots; files are combined by column name. Preparation SQL can project, derive, join or reshape data before any dashboard filters apply. Its input view is called `source` and its output becomes `prepared`.
 
 ```python
@@ -54,7 +57,6 @@ source = Dataset(
         SELECT *, CASE WHEN age < 30 THEN 'Under 30' ELSE '30+' END AS age_band
         FROM source
     """,
-    time_column="date",
 )
 print(source.schema())   # column → DuckDB type; opens a short-lived connection
 print(source.version())  # resolved file paths, sizes and nanosecond modification times
@@ -97,14 +99,14 @@ query = QuerySpec(
     filters=(Predicate("channel", "in", ("Direct", "Broker")),),
     start=date(2026, 2, 1),
     end=date(2026, 4, 30),
-)
+ x="date")
 with DuckDBEngine(source, metrics) as engine:
     result = engine.query(query)  # polars.DataFrame
     debug = engine.explain(query)
     print(debug["sql"], debug["parameters"], debug["plan"])
 ```
 
-- `x` defaults to `Dataset.time_column` for time queries. For non-time x aggregation, set `x` and leave `grain="overall"`.
+- Temporal queries require an explicit nonempty `x`; there is no dataset fallback. For non-time x aggregation, set `x` and leave `grain="overall"`. Overall queries reject start/end; use an explicit date-column range Predicate instead.
 - Grains: `second`, `minute`, `hourly`, `daily`, `weekly`, `monthly`, `annually`, `overall`. Weeks start Monday; months and years use calendar boundaries.
 - `overall` with no x/grouping returns one aggregate row. With `group_by`, it returns one row per combination.
 - Predicates support `eq`, `in`, and inclusive `range` pairs. A `None` value disables a predicate. An empty `in` selection matches nothing. Null categories are not included in automatic filter choices.
@@ -146,16 +148,16 @@ Periods must be positive integers. Windows include the current calendar period p
 
 The plot's display grain is independent: a seven-day metric stays seven days when displayed weekly. Points are evaluated at display-period end, capped by the reporting endpoint, with period-start x labels. Unlike a raw metric's partial first reporting bucket, a rolling metric may use historical rows before the reporting start—even with a one-period window.
 
-`column` defaults to the plot's x column, falling back through that plot to Dataset.time_column. It must be a date/timestamp. For alternate date definitions:
+`column` defaults to the plot/query's explicit x column. It must be a date/timestamp. For alternate date definitions:
 
 ```python
 RollingMetric("quotes", CalendarWindow(column="quote_date"), name="quotes_7d")
 RollingMetric("sales", CalendarWindow(grain="months", column="inception_date"), name="inceptions_3m")
 ```
 
-All date columns may coexist in the dataset; Dataset.time_column is only a default. Alternate columns determine window membership, while the plot's x/reporting range determines evaluation dates. Null window dates do not contribute. Shared filters on other columns remain population filters. A shared range filter on the display date axis acts as reporting bounds for same-axis windows (preserving history), and as a quote-cohort constraint for windows on a different date column. Thus a shared quote-date filter still restricts inception-date metrics to those quotes. Explicit QuerySpec start/end are display bounds, not a cohort filter. To plot inception activity without a quote cohort, use inception_date as x or leave quote-date filters unrestricted.
+All date columns may coexist in the dataset; each plot/query explicitly selects its axis. Alternate columns determine window membership, while the plot's x/reporting range determines evaluation dates. Null window dates do not contribute. Shared filters on other columns remain population filters. A shared range filter on the display date axis acts as reporting bounds for same-axis windows (preserving history), and as a quote-cohort constraint for windows on a different date column. Thus a shared quote-date filter still restricts inception-date metrics to those quotes. Explicit QuerySpec start/end are display bounds, not a cohort filter. To plot inception activity without a quote cohort, use inception_date as x or leave quote-date filters unrestricted.
 
-The axis is completed at its display grain. Unknown-date semantics require an observation on every calendar day in the relevant window, per group; no-activity semantics treat absent dates as no observations. Undefined ratios remain null unless configured otherwise.
+The axis is completed at its display grain. Missing periods start as NULL and follow explicit metric replacement policies; there are no daily coverage checks. Undefined ratios remain null unless configured otherwise.
 
 ### NumericWindow
 
@@ -443,7 +445,7 @@ with DuckDBEngine(source, metrics) as engine:
     frame = engine.query(QuerySpec(
         ("quotes", "sales", "conversion"), grain="daily",
         filters=(selected,),
-    ))
+     x="date"))
 ```
 
 Scopes are implemented as aggregate FILTER predicates with bound values; no source rows are removed by them. Existing FILTER clauses in base formulas are intersected with the scope. Scoped base formulas must be aggregate expressions without subqueries/windows. Derived dependencies expand before rolling and Other aggregation, preserving the correct denominator. Final null replacements on dependencies are not substituted into derived calculations: use COALESCE inside a base formula when zero is part of the metric definition, as in the sales example.
@@ -502,7 +504,7 @@ Every plot in a Dashboard must have a unique, nonempty `name`, across all plot t
 ```python
 TimeSeriesPlot(
     name="Weekly NIPQ by product",
-    x="date",                         # source column; defaults to Dataset.time_column
+    x="date",                         # required source column; no dataset default
     y=("nipq", "planned_nipq"),         # registered metric names; a single string also works
     grain="weekly",
     group_by=("product",),
@@ -626,7 +628,7 @@ period = Control("rolling_days", "number", 7, label="Rolling days")
 grain = Control("display_grain", "selectbox", "daily",
                 options=("daily", "weekly", "monthly"))
 smoothed = RollingMetric(nipq, CalendarWindow(periods=period), name="nipq_rolling")
-trend = TimeSeriesPlot("NIPQ", y=("nipq", "nipq_rolling"), grain=grain)
+trend = TimeSeriesPlot("NIPQ", y=("nipq", "nipq_rolling"), grain=grain, x="date")
 
 Dashboard(
     "Trading", source, metrics=(nipq, smoothed), plots=(trend,),
@@ -707,8 +709,8 @@ Dashboard(
     "Trading", source, metrics,
     plots=(
         PlotGroup("Trends", (
-            TimeSeriesPlot("Quote trend", y="quotes"),
-            TimeSeriesPlot("NIPQ trend", y="nipq"),
+            TimeSeriesPlot("Quote trend", y="quotes", x="date"),
+            TimeSeriesPlot("NIPQ trend", y="nipq", x="date"),
         ), max_columns=2),
         OneWayPlot("Product overview", x="product", bar="quotes", y="nipq"),
         PlotGroup("Factors", (
@@ -932,7 +934,7 @@ resolved metric definitions, axis settings and filters.
 ```python
 DataTable("Weekly trading", query=QuerySpec(
     ("quotes", "nipq"), grain="weekly", group_by=("product",),
-))
+ x="date"))
 DataTable.from_plot("Rolling values", rolling_trend)
 ```
 
@@ -1096,10 +1098,10 @@ the axis. There are no shaded periods or point callouts. customise runs last.
 ### Aggregate reference lines
 
 ```python
-TimeSeriesPlot("Weekly volume", y="quotes", grain="weekly", average_lines="mean")
-TimeSeriesPlot("Conversion", y="conversion", grain="weekly", average_lines="overall")
+TimeSeriesPlot("Weekly volume", y="quotes", grain="weekly", average_lines="mean", x="date")
+TimeSeriesPlot("Conversion", y="conversion", grain="weekly", average_lines="overall", x="date")
 TimeSeriesPlot("Mixed", y=("quotes", "conversion"), grain="monthly",
-               average_lines={"quotes": "mean", "conversion": "overall"})
+               average_lines={"quotes": "mean", "conversion": "overall"}, x="date")
 ```
 
 `average_lines=False` disables references. `True` remains an alias for `"overall"`.
@@ -1515,3 +1517,91 @@ Open the two localhost ports. Alternatively copy one example to the project's
 .streamlit/config.toml and run a starter normally. Streamlit owns configuration
 loading, so a multipage app shares its process theme; separate pages are not
 promised independent themes.
+
+## Typed plot customization
+
+Every built-in plot accepts keyword-only `style=PlotStyle(...)`. Omit it to keep
+existing theme defaults. These settings change presentation only; they do not
+change queries, aggregation, filtering, or table exports. `customise(fig)` still
+runs once, after the complete figure and all typed settings are applied.
+
+```python
+from duckndash import (
+    BarPlot, BarLabels, StackTotals, PlotStyle, LineStyle, MarkerStyle,
+    SeriesStyle, SeriesSelector, AxisStyle, LegendStyle,
+    TimeSeriesPlot, PointLabels, HeatmapPlot, HeatmapStyle, BinSpec,
+)
+
+style = PlotStyle(
+    palette=("#2563eb", "#f97316"),
+    series=(SeriesStyle(SeriesSelector(group={"channel": "Direct"}),
+                        colour="#2563eb", label="Direct sales"),),
+    line=LineStyle(width=2, dash="solid"),
+    marker=MarkerStyle(show=True, size=5),
+    y_axis=AxisStyle(label="Revenue"),
+    legend=LegendStyle(position="top"),
+    height=450,
+)
+
+bars = BarPlot("Revenue", x="product", y="revenue", group_by="channel",
+               style=style, bar_labels=BarLabels("inside_center"))
+stacked = BarPlot("Revenue breakdown", x="product", y="revenue",
+                  group_by="channel", stacked=True,
+                  bar_labels=BarLabels(), stack_totals=StackTotals())
+trend = TimeSeriesPlot("Revenue trend", x="date", y="revenue",
+                       style=style, point_labels=PointLabels())
+heatmap = HeatmapPlot("Conversion", x="age", y="channel", z="conversion",
+                      x_bins=BinSpec(n=10), y_levels=("Direct", "Broker"),
+                      heatmap_style=HeatmapStyle(show_scale=True, palette="RdBu",
+                                                bounds=(0, 1), midpoint=.2,
+                                                show_values=True))
+```
+
+`PlotStyle` accepts `palette`, `series`, `line`, `marker`, `legend`, `x_axis`,
+`y_axis`, `secondary_y_axis`, and `height`. `LineStyle` accepts `colour`, Plotly
+`dash` styles, and positive `width`. `MarkerStyle` accepts `show` and positive
+`size`. `AxisStyle` accepts `label`, `bounds=(low, high)`, `log=True`, and
+`tick_angle`; number formats continue to come from metrics. Bounds are data
+values even for logarithmic axes. Use `label=""` to hide an axis title.
+Secondary-axis settings require a plot with an overlaid secondary y axis.
+`LegendStyle` accepts `show` and `position="top"`, `"bottom"`, `"left"`, or
+`"right"`. Histogram marginal axes retain their existing subplot layout;
+shared axis options address the primary axes.
+
+A `SeriesSelector` matches any supplied `metric`, `source`, `group`, and `role`
+against trace metadata. `group` is a mapping of column names to values; partial
+mappings are supported. An empty selector matches every trace. `SeriesStyle`
+accepts `colour`, `line`, `marker`, and `label`. Explicit mappings stay stable
+when filtering removes other groups; palettes alone retain trace-order
+assignment. Precedence is defaults, global settings, matching series rules in
+declaration order, then `customise`. Auxiliary reference/chance/exposure traces
+retain their neutral styles unless targeted; linked average lines, one-way bars,
+and histogram marginal boxes follow explicitly assigned primary colours.
+
+Value labels are disabled by default. `BarLabels` supports `inside_top` (the
+default when enabled), `inside_bottom`, `inside_center`, and `outside`. Available
+on bar, one-way, histogram, and double-lift plots. Inside labels use horizontal
+12 px text and hide when the bar is too short or narrow; hover remains available.
+For negative bars, top means the value end and bottom means the baseline end.
+Outside labels need room outside the bar, rather than inside its height.
+
+Stacked bars require inside segment labels. `BarPlot(..., stacked=True,
+stack_totals=StackTotals())` adds outside totals, summing the displayed segments;
+positive and negative stacks have separate totals. This is an arithmetic sum,
+including for metrics that are not inherently additive. Outside labels preserve
+explicit axis bounds; dense labels can overlap, and stack totals do not recompute
+when traces are toggled in the browser legend.
+
+`PointLabels()` displays the plotted y value above each primary point on XY,
+time-series, scatter, line, one-way, double-lift, and ROC plots. It does not force
+markers on or label reference/chance lines. Labels inherit metric formats;
+raw-column and derived distribution values use Plotly numeric defaults. Missing
+and non-finite values have no labels. Point-label collision avoidance is not
+provided.
+
+`HeatmapStyle` accepts `show_scale`, a named Plotly `palette` or sequence of
+colours, `bounds`, `midpoint`, and `show_values`. Omitted settings preserve the
+existing colour bar and palette. When both bounds and midpoint are supplied,
+the centre colour is positioned at that data value. A midpoint without an
+explicit palette uses `RdBu`. Cell labels inherit the z metric format and omit
+missing cells. These options are static author settings, not dashboard Controls.

@@ -46,7 +46,7 @@ from duckndash import (
 
 Dashboard(
     "Trading",
-    Dataset("data/quotes.parquet", time_column="date"),
+    Dataset("data/quotes.parquet"),
     metrics=(
         Metric("nipq", "SUM(net_income) / NULLIF(SUM(quotes), 0)",
                alias="Net income per quote", format=".2f"),
@@ -96,8 +96,8 @@ from duckndash import PlotGroup, TimeSeriesPlot, OneWayPlot
 
 plots = (
     PlotGroup("Trading", (
-        TimeSeriesPlot("Quotes", y="quotes"),
-        TimeSeriesPlot("Income", y="income"),
+        TimeSeriesPlot("Quotes", y="quotes", x="date"),
+        TimeSeriesPlot("Income", y="income", x="date"),
         OneWayPlot("Product", x="product", bar="quotes"),
     ), max_columns=2),
 )
@@ -141,7 +141,7 @@ from duckndash import HeatmapPlot, DataTable, ScenarioTable, KPICard, DoubleLift
 # Each display works standalone or inside PlotGroup.
 HeatmapPlot("NIPQ by age and channel", x="age", y="channel", z="nipq",
             x_bins=BinSpec(n=5), rank_by="quotes", hover_metrics=("quotes",))
-DataTable("Weekly trading", query=QuerySpec(("quotes", "nipq"), grain="weekly"))
+DataTable("Weekly trading", query=QuerySpec(("quotes", "nipq"), grain="weekly", x="date"))
 DataTable.from_plot("Rolling values", rolling_trend)
 ScenarioTable("Models versus base", scenario_column="rating_version", base="current",
               metrics=("quotes", "nipq"), group_by="product")
@@ -164,6 +164,11 @@ are illustrative preparation-SQL columns. The separate Duck and Cover suite belo
 is now available, with standalone dashboard starters described below.
 
 ## Time-series enhancements
+
+Time axes are explicit: use `TimeSeriesPlot(..., x="date")` or
+`QuerySpec(..., x="date", grain="weekly")`. Dataset has no `time_column`.
+For overall totals, use a range Predicate on the intended date column rather
+than QuerySpec start/end. See [the migration guide](docs/explicit-time-axes.md).
 
 `RollingMetric` averages period metric values with SQL `AVG`: zeros count,
 NULLs are ignored, and all-NULL windows remain NULL. A seven-week window uses
@@ -301,7 +306,7 @@ uv sync --locked
 On 12 November 2026, the local environment was rebuilt because its interpreter
 under `/tmp/pricing-python` had lost its standard library. The repaired `.venv`
 uses uv's persistent managed Python 3.12.12. No dependency or lockfile changes
-were needed. The current suite has 163 tests with the optional generation group
+were needed. The current suite has 168 tests with the optional generation group
 enabled, including ten data-generation tests. Tests cover general functionality
 using controlled fixtures; the four dataset dashboards are flexible author
 examples, and their plot selections, widget keys and output shapes are not test

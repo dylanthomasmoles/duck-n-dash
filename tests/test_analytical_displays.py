@@ -32,7 +32,7 @@ class AnalyticalDisplayTests(unittest.TestCase):
             'sales': [1, 9, 1, 8, 1, 0, 2, 3],
             'income': [20., 60., 5., 10., 2., 3., 4., 6.],
         }).write_parquet(self.path)
-        self.dataset = Dataset(str(self.path), time_column='date')
+        self.dataset = Dataset(str(self.path))
         self.metrics = (Metric('quotes', 'SUM(quotes)', 'Quotes', ',.0f', null_value=0),
                         Metric('income', 'SUM(income)', 'Income', '.2f'),
                         Metric('sales', 'COALESCE(SUM(sales),0)', scope='sold'),
@@ -104,7 +104,7 @@ class AnalyticalDisplayTests(unittest.TestCase):
             self.assertEqual(compute.call_count, 2)
 
     def test_plot_data_access_equivalence_and_primary_only(self):
-        plots = (XYPlot('XY', 'age', 'quotes'), TimeSeriesPlot('Time', y='quotes'),
+        plots = (XYPlot('XY', 'age', 'quotes'), TimeSeriesPlot('Time', y='quotes', x='date'),
                  OneWayPlot('OW', 'x', 'quotes', y='conversion', group_by='y', shared_bars=True),
                  BarPlot('Bar', 'x', 'quotes'), HistogramPlot('H', 'age', marginal='box'), BoxPlot('B', 'age'),
                  HeatmapPlot('Heat', 'x', 'y', 'quotes', rank_by='quotes'))
@@ -192,8 +192,8 @@ from duckndash import *
 p = Control('period','number',2)
 g = Control('grain','selectbox','daily',options=('daily','weekly'))
 q = Metric('quotes','SUM(quotes)',null_value=0)
-source = TimeSeriesPlot('Hidden source', y='smooth', grain=g)
-Dashboard('Derived table', Dataset({str(self.path)!r},time_column='date'),
+source = TimeSeriesPlot('Hidden source', y='smooth', grain=g, x='date')
+Dashboard('Derived table', Dataset({str(self.path)!r}),
  (q,RollingMetric(q,CalendarWindow(periods=p),name='smooth')),
  controls=ControlGroup('settings',(p,g)),
  plots=(DataTable.from_plot('Source data',source),)).render()
@@ -208,7 +208,7 @@ Dashboard('Derived table', Dataset({str(self.path)!r},time_column='date'),
         self.assertFalse(app.exception)
         engine = app.session_state['dashboard:Derived table:engine'][1]
         self.assertEqual(engine.metrics['smooth'].window.periods, 3)
-        expected = engine.query(QuerySpec(('smooth',), grain='weekly'))
+        expected = engine.query(QuerySpec(('smooth',), grain='weekly', x='date'))
         self.assertEqual(expected.height, 2)
         self.assertEqual(len(app.dataframe[0].value), expected.height)
         other = AppTest.from_string(script).run()

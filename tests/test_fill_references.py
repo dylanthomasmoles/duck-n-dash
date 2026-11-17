@@ -17,7 +17,7 @@ class FillReferenceTests(unittest.TestCase):
         self.temp=tempfile.TemporaryDirectory();self.path=Path(self.temp.name)/'facts.parquet'
         pl.DataFrame(dict(day=[date(2026,1,n) for n in (1,2,4,5,6,9)],
             g=['B','A','A','C','A','B'],quotes=[10,0,4,10,8,3],sales=[1,0,2,3,2,2])).write_parquet(self.path)
-        self.ds=d.Dataset(str(self.path),time_column='day')
+        self.ds=d.Dataset(str(self.path))
         self.metrics=(d.metrics.Sum('q','quotes',null_value=0),d.metrics.Count('rows',null_value=0),
             d.Metric('raw_count','COUNT(*)',null_value=0),d.Metric('zero_override','SUM(quotes)',null_value=0),
             d.metrics.Sum('all','quotes',null_value=0,fill='all'),d.metrics.Sum('sales','sales',null_value=0),
@@ -29,7 +29,7 @@ class FillReferenceTests(unittest.TestCase):
             d.RollingMetric('q',d.CalendarWindow(periods=2),name='roll'),
             d.RollingMetric('rows',d.CalendarWindow(periods=2),name='roll_count'))
         self.spec=d.QuerySpec(('q','rows','all','unfilled','override','override_all'),grain='daily',group_by=('g',),
-            start=date(2026,1,1),end=date(2026,1,8))
+            start=date(2026,1,1),end=date(2026,1,8), x='day')
 
     def tearDown(self): self.temp.cleanup()
 
@@ -170,7 +170,7 @@ class FillReferenceTests(unittest.TestCase):
             self.assertEqual(e.time_series_averages(q,modes={}).columns,['g'])
             for modes in ('bad',{'absent':'mean'},{'q':'bad'}):
                 with self.assertRaises(ValueError):e.time_series_averages(q,modes=modes)
-                with self.assertRaises(ValueError):d.TimeSeriesPlot('bad',y=('q','ratio'),average_lines=modes)
+                with self.assertRaises(ValueError):d.TimeSeriesPlot('bad',y=('q','ratio'),average_lines=modes, x='day')
         with self.assertRaises(ValueError):d.Metric('bad','COUNT(*)',fill='bad')
         with self.assertRaises(ValueError):d.RollingMetric('q',fill='bad')
 
@@ -187,7 +187,7 @@ class FillReferenceTests(unittest.TestCase):
                 peer=next(t for t in fig.data if t.legendgroup==ref.legendgroup and t.meta['role']=='metric')
                 self.assertEqual(ref.line.color,peer.line.color);self.assertFalse(ref.showlegend)
                 self.assertIn('source',ref.hovertemplate)
-            selected=d.TimeSeriesPlot('One',y=('q','ratio'),average_lines={'q':'mean'}).figure(e)
+            selected=d.TimeSeriesPlot('One',y=('q','ratio'),average_lines={'q':'mean'}, x='day').figure(e)
             self.assertEqual(len(selected.data),3)
             plot.customise=lambda fig: fig.update_layout(title='Author')
             self.assertEqual(plot.figure(e).layout.title.text,'Author')
@@ -195,9 +195,9 @@ class FillReferenceTests(unittest.TestCase):
     def test_intraday_activity_and_mean_source(self):
         origin=datetime(2026,1,1)
         pl.DataFrame({'ts':[origin+timedelta(seconds=n) for n in (0,1,3)],'g':['B','A','A'],'q':[2,0,4]}).write_parquet(self.path)
-        with d.DuckDBEngine(d.Dataset(str(self.path),time_column='ts'),
+        with d.DuckDBEngine(d.Dataset(str(self.path)),
                 (d.metrics.Sum('q','q'),d.RollingMetric('q',d.DurationWindow(seconds=2),name='duration'))) as e:
-            q=d.QuerySpec(('q',),grain='second',group_by=('g',),start=origin,end=origin+timedelta(seconds=4))
+            q=d.QuerySpec(('q',),grain='second',group_by=('g',),start=origin,end=origin+timedelta(seconds=4), x='ts')
             self.assertEqual(self.a(e.query(q))['q'].to_list(),[None,0,None,4,None])
             self.assertAlmostEqual(self.a(e.time_series_averages(q,modes='mean'))['q'][0],2)
             rolling=replace(q,metrics=('duration',))
@@ -219,8 +219,8 @@ class FillReferenceTests(unittest.TestCase):
 import duckndash as d
 f=d.Control('fill','selectbox','activity',options=('activity','all'))
 m=d.Control('mode','selectbox','mean',options=('mean','overall'))
-d.Dashboard('Fill UI',d.Dataset({str(self.path)!r},time_column='day'),(d.metrics.Sum('q','quotes',fill=f),),
- controls=d.ControlGroup('settings',(f,m)),plots=(d.TimeSeriesPlot('Q',y='q',average_lines=m),)).render()
+d.Dashboard('Fill UI',d.Dataset({str(self.path)!r}),(d.metrics.Sum('q','quotes',fill=f),),
+ controls=d.ControlGroup('settings',(f,m)),plots=(d.TimeSeriesPlot('Q',y='q',average_lines=m, x='day'),)).render()
 '''
         app=AppTest.from_string(code).run();self.assertFalse(app.exception)
         app.selectbox[0].set_value('all');app.selectbox[1].set_value('overall')

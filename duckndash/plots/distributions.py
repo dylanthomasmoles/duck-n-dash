@@ -1,6 +1,7 @@
 """Server-aggregated histograms and box summaries."""
-from dataclasses import dataclass
+from dataclasses import field, dataclass
 from typing import Callable
+from .style import PlotStyle, BarLabels, finish
 
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
@@ -55,6 +56,8 @@ class HistogramPlot(BasePlot):
     marginal: str | None = None
     title: str | None = None
     customise: Callable | None = None
+    style: PlotStyle | None = field(default=None, kw_only=True)
+    bar_labels: BarLabels | None = field(default=None, kw_only=True)
 
     def __post_init__(self):
         self.group_by = _group_columns(self.group_by)
@@ -124,9 +127,7 @@ class HistogramPlot(BasePlot):
         figure.update_layout(barmode='stack' if self.stacked else 'overlay', bargap=0,
                              legend_groupclick='togglegroup')
         _layout(figure, self.title or self.name)
-        if self.customise:
-            self.customise(figure)
-        return figure
+        return finish(self, figure, metrics)
 
     def render(self, engine, filters=(), *, key=None):
         import streamlit as st
@@ -143,6 +144,7 @@ class BoxPlot(BasePlot):
     filters: tuple[Predicate, ...] = ()
     title: str | None = None
     customise: Callable | None = None
+    style: PlotStyle | None = field(default=None, kw_only=True)
 
     def __post_init__(self):
         self.group_by = _group_columns(self.group_by)
@@ -160,9 +162,7 @@ class BoxPlot(BasePlot):
         _box_axis(figure, groups, self.group_by, self.x)
         figure.update_xaxes(title=self.x, type='linear')
         _layout(figure, self.title or self.name)
-        if self.customise:
-            self.customise(figure)
-        return figure
+        return finish(self, figure, metrics)
 
     def render(self, engine, filters=(), *, key=None):
         import streamlit as st

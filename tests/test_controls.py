@@ -21,7 +21,7 @@ class ControlTests(unittest.TestCase):
         pl.DataFrame({'day': [date(2026, 1, 1), date(2026, 1, 2), date(2026, 1, 3)],
                       'age': [20, 30, 40], 'product': ['A', 'B', 'A'],
                       'quotes': [1, 2, 4]}).write_parquet(self.path)
-        self.dataset = Dataset(str(self.path), time_column='day')
+        self.dataset = Dataset(str(self.path))
         self.q = Metric('quotes', 'SUM(quotes)', null_value=0)
 
     def tearDown(self):
@@ -60,7 +60,7 @@ class ControlTests(unittest.TestCase):
         definition = (self.q, RollingMetric(self.q, CalendarWindow(periods=period), name='smooth'))
         first = resolve_controls(definition, {'period': 1})
         second = resolve_controls(definition, {'period': 2})
-        spec = QuerySpec(('smooth',), grain='daily')
+        spec = QuerySpec(('smooth',), grain='daily', x='day')
         with DuckDBEngine(self.dataset, first) as engine:
             connection = engine._connection
             options = engine.filter_options('product')
@@ -102,13 +102,13 @@ class ControlTests(unittest.TestCase):
         with self.assertRaises(TypeError):
             XYPlot('Calendar setting', x='age', y='quotes', grain='daily')
         with self.assertRaises(TypeError):
-            TimeSeriesPlot('Old controls', y='quotes', controls=True)
+            TimeSeriesPlot('Old controls', y='quotes', controls=True, x='day')
         with self.assertRaisesRegex(ValueError, 'calendar grain'):
-            TimeSeriesPlot('Overall', y='quotes', grain='overall')
+            TimeSeriesPlot('Overall', y='quotes', grain='overall', x='day')
         with DuckDBEngine(self.dataset, (self.q, RollingMetric(self.q, NumericWindow(10), name='smooth'))) as engine:
             figure = XYPlot('Numeric', x='age', y=('quotes', 'smooth')).figure(engine)
             self.assertEqual(list(figure.data[1].y), [1, 1.5, 3])
-        self.assertEqual(TimeSeriesPlot('Daily', y='quotes').query.grain, 'daily')
+        self.assertEqual(TimeSeriesPlot('Daily', y='quotes', x='day').query.grain, 'daily')
 
     def script(self):
         return f'''
@@ -116,11 +116,11 @@ from duckndash import *
 period = Control('period', 'number', 1)
 grain = Control('grain', 'selectbox', 'daily', options=('daily', 'weekly', 'monthly'))
 q = Metric('quotes', 'SUM(quotes)', null_value=0)
-Dashboard('Controls', Dataset({str(self.path)!r}, time_column='day'),
+Dashboard('Controls', Dataset({str(self.path)!r}),
     (q, RollingMetric(q, CalendarWindow(periods=period), name='smooth')),
     controls=(ControlGroup('window', period), ControlGroup('display', grain)),
     filters=FilterGroup('products', Filter('product')),
-    plots=(TimeSeriesPlot('Trend', y=('quotes', 'smooth'), grain=grain),)).render()
+    plots=(TimeSeriesPlot('Trend', y=('quotes', 'smooth'), grain=grain, x='day'),)).render()
 '''
 
     @staticmethod

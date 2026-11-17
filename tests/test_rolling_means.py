@@ -20,14 +20,14 @@ class RollingMeanTests(unittest.TestCase):
     def write(self, values):
         pl.DataFrame({'day':[self.start+timedelta(weeks=i) for i in range(len(values))],
                       'v':values}).write_parquet(self.path)
-        return d.Dataset(str(self.path),time_column='day')
+        return d.Dataset(str(self.path))
 
     def test_calendar_sql_avg_oracle_gaps_zeros_all_null_and_no_reachback(self):
         values=[10.,None,20.,40.,0.,None,None,None,90.]
         ds=self.write(values)
         metrics=(d.Metric('v','SUM(v)'),d.RollingMetric('v',d.CalendarWindow('weeks',3),name='roll'))
         with d.DuckDBEngine(ds,metrics) as e:
-            f=e.query(d.QuerySpec(('roll',),grain='weekly'))
+            f=e.query(d.QuerySpec(('roll',),grain='weekly', x='day'))
             expected=[]
             for i in range(len(values)):
                 window=[v for v in values[max(0,i-2):i+1] if v is not None]
@@ -43,7 +43,7 @@ class RollingMeanTests(unittest.TestCase):
                  d.RollingMetric('zero',d.CalendarWindow('weeks',3),name='filled'),
                  d.RollingMetric('count',d.CalendarWindow('weeks',3),name='tail',fill='all'))
         with d.DuckDBEngine(ds,metrics) as e:
-            f=e.query(d.QuerySpec(('count','skip','filled','tail'),grain='weekly',start=self.start,end=self.start+timedelta(weeks=6)))
+            f=e.query(d.QuerySpec(('count','skip','filled','tail'),grain='weekly',start=self.start,end=self.start+timedelta(weeks=6), x='day'))
             self.assertEqual(f['count'].to_list(),[1,None,None,1,1,None,None])
             self.assertEqual(f['skip'].to_list(),[1,1,1,1,1,None,None])
             self.assertEqual(f['filled'].to_list(),[1,.5,1/3,1/3,2/3,None,None])
@@ -58,7 +58,7 @@ class RollingMeanTests(unittest.TestCase):
                  d.RollingMetric('nested',d.CalendarWindow('weeks',3),name='nested_roll'),
                  d.RollingMetric('pure',d.CalendarWindow('weeks',3),name='pure_roll'))
         with d.DuckDBEngine(ds,metrics) as e:
-            f=e.query(d.QuerySpec(('nested_roll','pure_roll'),grain='weekly'))
+            f=e.query(d.QuerySpec(('nested_roll','pure_roll'),grain='weekly', x='day'))
             self.assertAlmostEqual(f['nested_roll'][-1],2*((10+30)/2)/((2+4)/2))
             self.assertEqual(f['pure_roll'].to_list(),[5,5,5])
 
@@ -66,12 +66,12 @@ class RollingMeanTests(unittest.TestCase):
         start=date(2026,1,7)
         pl.DataFrame({'day':[start+timedelta(days=i) for i in range(14)],'v':[1]*14}).write_parquet(self.path)
         metrics=(d.Metric('v','SUM(v)'),d.RollingMetric('v',d.CalendarWindow('weeks',3),name='roll'))
-        with d.DuckDBEngine(d.Dataset(str(self.path),time_column='day'),metrics) as e:
-            f=e.query(d.QuerySpec(('roll',),grain='weekly'))
+        with d.DuckDBEngine(d.Dataset(str(self.path)),metrics) as e:
+            f=e.query(d.QuerySpec(('roll',),grain='weekly', x='day'))
             self.assertEqual(f['roll'].to_list(),[5,6,14/3])
-            f=e.query(d.QuerySpec(('roll',),grain='daily',start=date(2026,1,13),end=date(2026,1,13)))
+            f=e.query(d.QuerySpec(('roll',),grain='daily',start=date(2026,1,13),end=date(2026,1,13), x='day'))
             self.assertEqual(f['roll'][0],3.5)  # completed first week 5, current partial 2
-            filtered=e.query(d.QuerySpec(('roll',),grain='daily',filters=(d.Predicate('day','range',(date(2026,1,13),date(2026,1,13))),)))
+            filtered=e.query(d.QuerySpec(('roll',),grain='daily',filters=(d.Predicate('day','range',(date(2026,1,13),date(2026,1,13))),), x='day'))
             self.assertEqual(filtered['roll'][0],3.5)
 
     def test_numeric_coordinates_are_aggregated_before_averaging(self):
@@ -85,8 +85,8 @@ class RollingMeanTests(unittest.TestCase):
         origin=datetime(2026,1,1)
         pl.DataFrame({'ts':[origin+timedelta(milliseconds=n) for n in (0,500,1000,1500)],'v':[2.,4.,8.,10.]}).write_parquet(self.path)
         metrics=(d.Metric('v','SUM(v)'),d.RollingMetric('v',d.DurationWindow(seconds=1),name='roll'))
-        with d.DuckDBEngine(d.Dataset(str(self.path),time_column='ts'),metrics) as e:
-            f=e.query(d.QuerySpec(('roll',),grain='second',start=origin+timedelta(milliseconds=500),end=origin+timedelta(milliseconds=1500)))
+        with d.DuckDBEngine(d.Dataset(str(self.path)),metrics) as e:
+            f=e.query(d.QuerySpec(('roll',),grain='second',start=origin+timedelta(milliseconds=500),end=origin+timedelta(milliseconds=1500), x='ts'))
             self.assertEqual(f['roll'].to_list(),[6,18])  # (0.5,1.5] excludes the observation exactly at 0.5
 
     def test_grouped_scoped_window_oracle_including_iso_week_53(self):
@@ -106,9 +106,9 @@ class RollingMeanTests(unittest.TestCase):
                  d.Metric('zero','SUM(v)',scope='selected',null_value=0),
                  d.RollingMetric('v',d.CalendarWindow('weeks',4),name='skip'),
                  d.RollingMetric('zero',d.CalendarWindow('weeks',4),name='filled'))
-        with d.DuckDBEngine(d.Dataset(str(self.path),time_column='day'),metrics) as e:
+        with d.DuckDBEngine(d.Dataset(str(self.path)),metrics) as e:
             f=e.query(d.QuerySpec(('skip','filled'),grain='weekly',group_by=('g',),
-                start=start,end=start+timedelta(weeks=9),filters=(d.Predicate('picked','eq',True,scope='selected'),)))
+                start=start,end=start+timedelta(weeks=9),filters=(d.Predicate('picked','eq',True,scope='selected'),), x='day'))
             for row in f.iter_rows(named=True):
                 observations={r['day']:r for r in records if r['g']==row['g']}
                 day=row['day'];first,last=min(observations),max(observations)
@@ -132,7 +132,7 @@ class RollingMeanTests(unittest.TestCase):
         with self.assertRaises(TypeError): d.RollingMetric('x',null_value=0)
         metrics=(d.Metric('__key','SUM(v)'),d.RollingMetric('__key',name='a'),d.RollingMetric('__key',name='b'))
         with d.DuckDBEngine(ds,metrics) as e:
-            q=d.QuerySpec(('a','b'),grain='weekly')
+            q=d.QuerySpec(('a','b'),grain='weekly', x='day')
             sql,_=e._compile(q)
             self.assertEqual(sql.count('__de_roll_0 AS MATERIALIZED'),1)
             f=e.query(q);self.assertEqual(f['a'].to_list(),f['b'].to_list())

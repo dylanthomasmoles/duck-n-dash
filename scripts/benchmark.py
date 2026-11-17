@@ -36,7 +36,7 @@ def main():
                 hash(i + 1) AS payload1, hash(i + 2) AS payload2,
                 hash(i + 3) AS payload3, hash(i + 4) AS payload4
                 FROM range({args.rows}) t(i)) TO '{path}' (FORMAT PARQUET)""")
-        dataset = Dataset(str(path), time_column='day',
+        dataset = Dataset(str(path),
                           preparation_sql='''SELECT *, 10.0::DOUBLE AS current_prediction,
                               8.0 + CAST(payload1 % 41 AS DOUBLE)/10 AS candidate_prediction,
                               CAST(payload2 % 5 + 1 AS DOUBLE) AS exposure FROM source''')
@@ -45,7 +45,7 @@ def main():
                    RollingMetric('quotes', CalendarWindow(periods=28)),
                    RollingMetric('nipq', CalendarWindow(periods=28)))
         query = QuerySpec(('quotes_28d', 'nipq_28d'), grain='weekly', group_by=('segment',),
-                          start=date(2025, 6, 1), end=date(2025, 8, 31))
+                          start=date(2025, 6, 1), end=date(2025, 8, 31), x='day')
 
         def session(_=None):
             with DuckDBEngine(dataset, metrics) as engine:
@@ -185,8 +185,8 @@ def main():
                            DerivedMetric('failure_rate', 'failures/NULLIF(requests,0)'),
                            RollingMetric('failures', DurationWindow(seconds=5), name='failures_5s'))
         traffic_query = QuerySpec(('requests', 'failure_rate', 'failures_5s'), grain='second',
-                                  start=origin, end=origin + timedelta(seconds=119, microseconds=999999))
-        with DuckDBEngine(Dataset(str(traffic_path), time_column='ts'), traffic_metrics) as engine:
+                                  start=origin, end=origin + timedelta(seconds=119, microseconds=999999), x='ts')
+        with DuckDBEngine(Dataset(str(traffic_path)), traffic_metrics) as engine:
             start = perf_counter()
             traffic = engine.query(traffic_query)
             intraday_seconds = perf_counter() - start

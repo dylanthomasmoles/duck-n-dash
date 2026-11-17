@@ -28,7 +28,7 @@ class TimeEnhancementTests(unittest.TestCase):
             'group': ['A', 'A', 'A', 'A', 'B', 'A'],
             'quotes': [1, 3, 2, 4, 10, 5], 'sales': [1, 1, 1, 2, 1, 4],
         }).write_parquet(self.path)
-        self.dataset = Dataset(str(self.path), time_column='ts')
+        self.dataset = Dataset(str(self.path))
         self.metrics = (Metric('quotes','SUM(quotes)',alias='Quotes',format=',.0f',null_value=0),
                         Metric('sales','COALESCE(SUM(sales),0)',scope='sold'),
                         DerivedMetric('ratio','sales/NULLIF(quotes,0)',format='.1%'))
@@ -37,7 +37,7 @@ class TimeEnhancementTests(unittest.TestCase):
         self.temp.cleanup()
 
     def engine(self, *metrics):
-        return DuckDBEngine(Dataset(str(self.path),time_column='ts'),self.metrics+metrics)
+        return DuckDBEngine(Dataset(str(self.path)),self.metrics+metrics)
 
     def test_annotation_contracts_and_merging_clipping(self):
         for value in (datetime(2026,1,1), '2026-01-01T00:00:00', '2026-1-1'):
@@ -53,44 +53,44 @@ class TimeEnhancementTests(unittest.TestCase):
         with self.engine() as engine:
             positions=[]
             for grain in ('second','minute','hourly','daily'):
-                figure=TimeSeriesPlot('Events',y='quotes',grain=grain,annotations=annotations).figure(engine)
+                figure=TimeSeriesPlot('Events',y='quotes',grain=grain,annotations=annotations, x='ts').figure(engine)
                 self.assertEqual(len(figure.layout.shapes),2)
                 self.assertEqual(figure.layout.annotations[0].text,'Date<br>Midnight')
                 positions.append([shape.x0 for shape in figure.layout.shapes])
                 self.assertTrue(all(shape.line.dash=='dash' for shape in figure.layout.shapes))
                 self.assertLess(time_bound_ns(annotation.at), time_bound_ns(datetime(2026,11,15)))
             self.assertTrue(all(p==positions[0] for p in positions))
-            singleton = TimeSeriesPlot('One',y='quotes',annotations=DateAnnotation('2026-11-14','One')).figure(engine)
+            singleton = TimeSeriesPlot('One',y='quotes',annotations=DateAnnotation('2026-11-14','One'), x='ts').figure(engine)
             self.assertEqual(len(singleton.layout.shapes),1)
 
     def test_second_boundaries_subseconds_and_missing_bucket(self):
         with self.engine() as engine:
-            frame=engine.query(QuerySpec(('quotes','ratio'),grain='second'))
+            frame=engine.query(QuerySpec(('quotes','ratio'),grain='second', x='ts'))
             self.assertEqual(frame['quotes'].to_list(),[4,2,14,0,5])
             self.assertEqual(frame['ratio'][0],.5)
             self.assertIsNone(frame['ratio'][3])
             self.assertEqual(frame['ts'][2],datetime(2026,11,14))
             self.assertEqual(frame['ts'].dtype,pl.Datetime('ns'))
         with DuckDBEngine(self.dataset, (Metric('quotes','SUM(quotes)'),)) as engine:
-            frame=engine.query(QuerySpec(('quotes',),grain='second'))
+            frame=engine.query(QuerySpec(('quotes',),grain='second', x='ts'))
             self.assertIsNone(frame['quotes'][3])
             self.assertEqual(frame['quotes'][0],4)
 
     def test_minute_hour_day_bounds_and_exact_endpoint(self):
         with self.engine() as engine:
             for grain in ('minute','hourly','daily'):
-                frame=engine.query(QuerySpec(('quotes',),grain=grain))
+                frame=engine.query(QuerySpec(('quotes',),grain=grain, x='ts'))
                 self.assertEqual(frame['quotes'].to_list(),[6,19])
-            exact=engine.query(QuerySpec(('quotes',),grain='daily',start=datetime(2026,11,14),end=datetime(2026,11,14,0,0,0,500000)))
+            exact=engine.query(QuerySpec(('quotes',),grain='daily',start=datetime(2026,11,14),end=datetime(2026,11,14,0,0,0,500000), x='ts'))
             self.assertEqual(exact['quotes'][0],14)
-            day=engine.query(QuerySpec(('quotes',),grain='second',start=date(2026,11,14),end=datetime(2026,11,14,0,0,2)))
+            day=engine.query(QuerySpec(('quotes',),grain='second',start=date(2026,11,14),end=datetime(2026,11,14,0,0,2), x='ts'))
             self.assertEqual(day['quotes'].to_list(),[14,0,5])
             combined=engine.query(QuerySpec(('quotes',),grain='second',start=date(2026,11,13),
-                filters=(Predicate('ts','range',(datetime(2026,11,14),datetime(2026,11,14,0,0,0,500000))),)))
+                filters=(Predicate('ts','range',(datetime(2026,11,14),datetime(2026,11,14,0,0,0,500000))),), x='ts'))
             self.assertEqual(combined['quotes'].to_list(),[14])
             whole=engine.query(QuerySpec(('quotes',), filters=(Predicate('ts','range',(date(2026,11,14),date(2026,11,14))),)))
             self.assertEqual(whole['quotes'][0],19)
-            self.assertEqual(engine.query(QuerySpec(('quotes',),start=datetime(2026,11,14),end=datetime(2026,11,14,0,0,0,500000)))['quotes'][0],14)
+            self.assertEqual(engine.query(QuerySpec(('quotes',),filters=(Predicate('ts','range',(datetime(2026,11,14),datetime(2026,11,14,0,0,0,500000))),)))['quotes'][0],14)
 
     def test_duration_contracts_labels_and_grain_independence(self):
         for kwargs in ({}, {'seconds':0},{'minutes':True},{'seconds':1,'minutes':1},{'hours':1.5}):
@@ -103,12 +103,12 @@ class TimeEnhancementTests(unittest.TestCase):
         rolled=resolve_controls(RollingMetric('quotes',DurationWindow(seconds=period),name='smooth'),{'seconds':2})
         with self.engine(rolled) as engine:
             self.assertIn('2-second',engine.metrics['smooth'].label)
-            frame=engine.query(QuerySpec(('smooth',),grain='second'))
+            frame=engine.query(QuerySpec(('smooth',),grain='second', x='ts'))
             # First endpoint is 23:59:58.999999999: includes both observations.
             self.assertEqual(frame['smooth'].to_list(),[4,3,8,7,5])
-            exact=engine.query(QuerySpec(('smooth',),grain='second',start=datetime(2026,11,14),end=datetime(2026,11,14)))
+            exact=engine.query(QuerySpec(('smooth',),grain='second',start=datetime(2026,11,14),end=datetime(2026,11,14), x='ts'))
             self.assertEqual(exact['smooth'][0],3) # (23:59:58, midnight], lower endpoint excluded
-            coarse=engine.query(QuerySpec(('smooth',),grain='daily',start=datetime(2026,11,14),end=datetime(2026,11,14)))
+            coarse=engine.query(QuerySpec(('smooth',),grain='daily',start=datetime(2026,11,14),end=datetime(2026,11,14), x='ts'))
             self.assertEqual(coarse['smooth'][0],3)
             self.assertIn('quotes',engine.metrics)
 
@@ -117,13 +117,13 @@ class TimeEnhancementTests(unittest.TestCase):
         alternate=RollingMetric('quotes',DurationWindow(seconds=3,column='alternate'),name='alternate_total')
         with self.engine(duration,alternate,DerivedMetric('delta','ratio-smooth')) as engine:
             spec=QuerySpec(('ratio','smooth','alternate_total','delta'),grain='second',start=datetime(2026,11,14),end=datetime(2026,11,14),
-                           filters=(Predicate('group','eq','A',scope='sold'),))
+                           filters=(Predicate('group','eq','A',scope='sold'),), x='ts')
             row=engine.query(spec).row(0,named=True)
             self.assertAlmostEqual(row['smooth'],5/10)
             self.assertEqual(row['alternate_total'],2.25) # average includes partial unit buckets; lower endpoint is excluded
             self.assertAlmostEqual(row['delta'],.5-.5)
             cohort=engine.query(QuerySpec(('alternate_total',),grain='second',
-                filters=(Predicate('ts','range',(datetime(2026,11,14),datetime(2026,11,14))),)))
+                filters=(Predicate('ts','range',(datetime(2026,11,14),datetime(2026,11,14))),), x='ts'))
             self.assertEqual(cohort['alternate_total'][0],4)
 
     def test_duration_unit_averages_and_partial_calendar(self):
@@ -131,20 +131,20 @@ class TimeEnhancementTests(unittest.TestCase):
                          RollingMetric('quotes',DurationWindow(minutes=1),name='minutes'),
                          RollingMetric('quotes',DurationWindow(minutes=2),name='minutes2'),
                          RollingMetric('quotes',CalendarWindow(periods=1),name='calendar')) as engine:
-            frame=engine.query(QuerySpec(('seconds','minutes','minutes2','calendar'),grain='second'))
+            frame=engine.query(QuerySpec(('seconds','minutes','minutes2','calendar'),grain='second', x='ts'))
             self.assertEqual(frame['seconds'][1],3)
             self.assertEqual(frame['seconds'][3],7)
             self.assertEqual(frame['minutes'][3],10)
             self.assertEqual(frame['minutes2'][3],10)  # two observed minute totals averaged independently
             self.assertEqual(frame['calendar'][2],14)
             # The exact instant includes three intersected second buckets, all observed here.
-            self.assertEqual(engine.query(QuerySpec(('seconds',),grain='second',start=datetime(2026,11,14),end=datetime(2026,11,14)))['seconds'][0],3)
+            self.assertEqual(engine.query(QuerySpec(('seconds',),grain='second',start=datetime(2026,11,14),end=datetime(2026,11,14), x='ts'))['seconds'][0],3)
 
     def test_averages_weighted_scoped_rolling_dependencies_and_cache(self):
         with self.engine(RollingMetric('ratio',DurationWindow(seconds=3),name='smooth'),
                          DerivedMetric('combined','smooth+ratio')) as engine:
             spec=QuerySpec(('quotes','ratio','smooth','combined'),grain='second',group_by=('group',),
-                           filters=(Predicate('group','eq','A',scope='sold'),))
+                           filters=(Predicate('group','eq','A',scope='sold'),), x='ts')
             first=engine.time_series_averages(spec)
             a=first.filter(pl.col('group')=='A').row(0,named=True)
             self.assertEqual(a['quotes'],15)
@@ -154,21 +154,21 @@ class TimeEnhancementTests(unittest.TestCase):
             self.assertEqual(first.filter(pl.col('group')=='B')['ratio'][0],0)
             registry=engine.metrics
             with patch.object(engine,'_metric',side_effect=AssertionError('Average cache missed')):
-                assert_frame_equal(engine.time_series_averages(QuerySpec(spec.metrics,grain='daily',group_by=spec.group_by,filters=spec.filters)),first)
+                assert_frame_equal(engine.time_series_averages(QuerySpec(spec.metrics,grain='daily',group_by=spec.group_by,filters=spec.filters, x='ts')),first)
             self.assertIs(engine.metrics,registry)
             engine.refresh()
             self.assertEqual(engine.time_series_averages(spec).height,2)
 
     def test_average_population_uses_axis_not_alternate_window_and_partial_period(self):
         with self.engine(RollingMetric('quotes',DurationWindow(seconds=10,column='alternate'),name='other')) as engine:
-            spec=QuerySpec(('quotes','other'),grain='daily',start=datetime(2026,11,14),end=datetime(2026,11,14,0,0,0,500000))
+            spec=QuerySpec(('quotes','other'),grain='daily',start=datetime(2026,11,14),end=datetime(2026,11,14,0,0,0,500000), x='ts')
             row=engine.time_series_averages(spec).row(0,named=True)
             self.assertEqual(row['quotes'],14)
             self.assertEqual(row['other'],14)
 
     def test_average_rendering_spans_colours_labels_singletons_nulls(self):
         with self.engine() as engine:
-            plot=TimeSeriesPlot('References',y=('quotes','ratio'),grain='second',group_by='group',average_lines=True)
+            plot=TimeSeriesPlot('References',y=('quotes','ratio'),grain='second',group_by='group',average_lines=True, x='ts')
             frame=plot.data(engine)
             with self.assertRaisesRegex(ValueError,'average_frame'):
                 plot.figure_from_data(frame,engine.metrics)
@@ -190,16 +190,16 @@ class TimeEnhancementTests(unittest.TestCase):
             plot.customise=lambda fig: fig.update_layout(title=f'{len(fig.data)} traces')
             self.assertEqual(plot.figure(engine).layout.title.text,'8 traces')
             engine.set_metrics(self.metrics+(Metric('undefined','SUM(sales)/NULLIF(0,0)'),))
-            nulls=TimeSeriesPlot('Null reference',y=('quotes','undefined'),grain='second',average_lines=True).figure(engine)
+            nulls=TimeSeriesPlot('Null reference',y=('quotes','undefined'),grain='second',average_lines=True, x='ts').figure(engine)
             self.assertEqual(len(nulls.data),3)
             self.assertTrue(all(t.name != 'undefined · reference' for t in nulls.data))
 
     def test_datetime_widgets_validation_clear_and_day_range(self):
         script=f'''
 from duckndash import *
-Dashboard('Datetime UI',Dataset({str(self.path)!r},time_column='ts'),(Metric('quotes','SUM(quotes)'),),
+Dashboard('Datetime UI',Dataset({str(self.path)!r}),(Metric('quotes','SUM(quotes)'),),
  filters=(FilterGroup('time',Filter('ts','datetime_range')),FilterGroup('group',Filter('group'))),
- plots=(TimeSeriesPlot('Time',y='quotes',grain='second'),)).render()
+ plots=(TimeSeriesPlot('Time',y='quotes',grain='second', x='ts'),)).render()
 '''
         app=AppTest.from_string(script).run()
         self.assertFalse(app.exception)
@@ -234,8 +234,8 @@ Dashboard('Datetime UI',Dataset({str(self.path)!r},time_column='ts'),(Metric('qu
         pl.DataFrame({'ts':pl.Series([midnight-1,midnight,midnight+1],dtype=pl.Datetime('ns')),
                       'quotes':[2,3,5]}).write_parquet(self.path)
         with DuckDBEngine(self.dataset,(self.metrics[0],)) as engine:
-            self.assertEqual(engine.query(QuerySpec(('quotes',),grain='daily'))['quotes'].to_list(),[2,8])
-            self.assertEqual(engine.query(QuerySpec(('quotes',),grain='second',end=datetime(2026,11,14)))['quotes'].to_list(),[2,3])
+            self.assertEqual(engine.query(QuerySpec(('quotes',),grain='daily', x='ts'))['quotes'].to_list(),[2,8])
+            self.assertEqual(engine.query(QuerySpec(('quotes',),grain='second',end=datetime(2026,11,14), x='ts'))['quotes'].to_list(),[2,3])
             low,high=engine.filter_options('ts','datetime_range')
             self.assertEqual(high,datetime(2026,11,14,0,0,0,1))
             self.assertEqual(engine.query(QuerySpec(('quotes',),filters=(Predicate('ts','range',(low,high)),)))['quotes'][0],10)
@@ -246,8 +246,8 @@ from duckndash import *
 n=Control('window','number',2)
 g=Control('grain','selectbox','second',options=('second','minute','hourly'))
 q=Metric('quotes','SUM(quotes)',null_value=0)
-p=TimeSeriesPlot('Source',y='smooth',grain=g,average_lines=True)
-Dashboard('Intraday controls',Dataset({str(self.path)!r},time_column='ts'),
+p=TimeSeriesPlot('Source',y='smooth',grain=g,average_lines=True, x='ts')
+Dashboard('Intraday controls',Dataset({str(self.path)!r}),
  (q,RollingMetric(q,DurationWindow(seconds=n),name='smooth')),
  controls=ControlGroup('settings',(n,g)),plots=(DataTable.from_plot('Data',p),)).render()
 """
@@ -264,20 +264,20 @@ Dashboard('Intraday controls',Dataset({str(self.path)!r},time_column='ts'),
 
     def test_presentation_does_not_change_primary_cache_and_hidden_references(self):
         with self.engine() as engine:
-            spec=QuerySpec(('quotes',),grain='second')
+            spec=QuerySpec(('quotes',),grain='second', x='ts')
             frame=engine.query(spec)
             with patch.object(engine,'_compile',side_effect=AssertionError('Presentation recompiled primary data')):
                 figure=TimeSeriesPlot('New styling',y='quotes',grain='second',average_lines=True,
-                                      annotations=DateAnnotation('2026-11-14','Midnight')).figure(engine)
+                                      annotations=DateAnnotation('2026-11-14','Midnight'), x='ts').figure(engine)
             self.assertEqual(len(figure.layout.shapes),1)
             self.assertEqual(len(figure.data),2)
             self.assertEqual(frame.height,5)
 
     def test_intraday_requires_timestamp_and_timezone_free_values(self):
         with self.assertRaises(ValueError):
-            QuerySpec(('quotes',),grain='second',start=datetime(2026,1,1,tzinfo=timezone.utc))
+            QuerySpec(('quotes',),grain='second',start=datetime(2026,1,1,tzinfo=timezone.utc), x='ts')
         path=Path(self.temp.name)/'dates.parquet'
         pl.DataFrame({'day':[date(2026,1,1)],'quotes':[1]}).write_parquet(path)
-        with DuckDBEngine(Dataset(str(path),time_column='day'),self.metrics) as engine:
+        with DuckDBEngine(Dataset(str(path)),self.metrics) as engine:
             with self.assertRaisesRegex(ValueError,'timestamp'):
-                engine.query(QuerySpec(('quotes',),grain='second'))
+                engine.query(QuerySpec(('quotes',),grain='second', x='day'))

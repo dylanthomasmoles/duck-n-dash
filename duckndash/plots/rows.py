@@ -1,6 +1,7 @@
 """Individual-row displays; no aggregation, sampling or implicit row cap."""
-from dataclasses import dataclass
+from dataclasses import field, dataclass
 from typing import Callable
+from .style import PlotStyle, PointLabels, finish
 
 import plotly.graph_objects as go
 
@@ -19,6 +20,8 @@ class ScatterPlot(BasePlot):
     filters: tuple[Predicate, ...] = ()
     title: str | None = None
     customise: Callable | None = None
+    style: PlotStyle | None = field(default=None, kw_only=True)
+    point_labels: PointLabels | None = field(default=None, kw_only=True)
     supports_scopes = False
     mode = 'markers'
 
@@ -38,6 +41,9 @@ class ScatterPlot(BasePlot):
         return engine.rows(columns, filters=tuple(filters) + tuple(self.filters),
                            order_by=order_by, non_null=(self.x,))
 
+    def figure(self, engine, filters=()):
+        return self.figure_from_data(self.data(engine, filters), engine.metrics)
+
     def figure_from_data(self, frame, metrics=None):
         figure = go.Figure()
         groups = frame.partition_by(list(self.group_by), as_dict=True, maintain_order=True) if self.group_by else {(): frame}
@@ -55,7 +61,7 @@ class ScatterPlot(BasePlot):
         if len(self.y) == 1:
             figure.update_yaxes(title=self.y[0])
         _layout(figure, self.title or self.name)
-        return figure
+        return finish(self, figure, metrics)
 
 
 @dataclass

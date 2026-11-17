@@ -1,7 +1,8 @@
 """Aggregated XY, calendar, one-way and bar plots."""
-from dataclasses import dataclass, replace
+from dataclasses import field, dataclass, replace
 from datetime import date, datetime
 from typing import Callable
+from .style import PlotStyle, BarLabels, PointLabels, StackTotals, finish
 
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
@@ -19,7 +20,7 @@ def _xy_figure_from_data(plot, frame, metrics, *, query=None, x=None, apply_cust
     fig = go.Figure()
     x = x or query.x
     if not x:
-        raise ValueError("Plot requires an x column or dataset time_column")
+        raise ValueError("Plot requires an explicit x column")
     groups = frame.partition_by(list(query.group_by), as_dict=True) if query.group_by else {(): frame}
     for group, data in groups.items():
         suffix = " · ".join("Missing" if v is None else str(v) for v in group)
@@ -35,8 +36,8 @@ def _xy_figure_from_data(plot, frame, metrics, *, query=None, x=None, apply_cust
     if len(query.metrics) == 1 and metrics[query.metrics[0]].format:
         fig.update_yaxes(tickformat=metrics[query.metrics[0]].format)
     _layout(fig, plot.title or plot.name)
-    if apply_customise and plot.customise:
-        plot.customise(fig)
+    if apply_customise:
+        finish(plot, fig, metrics)
     return fig
 
 
@@ -44,7 +45,7 @@ def _xy_figure_from_data(plot, frame, metrics, *, query=None, x=None, apply_cust
 @dataclass
 class TimeSeriesPlot(BasePlot):
     name: str
-    x: str | None = None
+    x: str
     y: tuple[str, ...] | str = ()
     grain: str | Control = "daily"
     group_by: tuple[str, ...] | str = ()
@@ -53,10 +54,14 @@ class TimeSeriesPlot(BasePlot):
     end: date | datetime | None = None
     title: str | None = None
     customise: Callable | None = None
+    style: PlotStyle | None = field(default=None, kw_only=True)
+    point_labels: PointLabels | None = field(default=None, kw_only=True)
     annotations: tuple[DateAnnotation | DatetimeAnnotation, ...] = ()
     average_lines: bool | str | dict[str, str] | Control = False
 
     def __post_init__(self):
+        if not isinstance(self.x, str) or not self.x.strip():
+            raise ValueError('TimeSeriesPlot requires an explicit x column')
         if isinstance(self.annotations, (DateAnnotation, DatetimeAnnotation)):
             self.annotations = (self.annotations,)
         else:
@@ -90,7 +95,7 @@ class TimeSeriesPlot(BasePlot):
         average = engine.time_series_averages(effective, modes=modes) if modes else None
         bounds = engine.time_series_bounds(effective) if self.annotations else None
         return self.figure_from_data(frame, engine.metrics, query=query,
-                                     x=query.x or engine.dataset.time_column,
+                                     x=query.x,
                                      average_frame=average, reporting_bounds=bounds)
 
     def figure_from_data(self, frame, metrics, *, query=None, x=None, average_frame=None, reporting_bounds=None):
@@ -180,9 +185,7 @@ class TimeSeriesPlot(BasePlot):
                                        ns_iso(max(bounds[1], time_bound_ns(frame[x].max())))])
         if self.annotations or self.average_lines:
             figure.update_layout(margin=dict(t=110, r=120))
-        if self.customise:
-            self.customise(figure)
-        return figure
+        return finish(self, figure, metrics)
 
     def render(self, engine, filters=(), *, key=None, query=None):
         import streamlit as st
@@ -201,6 +204,8 @@ class XYPlot(BasePlot):
     filters: tuple[Predicate, ...] = ()
     title: str | None = None
     customise: Callable | None = None
+    style: PlotStyle | None = field(default=None, kw_only=True)
+    point_labels: PointLabels | None = field(default=None, kw_only=True)
 
     def __post_init__(self):
         if not self.x:
@@ -220,7 +225,7 @@ class XYPlot(BasePlot):
     def figure(self, engine, filters=(), *, query=None):
         query = query or self.query
         return self.figure_from_data(self.data(engine, filters, query=query), engine.metrics, query=query,
-                                     x=query.x or engine.dataset.time_column)
+                                     x=query.x)
 
     def figure_from_data(self, frame, metrics, *, query=None, x=None):
         """Build from aggregated data without executing queries."""
@@ -245,6 +250,9 @@ class OneWayPlot(BasePlot):
     display_others: bool | Control = True
     title: str | None = None
     customise: Callable | None = None
+    style: PlotStyle | None = field(default=None, kw_only=True)
+    bar_labels: BarLabels | None = field(default=None, kw_only=True)
+    point_labels: PointLabels | None = field(default=None, kw_only=True)
     group_by: tuple[str, ...] | str = ()
     shared_bars: bool = False
 
@@ -322,9 +330,7 @@ class OneWayPlot(BasePlot):
             fig.update_yaxes(title_text=" / ".join(metrics[m].label for m in self.y),
                              tickformat=line.format, secondary_y=True)
         _layout(fig, self.title or self.name)
-        if self.customise:
-            self.customise(fig)
-        return fig
+        return finish(self, fig, metrics)
 
     def render(self, engine, filters=(), *, key=None):
         import streamlit as st
@@ -346,6 +352,9 @@ class BarPlot(BasePlot):
     stacked: bool = False
     title: str | None = None
     customise: Callable | None = None
+    style: PlotStyle | None = field(default=None, kw_only=True)
+    bar_labels: BarLabels | None = field(default=None, kw_only=True)
+    stack_totals: StackTotals | None = field(default=None, kw_only=True)
 
     def __post_init__(self):
         if not isinstance(self.y, str) or not self.y:
@@ -381,9 +390,7 @@ class BarPlot(BasePlot):
         figure.update_xaxes(title=self.x, type='category', tickmode='array', tickvals=keys, ticktext=labels)
         figure.update_yaxes(title=metric.label, tickformat=metric.format)
         _layout(figure, self.title or self.name)
-        if self.customise:
-            self.customise(figure)
-        return figure
+        return finish(self, figure, metrics)
 
     def render(self, engine, filters=(), *, key=None):
         import streamlit as st

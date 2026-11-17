@@ -25,7 +25,7 @@ class ScopeTests(unittest.TestCase):
             DerivedMetric('conversion', 'sales / NULLIF(quotes, 0)'),
             DerivedMetric('percent', 'conversion * 100'),
         )
-        self.engine = DuckDBEngine(Dataset(str(path), time_column='day'), self.metrics)
+        self.engine = DuckDBEngine(Dataset(str(path)), self.metrics)
         self.home = Predicate('sold_product', 'in', ('Home',), scope='sales')
 
     def tearDown(self):
@@ -56,7 +56,7 @@ class ScopeTests(unittest.TestCase):
         for name in ('quotes', 'sales', 'conversion'):
             self.engine.metrics[name + '_3d'] = RollingMetric(name, CalendarWindow(periods=3))
         frame = self.engine.query(QuerySpec(('quotes_3d', 'sales_3d', 'conversion_3d'), grain='daily',
-                                 start=date(2026, 1, 3), end=date(2026, 1, 3), group_by=('channel',), filters=(self.home,)))
+                                 start=date(2026, 1, 3), end=date(2026, 1, 3), group_by=('channel',), filters=(self.home,), x='day'))
         direct = frame.filter(pl.col('channel') == 'Direct').row(0, named=True)
         self.assertEqual(direct['quotes_3d'], 20)
         self.assertEqual(direct['sales_3d'], 1/3)

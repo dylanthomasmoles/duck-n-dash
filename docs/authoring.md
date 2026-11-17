@@ -4,6 +4,14 @@ Use `import duckndash as dnd`. Start with one source grain, define reusable colu
 and metrics, then choose displays and applied filter/control groups. Keep analyses
 inside the public API rather than reproducing aggregation in callbacks.
 
+## Explicit time axes
+
+Use Dataset for source/preparation only. TimeSeriesPlot requires x, and QuerySpec
+requires x whenever grain is temporal. Rolling window.column defaults to that
+explicit axis. Overall start/end are unsupported: use Predicate(date_column,
+"range", (start, end)). Date filters do not select an axis. See
+[the migration guide](explicit-time-axes.md).
+
 ## Starting points
 
 The four root-level starters are complete runnable scripts over committed data:

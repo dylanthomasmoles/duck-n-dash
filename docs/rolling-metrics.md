@@ -51,6 +51,10 @@ Calendar windows include the current calendar period and preceding N-1 periods.
 Weeks use Monday bucket dates from `date_trunc('week', date)`, including weeks
 crossing years. Neither week number alone nor ordinary year/week pairs are keys.
 
+Every temporal query/plot requires an explicit x; Dataset has no time_column.
+A rolling window without column uses that axis. Overall reporting populations
+use explicit date-column range predicates, never QuerySpec start/end.
+
 Display grain remains independent. Each point is evaluated at display-period end,
 capped by the exact reporting endpoint. Historical periods are complete; current
 and other boundary periods contain only observations through that endpoint.

@@ -24,7 +24,7 @@ class EngineTests(unittest.TestCase):
         self.metrics = (Metric('quotes', 'SUM(quotes)', null_value=0),
                         Metric('nipq', 'SUM(income)/NULLIF(SUM(quotes),0)'),
                         Metric('filled', 'SUM(income)/NULLIF(SUM(quotes),0)', null_value=0))
-        self.engine = DuckDBEngine(Dataset(str(self.path), time_column='day'), self.metrics)
+        self.engine = DuckDBEngine(Dataset(str(self.path)), self.metrics)
 
     def write(self):
         pl.DataFrame(self.rows).write_parquet(self.path)
@@ -36,25 +36,25 @@ class EngineTests(unittest.TestCase):
 
 
     def test_metric_missing_values_and_replacements(self):
-        frame = self.engine.query(QuerySpec(('quotes', 'nipq', 'filled'), grain='daily'))
+        frame = self.engine.query(QuerySpec(('quotes', 'nipq', 'filled'), grain='daily', x='day'))
         missing = frame.filter(pl.col('day') == date(2026, 1, 2)).row(0, named=True)
         self.assertEqual(missing['quotes'], 0)
         self.assertIsNone(missing['nipq'])
         self.assertEqual(missing['filled'], 0)
-        with DuckDBEngine(Dataset(str(self.path), time_column='day'), self.metrics + (RollingMetric('quotes', CalendarWindow(periods=3)),)) as engine:
-            unknown = engine.query(QuerySpec(('quotes_3d',), grain='daily'))
+        with DuckDBEngine(Dataset(str(self.path)), self.metrics + (RollingMetric('quotes', CalendarWindow(periods=3)),)) as engine:
+            unknown = engine.query(QuerySpec(('quotes_3d',), grain='daily', x='day'))
             self.assertAlmostEqual(unknown['quotes_3d'][2],16/3)
 
     def test_grains_and_overall(self):
         for grain in ('weekly', 'monthly', 'annually'):
-            frame = self.engine.query(QuerySpec(('quotes', 'nipq'), grain=grain))
+            frame = self.engine.query(QuerySpec(('quotes', 'nipq'), grain=grain, x='day'))
             self.assertEqual(float(frame['quotes'][0]), 18)
             self.assertAlmostEqual(frame['nipq'][0], 185/18)
         self.assertEqual(self.engine.query(QuerySpec(('quotes',)))['quotes'][0], 18)
 
     def test_partial_bucket_respects_reporting_start(self):
         frame = self.engine.query(QuerySpec(('quotes',), grain='monthly',
-                                 start=date(2026, 1, 3), end=date(2026, 1, 4)))
+                                 start=date(2026, 1, 3), end=date(2026, 1, 4), x='day'))
         self.assertEqual(frame['quotes'][0], 8)
 
 
@@ -71,7 +71,7 @@ class EngineTests(unittest.TestCase):
         f = (Predicate('species', 'eq', "A' OR TRUE --"),)
         self.assertEqual(self.engine.query(QuerySpec(('quotes',), filters=f)).height, 1)
         self.assertEqual(self.engine.query(QuerySpec(('quotes',), filters=f))['quotes'][0],0)
-        self.assertEqual(self.engine.query(QuerySpec(('quotes',), grain='daily', filters=(Predicate('species', 'in', ()),))).height, 0)
+        self.assertEqual(self.engine.query(QuerySpec(('quotes',), grain='daily', filters=(Predicate('species', 'in', ()),), x='day')).height, 0)
         self.assertEqual(self.engine.filter_options('species'), ('A', 'B', 'C'))
 
     def test_other_reaggregates_and_toggle(self):
@@ -124,9 +124,9 @@ class EngineTests(unittest.TestCase):
 
     def test_superset_query_is_reused(self):
         from unittest.mock import patch
-        self.engine.query(QuerySpec(('quotes', 'nipq'), grain='weekly'))
+        self.engine.query(QuerySpec(('quotes', 'nipq'), grain='weekly', x='day'))
         with patch.object(self.engine, '_compile', side_effect=AssertionError('Duplicate query')):
-            result = self.engine.query(QuerySpec(('nipq',), grain='weekly'))
+            result = self.engine.query(QuerySpec(('nipq',), grain='weekly', x='day'))
         self.assertEqual(result.columns, ['day', 'nipq'])
 
 
@@ -182,7 +182,7 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(Filter('species', label='Species').label, 'Species')
 
     def test_figures_and_validation(self):
-        self.assertEqual(len(TimeSeriesPlot('x', y=('nipq',), grain='daily', group_by=('species',)).figure(self.engine).data), 4)
+        self.assertEqual(len(TimeSeriesPlot('x', y=('nipq',), grain='daily', group_by=('species',), x='day').figure(self.engine).data), 4)
         fig = OneWayPlot('one', 'species', 'quotes', ('nipq',)).figure(self.engine)
         self.assertEqual(fig.data[1].yaxis, 'y2')
         with self.assertRaises(ValueError):

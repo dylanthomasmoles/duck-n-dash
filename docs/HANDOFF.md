@@ -1,5 +1,41 @@
 # DuckNDash — project handoff
 
+## Completed: remove Dataset.time_column
+
+Implemented [explicit-time-axes.md](explicit-time-axes.md). Dataset now describes
+only source/preparation/column stages. TimeSeriesPlot requires a nonempty x, and
+QuerySpec requires explicit x for all temporal grains. Overall QuerySpec remains
+valid without x but rejects start/end; use a range Predicate on the intended date
+column instead. Overall x retains its ordinary grouping/numeric-window meaning.
+There is no schema/date-filter inference or compatibility fallback.
+
+Removed dataset-axis fallbacks from engine compilation, population staging,
+figures, bounds and references. The engine _time_column helper remains a schema
+validator. Rolling window.column defaults to query.x, retaining alternate-date
+cohorts, pre-reporting history, exact endpoints, scoped metrics and activity rules.
+Updated examples, AppTest source strings, benchmark and documentation. The one
+remaining overall implicit-bound test now uses an explicit timestamp predicate.
+Prepared figure callers use their query axis or explicit x as before.
+
+Validation: all 168 tests pass, including five new general explicit-axis tests.
+Coverage includes constructor/query validation, two-date cache/reference separation,
+annotations/figures, overall date filtering without grouping, post-filter column
+staging, reporting-history preservation and filters independent of the chosen axis.
+The million-row benchmark passes: weekly cold query 0.4019 s, cached 0.0004 s,
+98 rows; intraday query 1.4741 s, cached 0.0006 s, 120 points. These are local smoke
+measurements, not capacity guarantees. Commands:
+`.venv/bin/python -m unittest discover -s tests` and
+`.venv/bin/python scripts/benchmark.py --rows 1000000`.
+
+All four dataset example dashboards were manually run with Streamlit AppTest and
+rendered without exceptions; no dashboard-specific tests were added to the suite.
+AST comparisons confirm preparation_sql is unchanged in every example and the
+benchmark. No runtime dataset.time_column reference remains; source/schema checks
+still use _time_column. git diff --check passes. Existing local work was preserved.
+No commit or deployment was requested. Historical API references below describe
+prior builds and are superseded by this migration.
+
+
 ## Completed: period-based rolling averages (supersedes earlier rolling fixes)
 
 Implemented [rolling-metrics.md](rolling-metrics.md). Every RollingMetric now

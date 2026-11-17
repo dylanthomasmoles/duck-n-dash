@@ -12,8 +12,8 @@ class PlotGroupTests(unittest.TestCase):
     def script(count=5, max_columns=3):
         return f'''
 from duckndash import *
-plots = tuple(TimeSeriesPlot(f'Plot {{i}}', y='quotes', grain='monthly') for i in range({count}))
-Dashboard('Grid', Dataset('data/quotes.parquet', time_column='date'),
+plots = tuple(TimeSeriesPlot(f'Plot {{i}}', y='quotes', grain='monthly', x='date') for i in range({count}))
+Dashboard('Grid', Dataset('data/quotes.parquet'),
           (Metric('quotes', 'SUM(quotes)'),),
           plots=(PlotGroup('group', plots, max_columns={max_columns}, title='Grouped charts'),)).render()
 '''
@@ -67,12 +67,12 @@ Dashboard('Grid', Dataset('data/quotes.parquet', time_column='date'),
     def test_standalone_and_multiple_groups_keep_order_and_batch_queries(self):
         script = '''
 from duckndash import *
-Dashboard('Mixed', Dataset('data/quotes.parquet', time_column='date'),
+Dashboard('Mixed', Dataset('data/quotes.parquet'),
  (Metric('quotes', 'SUM(quotes)'), Metric('income', 'SUM(net_income)')),
- plots=(TimeSeriesPlot('Before', y='quotes'),
-        PlotGroup('first', (TimeSeriesPlot('Inside', y='income'),)),
+ plots=(TimeSeriesPlot('Before', y='quotes', x='date'),
+        PlotGroup('first', (TimeSeriesPlot('Inside', y='income', x='date'),)),
         OneWayPlot('Between', x='product', bar='quotes'),
-        PlotGroup('last', (XYPlot('Age', x='age', y='quotes'), TimeSeriesPlot('After', y='quotes'))))).render()
+        PlotGroup('last', (XYPlot('Age', x='age', y='quotes'), TimeSeriesPlot('After', y='quotes', x='date'))))).render()
 '''
         calls = []
         original = DuckDBEngine._compile

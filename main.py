@@ -12,7 +12,6 @@ from duckndash import (
 
 def build_dashboard():
     dataset = Dataset(str(Path(__file__).parent / "data" / "quotes.parquet"),
-                      time_column="date",
                       preparation_sql="""
                           SELECT *, CAST(date AS TIMESTAMP) + age * INTERVAL '1 second' AS event_time,
                               net_income / NULLIF(quotes, 0) AS actual_response,
@@ -53,7 +52,7 @@ def build_dashboard():
         plots=(
             PlotGroup("Trading trends", (
                 TimeSeriesPlot("Income per quote", y=("nipq", "planned_nipq"), grain="weekly",
-                               average_lines=True, annotations=(DateAnnotation("2026-03-01", "Illustrative rating update"),)),
+                               average_lines=True, annotations=(DateAnnotation("2026-03-01", "Illustrative rating update"),), x='date'),
                 rolling_trend,
                 XYPlot("Dylans Test Plot A", x="age", y="quotes"),
                 XYPlot("Dylans Test Plot B", x="age", y="quotes"),
@@ -72,7 +71,7 @@ def build_dashboard():
             PlotGroup("Analytical displays", (
                 KPICard("Total quotes", metric="quotes"),
                 KPICard("Overall NIPQ", metric="nipq"),
-                DataTable("Weekly trading", query=QuerySpec(("quotes", "nipq"), grain="weekly")),
+                DataTable("Weekly trading", query=QuerySpec(("quotes", "nipq"), grain="weekly", x='date')),
                 DataTable.from_plot("Rolling trend data", rolling_trend),
                 ScenarioTable("Products versus Home", scenario_column="product", base="Home",
                               metrics=("quotes", "nipq"), group_by="channel"),

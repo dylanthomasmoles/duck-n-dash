@@ -18,7 +18,7 @@ class ColumnTests(unittest.TestCase):
         pl.DataFrame(dict(day=[date(2026,1,1),date(2026,1,1),date(2026,1,2),date(2026,1,2)],
                           insurer=['A','B','A','B'], price=[10.,20.,40.,30.],
                           tier=[1,1,2,2], actual=[0,1,1,None], prediction=[.2,.5,.8,None])).write_parquet(self.path)
-        self.dataset = d.Dataset(str(self.path), time_column='day',
+        self.dataset = d.Dataset(str(self.path),
             columns=(d.Column('error','actual - prediction'),d.Column('squared_error','error * error')),
             post_filter_columns=(d.Column('relative','price / AVG(price) OVER ()'),
                                  d.Column('rank','RANK() OVER (PARTITION BY day, tier ORDER BY price)'),
@@ -64,12 +64,12 @@ class ColumnTests(unittest.TestCase):
                     e.query(d.QuerySpec(('rows',),filters=(d.Predicate('relative','eq',1,scope=scope),)))
             with self.assertRaisesRegex(ValueError,'cannot be used as a filter'): e.filter_options('rank')
             with self.assertRaisesRegex(ValueError,'rolling inputs'):
-                e.query(d.QuerySpec(('bad',),grain='daily'))
+                e.query(d.QuerySpec(('bad',),grain='daily', x='day'))
 
     def test_reporting_population_does_not_cut_rolling_history(self):
         metrics=self.metrics+(d.RollingMetric('total',d.CalendarWindow(periods=2),name='rolling'),)
         with d.DuckDBEngine(self.dataset,metrics) as e:
-            q=d.QuerySpec(('rolling','relative_mean'),grain='daily',start=date(2026,1,2),end=date(2026,1,2))
+            q=d.QuerySpec(('rolling','relative_mean'),grain='daily',start=date(2026,1,2),end=date(2026,1,2), x='day')
             row=e.query(q).row(0,named=True)
             self.assertEqual(row['rolling'],50.)
             self.assertEqual(row['relative_mean'],1.)
@@ -125,7 +125,7 @@ class ColumnTests(unittest.TestCase):
             self.assertEqual(len(plot.figure(e).layout.shapes),1)
             self.assertTrue(e.bin_edges('relative',d.BinSpec(n=2)))
             with self.assertRaisesRegex(ValueError,'rolling inputs'):
-                e.query(d.QuerySpec(('roll',),grain='daily',group_by=('rank',)))
+                e.query(d.QuerySpec(('roll',),grain='daily',group_by=('rank',), x='day'))
 
     def test_dashboard_routes_metric_scopes_away_from_distributions(self):
         from streamlit.testing.v1 import AppTest

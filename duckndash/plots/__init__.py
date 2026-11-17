@@ -10,3 +10,9 @@ __all__ = [
     "HistogramPlot", "BoxPlot", "HeatmapPlot", "DoubleLiftPlot", "ROCPlot",
     "ScatterPlot", "LinePlot",
 ]
+
+from .style import (
+    PlotStyle, LineStyle, MarkerStyle, SeriesStyle, SeriesSelector, AxisStyle, LegendStyle, BarLabels, StackTotals, PointLabels, HeatmapStyle
+)
+
+__all__ += ['PlotStyle', 'LineStyle', 'MarkerStyle', 'SeriesStyle', 'SeriesSelector', 'AxisStyle', 'LegendStyle', 'BarLabels', 'StackTotals', 'PointLabels', 'HeatmapStyle']

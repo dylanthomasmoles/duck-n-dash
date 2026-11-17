@@ -56,13 +56,12 @@ class PopulationStages:
         shared = tuple(f for f in filters if f.scope is None)
         history_filters = shared
         if spec is not None:
-            axis = spec.x or self.dataset.time_column
+            axis = spec.x
             if spec.grain != 'overall' or (spec.x and any(self._has_rolling(n) for n in spec.metrics)):
                 history_filters = tuple(f for f in shared if not (f.column == axis and f.operator == 'range'))
             if spec.start is not None or spec.end is not None:
-                axis = axis or self.dataset.time_column
                 if axis is None:
-                    raise ValueError('Reporting bounds require a time column')
+                    raise ValueError('Reporting bounds require an explicit x column')
                 shared += (Predicate(axis, 'range', (spec.start, spec.end)),)
         where, params = self._where(shared)
         history_where, history_params = self._where(history_filters)

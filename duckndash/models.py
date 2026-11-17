@@ -146,7 +146,6 @@ class Column:
 class Dataset:
     paths: str | tuple[str, ...]
     preparation_sql: str = "SELECT * FROM source"
-    time_column: str | None = None
     columns: tuple[Column, ...] = ()
     post_filter_columns: tuple[Column, ...] = ()
 
@@ -298,6 +297,10 @@ class QuerySpec:
     def __post_init__(self):
         if self.grain not in {"second", "minute", "hourly", "daily", "weekly", "monthly", "annually", "overall"}:
             raise ValueError("Unsupported grain")
+        if self.grain != 'overall' and (not isinstance(self.x, str) or not self.x.strip()):
+            raise ValueError('Temporal queries require an explicit x column')
+        if self.grain == 'overall' and (self.start is not None or self.end is not None):
+            raise ValueError('Overall queries do not accept start/end; use a range Predicate on an explicit date column')
         if self.start is not None:
             time_bound_ns(self.start)
         if self.end is not None:

@@ -1,6 +1,7 @@
 """Heatmaps, paired double-lift and exact ROC displays."""
-from dataclasses import dataclass
+from dataclasses import field, dataclass
 from typing import Callable
+from .style import PlotStyle, BarLabels, PointLabels, HeatmapStyle, finish
 
 import polars as pl
 import plotly.graph_objects as go
@@ -28,6 +29,8 @@ class HeatmapPlot(BasePlot):
     filters: tuple[Predicate, ...] = ()
     title: str | None = None
     customise: Callable | None = None
+    style: PlotStyle | None = field(default=None, kw_only=True)
+    heatmap_style: HeatmapStyle | None = field(default=None, kw_only=True)
 
     def __post_init__(self):
         if self.x == self.y:
@@ -80,9 +83,7 @@ class HeatmapPlot(BasePlot):
         figure.update_yaxes(title=self.y, type='category', tickmode='array',
                             tickvals=[f'y:{order}' for order, _ in ys], ticktext=[label for _, label in ys])
         _layout(figure, self.title or self.name)
-        if self.customise:
-            self.customise(figure)
-        return figure
+        return finish(self, figure, metrics)
 
     def render(self, engine, filters=(), *, key=None):
         import streamlit as st
@@ -103,6 +104,9 @@ class DoubleLiftPlot(BasePlot):
     filters: tuple[Predicate, ...] = ()
     title: str | None = None
     customise: Callable | None = None
+    style: PlotStyle | None = field(default=None, kw_only=True)
+    bar_labels: BarLabels | None = field(default=None, kw_only=True)
+    point_labels: PointLabels | None = field(default=None, kw_only=True)
 
     def __post_init__(self):
         if self.ranking not in ('ratio', 'difference'):
@@ -151,9 +155,7 @@ class DoubleLiftPlot(BasePlot):
         figure.update_yaxes(title='Exposure-weighted mean', secondary_y=True)
         figure.update_layout(meta=dict(diagnostics or {}))
         _layout(figure, self.title or self.name)
-        if self.customise:
-            self.customise(figure)
-        return figure
+        return finish(self, figure, metrics)
 
     def render(self, engine, filters=(), *, key=None):
         import streamlit as st
@@ -177,6 +179,8 @@ class ROCPlot(BasePlot):
     filters: tuple[Predicate, ...] = ()
     title: str | None = None
     customise: Callable | None = None
+    style: PlotStyle | None = field(default=None, kw_only=True)
+    point_labels: PointLabels | None = field(default=None, kw_only=True)
     supports_scopes = False
 
     def __post_init__(self):
@@ -215,9 +219,7 @@ class ROCPlot(BasePlot):
         figure.update_yaxes(title='True positive rate',range=[0,1])
         figure.update_layout(meta=dict(diagnostics=diagnostics or {}))
         _layout(figure,self.title or self.name)
-        if self.customise:
-            self.customise(figure)
-        return figure
+        return finish(self, figure, metrics)
 
     def render(self, engine, filters=(), *, key=None):
         super().render(engine,filters,key=key)

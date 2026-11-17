@@ -96,10 +96,10 @@ class StreamlitTests(unittest.TestCase):
             return original(engine, query)
         script = """
 from duckndash import *
-Dashboard('Batching', Dataset('data/quotes.parquet', time_column='date'),
+Dashboard('Batching', Dataset('data/quotes.parquet'),
     (Metric('quotes', 'SUM(quotes)'), Metric('income', 'SUM(net_income)')),
-    plots=(TimeSeriesPlot('Quotes', y=('quotes',), grain='monthly'),
-           TimeSeriesPlot('Income', y=('income',), grain='monthly'))).render()
+    plots=(TimeSeriesPlot('Quotes', y=('quotes',), grain='monthly', x='date'),
+           TimeSeriesPlot('Income', y=('income',), grain='monthly', x='date'))).render()
 """
         with patch.object(DuckDBEngine, '_compile', compile_query):
             app = AppTest.from_string(script).run()

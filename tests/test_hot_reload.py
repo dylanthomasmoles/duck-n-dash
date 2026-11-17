@@ -29,14 +29,14 @@ class HotReloadTests(unittest.TestCase):
                     code = f"""
                 import duckndash as d
                 d.run(lambda: d.Dashboard(
-                    'Reload', d.Dataset({str(source)!r}, time_column='day'),
+                    'Reload', d.Dataset({str(source)!r}),
                     (d.Metric('sales', 'SUM(sold)'), d.Metric('quotes', 'COUNT(*)'),
                      d.DerivedMetric('conversion', 'sales / NULLIF(quotes, 0)', format='.1%'),
                      d.RollingMetric('conversion', d.CalendarWindow(), name='smooth')),
                     filters=d.FilterGroup('products', d.Filter('product')),
                     plots=(d.KPICard('Conversion', 'conversion'),
                            d.TimeSeriesPlot('Rolling', y='smooth', average_lines='overall',
-                               annotations=d.DateAnnotation('2026-01-01', 'Before edit'))),
+                               annotations=d.DateAnnotation('2026-01-01', 'Before edit'), x='day')),
                 ))
                 """
                     script.write_text(code)

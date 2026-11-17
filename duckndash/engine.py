@@ -478,7 +478,7 @@ class DuckDBEngine(PopulationStages):
     def _compile(self, spec):
         self._set_scopes(spec.filters)
         if any(self._has_rolling(name) for name in spec.metrics):
-            axes = spec.group_by + ((spec.x or self.dataset.time_column,) if spec.x or self.dataset.time_column else ())
+            axes = spec.group_by + ((spec.x,) if spec.x else ())
             if any(column.lower() in self._post_names for column in axes):
                 raise ValueError('Post-filter columns cannot define rolling inputs, axes or groups')
         if not spec.metrics:
@@ -487,7 +487,7 @@ class DuckDBEngine(PopulationStages):
             raise ValueError("Duplicate grouping columns")
         if len(set(spec.metrics)) != len(spec.metrics):
             raise ValueError("Duplicate metric names")
-        x = spec.x or (self.dataset.time_column if spec.grain != "overall" else None)
+        x = spec.x
         if set(spec.metrics).intersection(spec.group_by + ((x,) if x else ())):
             raise ValueError("Metric output names must differ from x and grouping columns")
         where, params = self._where(spec.filters)
@@ -495,13 +495,6 @@ class DuckDBEngine(PopulationStages):
         if spec.grain == "overall":
             if any(self._has_rolling(n) for n in spec.metrics):
                 return self._compile_numeric(spec)
-            if spec.start or spec.end:
-                self._time_column(self.dataset.time_column)
-                t = self._column(self.dataset.time_column)
-                for op, value in ((">=", spec.start), ("<=", spec.end)):
-                    if value:
-                        where += f" AND epoch_ns(CAST({t} AS TIMESTAMP_NS)) {op} ?"
-                        params.append(time_bound_ns(value, upper=op == "<="))
             dimensions = ([self._column(spec.x)] if spec.x else []) + groups
             if len(set(dimensions)) != len(dimensions):
                 raise ValueError("x cannot also be a grouping column")
@@ -520,7 +513,9 @@ class DuckDBEngine(PopulationStages):
             raise ValueError('Time queries require a timezone-free ' + ('timestamp' if timestamp else 'date/timestamp') + f' column: {name}')
 
     def _time_reporting(self, spec):
-        axis = spec.x or self.dataset.time_column
+        axis = spec.x
+        if not isinstance(axis, str) or not axis.strip():
+            raise ValueError('Temporal operations require an explicit x column')
         self._time_column(axis, timestamp=spec.grain in ('second', 'minute', 'hourly'))
         low = time_bound_ns(spec.start) if spec.start is not None else None
         high = time_bound_ns(spec.end, upper=True) if spec.end is not None else None
