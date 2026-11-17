@@ -71,7 +71,7 @@ class ColumnTests(unittest.TestCase):
         with d.DuckDBEngine(self.dataset,metrics) as e:
             q=d.QuerySpec(('rolling','relative_mean'),grain='daily',start=date(2026,1,2),end=date(2026,1,2))
             row=e.query(q).row(0,named=True)
-            self.assertEqual(row['rolling'],100.)
+            self.assertEqual(row['rolling'],50.)
             self.assertEqual(row['relative_mean'],1.)
             scoped=replace(q,metrics=('rank_mean',),filters=(d.Predicate('insurer','eq','A',scope='competitor'),))
             self.assertEqual(e.query(scoped)['rank_mean'][0],2.)
@@ -110,7 +110,7 @@ class ColumnTests(unittest.TestCase):
         with d.DuckDBEngine(self.dataset,self.metrics+(d.RollingMetric('total',d.NumericWindow(15),name='roll'),)) as e:
             row=e.query(d.QuerySpec(('roll','relative_mean'),x='price',
                 filters=(d.Predicate('price','range',(30,30)),))).row(0,named=True)
-            self.assertEqual(row['roll'],50.)  # 20 + 30, despite reporting only x=30.
+            self.assertEqual(row['roll'],25.)  # Mean of 20 and 30, despite reporting only x=30.
             self.assertEqual(row['relative_mean'],1.)
             for display in (d.HistogramPlot('bad','price',filters=(d.Predicate('rank','eq',1),)),
                             d.XYPlot('bad',x='insurer',y='rows',filters=(d.Predicate('rank','eq',1,scope='competitor'),))):

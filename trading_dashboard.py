@@ -11,15 +11,14 @@ DATA_DIR = Path(__file__).resolve().parent / "data" / "duck_and_cover"
 def build_dashboard(data_dir=DATA_DIR):
     # One source row = one complete quote, including quotes that did not sell.
     dataset = dnd.Dataset(str(data_dir / "trading.parquet"),
-                          time_column="quote_datetime", missing_dates="unknown")
+                          time_column="quote_datetime")
     metrics = (
-        dnd.Metric("quotes", "COUNT(*)", "Quotes", ",.0f", additive=True, null_value=0),
-        dnd.Metric("sales", "SUM(CAST(sold AS INTEGER))", "Sales", ",.0f", additive=True),
+        dnd.Metric("quotes", "COUNT(*)", "Quotes", ",.0f"),
+        dnd.Metric("sales", "SUM(CAST(sold AS INTEGER))", "Sales", ",.0f", null_value=0),
         dnd.DerivedMetric("conversion", "sales / NULLIF(quotes, 0)", "Conversion", ".1%"),
-        dnd.Metric("gwp", "SUM(written_premium)", "Written premium (£)", ",.0f", additive=True),
+        dnd.Metric("gwp", "SUM(written_premium)", "Written premium (£)", ",.0f", null_value=0),
         dnd.DerivedMetric("average_premium", "gwp / NULLIF(sales, 0)", "Premium per sale (£)", ",.2f"),
-        dnd.RollingMetric("quotes", CalendarWindow(grain='weeks', periods=7), name='quotes_rolling',
-                          aggregation='mean', alias='Quotes per week · 7-week rolling average'),
+        dnd.RollingMetric("quotes", CalendarWindow(grain='weeks', periods=7), name='quotes_rolling', alias='Quotes per week · 7-week rolling average'),
         dnd.RollingMetric("conversion", CalendarWindow(grain='weeks', periods=7), name='conversion_rolling')
     )
     grain = dnd.Control("grain", "selectbox", "weekly", label="Trend grain",

@@ -21,7 +21,7 @@ def build_dashboard(data_dir=DATA_DIR):
                          ELSE 0 END"""),
         ))
     metrics = (
-        dnd.Metric("product_rows", "COUNT(*)", "Product rows", ",.0f", additive=True),
+        dnd.Metric("product_rows", "COUNT(*)", "Product rows", ",.0f", null_value=0),
         dnd.Metric("actual_rate", "AVG(purchased)", "Actual purchase rate", ".1%"),
         dnd.Metric("logistic_rate", "AVG(prediction_logistic)", "Logistic mean prediction", ".1%"),
         dnd.Metric("gbm_rate", "AVG(prediction_gbm)", "GBM mean prediction", ".1%"),

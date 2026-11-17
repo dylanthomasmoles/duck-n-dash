@@ -36,11 +36,11 @@ def main():
                 hash(i + 1) AS payload1, hash(i + 2) AS payload2,
                 hash(i + 3) AS payload3, hash(i + 4) AS payload4
                 FROM range({args.rows}) t(i)) TO '{path}' (FORMAT PARQUET)""")
-        dataset = Dataset(str(path), time_column='day', missing_dates='no_activity',
+        dataset = Dataset(str(path), time_column='day',
                           preparation_sql='''SELECT *, 10.0::DOUBLE AS current_prediction,
                               8.0 + CAST(payload1 % 41 AS DOUBLE)/10 AS candidate_prediction,
                               CAST(payload2 % 5 + 1 AS DOUBLE) AS exposure FROM source''')
-        metrics = (Metric('quotes', 'SUM(quotes)', additive=True),
+        metrics = (Metric('quotes', 'SUM(quotes)', null_value=0),
                    Metric('nipq', 'SUM(income)/NULLIF(SUM(quotes),0)'),
                    RollingMetric('quotes', CalendarWindow(periods=28)),
                    RollingMetric('nipq', CalendarWindow(periods=28)))
@@ -67,12 +67,18 @@ def main():
             fixed_result = engine.query(query)
             fixed_seconds = perf_counter() - start
             engine.set_metrics(metrics + (RollingMetric('quotes', CalendarWindow(periods=28),
-                name='quotes_mean', aggregation='mean'),))
+                name='quotes_mean'),))
             mean_result = engine.query(replace(query,metrics=('quotes_mean',)))
-            # This reporting interval has more than 28 days of real history.
+            # Independent daily-period oracle for the first reporting endpoint.
             from math import isclose
-            assert all(isclose(mean, total/28,rel_tol=1e-10)
-                       for mean,total in zip(mean_result['quotes_mean'],fixed_result['quotes_28d']))
+            first = mean_result.row(0,named=True)
+            endpoint = first['day'] + timedelta(days=6)
+            expected = engine._connection.sql("""WITH daily AS (
+                SELECT day, SUM(quotes) v FROM prepared WHERE segment=? GROUP BY day)
+                SELECT AVG(coalesce(v,0)) FROM generate_series(?::DATE-INTERVAL '27 days',
+                    ?::DATE, INTERVAL '1 day') periods(p) LEFT JOIN daily ON day=p""",
+                params=[first['segment'],endpoint,endpoint]).fetchall()[0][0]
+            assert isclose(first['quotes_mean'],expected,rel_tol=1e-10)
         with DuckDBEngine(dataset, resolve_controls(configurable, {'period': 28})) as engine:
             start = perf_counter()
             configurable_result = engine.query(query)
@@ -174,13 +180,13 @@ def main():
             con.execute(f"""COPY (SELECT make_timestamp_ns({origin_ns} + (i % 120) * 1000000000 + (i % 1000) * 1000000) AS ts,
                 1::BIGINT AS requests, (i % 5 = 0)::INTEGER AS failures
                 FROM range({args.rows}) t(i)) TO '{traffic_path}' (FORMAT PARQUET)""")
-        traffic_metrics = (Metric('requests', 'SUM(requests)', additive=True),
-                           Metric('failures', 'SUM(failures)', additive=True),
+        traffic_metrics = (Metric('requests', 'SUM(requests)', null_value=0),
+                           Metric('failures', 'SUM(failures)', null_value=0),
                            DerivedMetric('failure_rate', 'failures/NULLIF(requests,0)'),
                            RollingMetric('failures', DurationWindow(seconds=5), name='failures_5s'))
         traffic_query = QuerySpec(('requests', 'failure_rate', 'failures_5s'), grain='second',
                                   start=origin, end=origin + timedelta(seconds=119, microseconds=999999))
-        with DuckDBEngine(Dataset(str(traffic_path), time_column='ts', missing_dates='no_activity'), traffic_metrics) as engine:
+        with DuckDBEngine(Dataset(str(traffic_path), time_column='ts'), traffic_metrics) as engine:
             start = perf_counter()
             traffic = engine.query(traffic_query)
             intraday_seconds = perf_counter() - start
@@ -190,9 +196,19 @@ def main():
             assert reference['requests'][0] == args.rows
             assert isclose(reference['failure_rate'][0], ((args.rows+4)//5)/args.rows, rel_tol=1e-10)
             last = time_bound_ns(traffic_query.end, upper=True)
-            expected = engine._connection.sql('SELECT sum(failures) FROM prepared WHERE epoch_ns(ts) > ? AND epoch_ns(ts) <= ?',
-                                               params=[last-5_000_000_000,last]).fetchall()[0][0]
-            assert traffic['failures_5s'][-1] == expected
+            def failure_window_mean(endpoint):
+                # Independent AVG over a completed unit grid, including explicit zeros.
+                return engine._connection.sql("""WITH bounds AS (SELECT ?::BIGINT lo, ?::BIGINT hi),
+                    values AS (SELECT date_trunc('second',ts) AS k, SUM(failures) v
+                        FROM prepared, bounds WHERE epoch_ns(ts)>lo AND epoch_ns(ts)<=hi GROUP BY 1),
+                    extent AS (SELECT date_trunc('second',min(ts)) first,
+                        date_trunc('second',max(ts)) last FROM prepared)
+                    SELECT AVG(CASE WHEN p BETWEEN first AND last THEN coalesce(v,0) ELSE v END)
+                    FROM bounds, extent, LATERAL generate_series(date_trunc('second',make_timestamp_ns(lo+1)),
+                        date_trunc('second',make_timestamp_ns(hi)),INTERVAL '1 second') series(p)
+                    LEFT JOIN values ON k=p""",params=[endpoint-5_000_000_000,endpoint]).fetchall()[0][0]
+            expected = failure_window_mean(last)
+            assert isclose(traffic['failures_5s'][-1], expected,rel_tol=1e-10)
             start = perf_counter()
             assert_frame_equal(engine.query(traffic_query), traffic)
             minute_query = replace(traffic_query, grain='minute')
@@ -214,9 +230,8 @@ def main():
             all_frame=engine.query(extended)
             assert all_frame['requests'][0]==0 and all_frame['requests'][-1]==0
             all_last=time_bound_ns(extended.end,upper=True)
-            expected_tail=engine._connection.sql('SELECT sum(failures) FROM prepared WHERE epoch_ns(ts) > ? AND epoch_ns(ts) <= ?',
-                params=[all_last-5_000_000_000,all_last]).fetchall()[0][0]
-            assert all_frame['failures_5s'][-1]==expected_tail
+            expected_tail=failure_window_mean(all_last)
+            assert isclose(all_frame['failures_5s'][-1],expected_tail,rel_tol=1e-10)
             all_mean=engine.time_series_averages(extended,modes={'requests':'mean'})['requests'][0]
             assert isclose(all_mean,args.rows/extended_frame.height,rel_tol=1e-10)
             fill_references=dict(seconds=round(perf_counter()-start,6),activity_buckets=active,

@@ -20,9 +20,9 @@ def build_dashboard(data_dir=DATA_DIR):
     """)
     metrics = (
         dnd.Metric("quotes", "COUNT(DISTINCT quote_id)", "Sampled quotes", ",.0f"),
-        dnd.Metric("expected_sales", "SUM(expected_sale)", "Expected sales", ",.1f", additive=True),
-        dnd.Metric("expected_gwp", "SUM(expected_premium)", "Expected premium (£)", ",.0f", additive=True),
-        dnd.Metric("expected_profit", "SUM(profit)", "Expected profit (£)", ",.0f", additive=True),
+        dnd.Metric("expected_sales", "SUM(expected_sale)", "Expected sales", ",.1f", null_value=0),
+        dnd.Metric("expected_gwp", "SUM(expected_premium)", "Expected premium (£)", ",.0f", null_value=0),
+        dnd.Metric("expected_profit", "SUM(profit)", "Expected profit (£)", ",.0f", null_value=0),
         dnd.Metric("conversion", "AVG(expected_sale)", "Expected conversion", ".1%"),
         dnd.Metric("profit_per_quote", "AVG(profit)", "Expected profit / quote (£)", ",.2f"),
     )

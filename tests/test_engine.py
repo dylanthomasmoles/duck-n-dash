@@ -21,10 +21,10 @@ class EngineTests(unittest.TestCase):
             dict(day=date(2026, 1, 4), species=None, quotes=1, income=3., age=None),
         ]
         self.write()
-        self.metrics = (Metric('quotes', 'SUM(quotes)', additive=True),
+        self.metrics = (Metric('quotes', 'SUM(quotes)', null_value=0),
                         Metric('nipq', 'SUM(income)/NULLIF(SUM(quotes),0)'),
                         Metric('filled', 'SUM(income)/NULLIF(SUM(quotes),0)', null_value=0))
-        self.engine = DuckDBEngine(Dataset(str(self.path), time_column='day', missing_dates='no_activity'), self.metrics)
+        self.engine = DuckDBEngine(Dataset(str(self.path), time_column='day'), self.metrics)
 
     def write(self):
         pl.DataFrame(self.rows).write_parquet(self.path)
@@ -35,15 +35,15 @@ class EngineTests(unittest.TestCase):
 
 
 
-    def test_missing_dates_and_replacements(self):
+    def test_metric_missing_values_and_replacements(self):
         frame = self.engine.query(QuerySpec(('quotes', 'nipq', 'filled'), grain='daily'))
         missing = frame.filter(pl.col('day') == date(2026, 1, 2)).row(0, named=True)
         self.assertEqual(missing['quotes'], 0)
         self.assertIsNone(missing['nipq'])
         self.assertEqual(missing['filled'], 0)
-        with DuckDBEngine(Dataset(str(self.path), time_column='day', missing_dates='unknown'), self.metrics + (RollingMetric('quotes', CalendarWindow(periods=3)),)) as engine:
+        with DuckDBEngine(Dataset(str(self.path), time_column='day'), self.metrics + (RollingMetric('quotes', CalendarWindow(periods=3)),)) as engine:
             unknown = engine.query(QuerySpec(('quotes_3d',), grain='daily'))
-            self.assertIsNone(unknown['quotes_3d'][2])
+            self.assertAlmostEqual(unknown['quotes_3d'][2],16/3)
 
     def test_grains_and_overall(self):
         for grain in ('weekly', 'monthly', 'annually'):
@@ -70,7 +70,7 @@ class EngineTests(unittest.TestCase):
     def test_filters_and_empty_selection(self):
         f = (Predicate('species', 'eq', "A' OR TRUE --"),)
         self.assertEqual(self.engine.query(QuerySpec(('quotes',), filters=f)).height, 1)
-        self.assertIsNone(self.engine.query(QuerySpec(('quotes',), filters=f))['quotes'][0])
+        self.assertEqual(self.engine.query(QuerySpec(('quotes',), filters=f))['quotes'][0],0)
         self.assertEqual(self.engine.query(QuerySpec(('quotes',), grain='daily', filters=(Predicate('species', 'in', ()),))).height, 0)
         self.assertEqual(self.engine.filter_options('species'), ('A', 'B', 'C'))
 

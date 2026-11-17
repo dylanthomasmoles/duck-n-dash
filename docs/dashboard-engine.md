@@ -10,7 +10,8 @@ continues to resolve. ROC computation lives in engine.py, not a plotting module.
 
 For the current authoring path and battle-test recipes, start with
 [the authoring manual](authoring.md). The column-stage and helper additions below
-extend the original API sections; Dataset now defaults to `missing_dates="no_activity"`.
+extend the original API sections. See [rolling semantics and API migration](rolling-metrics.md)
+for period-window averages and metric-level missing-value policy.
 
 ## Architecture and quick start
 
@@ -33,11 +34,10 @@ from duckndash import (
 source = Dataset(
     "data/quotes.parquet",  # a local path, glob, or tuple of paths/globs
     time_column="date",
-    missing_dates="no_activity",
 )
 metrics = (
-    Metric("quotes", "SUM(quotes)", alias="Quotes", format=",.0f", additive=True),
-    Metric("income", "SUM(net_income)", alias="Net income", format=",.0f", additive=True),
+    Metric("quotes", "SUM(quotes)", alias="Quotes", format=",.0f", null_value=0),
+    Metric("income", "SUM(net_income)", alias="Net income", format=",.0f", null_value=0),
     Metric("nipq", "SUM(net_income) / NULLIF(SUM(quotes), 0)",
            alias="Net income per quote", format=".2f"),
 )
@@ -55,7 +55,6 @@ source = Dataset(
         FROM source
     """,
     time_column="date",
-    missing_dates="no_activity",
 )
 print(source.schema())   # column → DuckDB type; opens a short-lived connection
 print(source.version())  # resolved file paths, sizes and nanosecond modification times
@@ -63,22 +62,24 @@ print(source.version())  # resolved file paths, sizes and nanosecond modificatio
 
 Only local files are supported in v1. Fetch remote snapshots upstream. Preparation SQL may reference other local Parquet files, but automatic version tracking covers only declared `paths`; call Refresh after changing other preparation inputs.
 
-`missing_dates` defaults to `"no_activity"`: absent rows contribute no observations;
-additive metrics can fill empty totals with zero within group activity. Choose `"unknown"` explicitly when
-a time bucket/window with an absent calendar day for a grouping combination means
-unknown metrics. Ratios remain null unless configured otherwise. This is a
-dataset-level declaration; individual metric null replacement remains available.
+Missing values belong to each metric. A missing temporal bucket starts as NULL,
+including absent COUNT buckets. Set null_value=0 explicitly where zero means no
+activity; otherwise leave null_value=None. There are no daily completeness tests.
 
 ## Metric: author an aggregate once
 
-`Metric(name, formula, alias=None, format=None, null_value=None, additive=False, scope=None, fill="activity")` defines an aggregate SQL expression. Names are stable query keys, aliases are presentation labels and `format` is a Plotly/D3 format string. Metric names should not overlap source x or grouping columns.
+`Metric(name, formula, alias=None, format=None, null_value=None, scope=None, fill="activity")` defines an aggregate SQL expression. Names are stable query keys, aliases are presentation labels and `format` is a Plotly/D3 format string. Metric names should not overlap source x or grouping columns.
 
 ```python
 Metric("conversion", "SUM(sales) / NULLIF(SUM(quotes), 0)",
        alias="Conversion", format=".1%", null_value=0)
 ```
 
-Always aggregate the numerator and denominator before division. `AVG(daily_ratio)` has different semantics. `additive=True` declares that an empty period means zero when the dataset declares no activity. `null_value` replaces final nulls after calculations; it is not substituted into source data or intermediate ratios.
+For ordinary metric ratios aggregate numerator and denominator before division.
+For rolling derived metrics the base period dependencies are averaged independently
+before their formula is evaluated. A pure ratio Metric instead averages period
+ratios. Replacements apply to completed base period values, not source rows.
+
 
 Base Metric formulas refer to source columns, not other metric aliases. Use DerivedMetric (below) to combine registered metrics. Repeat aggregate expressions when needed. SQL is trusted developer input: do not accept formulas/preparation SQL from dashboard viewers. Filter values, in contrast, are bound parameters.
 
@@ -125,7 +126,11 @@ metrics = (nipq, nipq_7dma)
 
 A metric instance is registered automatically with its rolling version. A DerivedMetric instance's named dependencies must also be registered. Identical implicit/explicit sources are reused, conflicting definitions fail, and missing sources fail at engine construction. Generated names are `<source>_<periods><d/w/m/y>` for calendar windows, such as `nipq_7d`; numeric windows use `<source>_range<width>`. Override `name=` for multiple windows with different columns but otherwise identical settings. Display aliases are generated from the resolved source label unless supplied.
 
-`RollingMetric` inherits source formatting, null replacement and additive behaviour unless overridden. Its source's shared and named filter scopes are preserved. Null replacement is applied to the final result, not to source rows or intermediate period ratios. Derived metrics can combine raw and rolling results; cycles and nested rolling calculations are rejected.
+RollingMetric inherits source formatting and fill unless overridden. All rolling
+metrics use period AVG. NULL inputs are ignored; zero inputs participate; all-NULL
+windows remain NULL. Derived sources recursively average base dependencies before
+evaluating formulas. Source scopes are preserved; cycles and nested rolling are
+rejected. Replacements belong to source metrics and apply before averaging.
 
 ### CalendarWindow
 
@@ -413,7 +418,7 @@ Use a named scope when a filter must affect only certain measures. For example, 
 from duckndash import DerivedMetric
 
 metrics = (
-    Metric("quotes", "SUM(quote_count)", additive=True),
+    Metric("quotes", "SUM(quote_count)", null_value=0),
     Metric("sales", "COALESCE(SUM(sale_count), 0)", scope="sales"),
     DerivedMetric("conversion", "sales / NULLIF(quotes, 0)",
                   alias="Selected product sales / all quotes", format=".1%"),
@@ -430,7 +435,7 @@ filters = (
 
 For Home selected, quote counts include Home-converted, other-converted and unconverted quotes. Sales count only Home sales. Date/channel filters still apply to both. An empty widget selection does not restrict sales. Automatic widget options exclude nulls; selecting specific products limits sales to those known products. A programmatic Predicate with an empty tuple still explicitly matches no rows.
 
-`DerivedMetric` accepts scalar SQL expressions of registered metric names, including other derived metrics. It expands dependencies automatically; they need not be separately requested in `QuerySpec.metrics`. Unknown references and cycles raise errors. It inherits the alias, format, null replacement and additive options from `Metric`, but cannot declare its own scope. Its dependencies determine scopes. Aggregate functions, subqueries and window expressions belong in base metrics, not derived metrics.
+`DerivedMetric` accepts scalar SQL expressions of registered metric names, including other derived metrics. It expands dependencies automatically; they need not be separately requested in `QuerySpec.metrics`. Unknown references and cycles raise errors. It inherits the alias, format and null replacement options from `Metric`, but cannot declare its own scope. Its dependencies determine scopes. Aggregate functions, subqueries and window expressions belong in base metrics, not derived metrics.
 
 ```python
 selected = Predicate("sold_product", "in", ("Home",), scope="sales")
@@ -482,36 +487,10 @@ Filter("premium", "numeric_range", label="Premium")  # paired text inputs
 
 Changing display grain does not change a rolling metric's calendar grain or window. QuerySpec and XYPlot no longer accept rolling_days/rolling_periods; migrate those settings to named RollingMetric definitions. Clear resets numeric text endpoints to blank; source min/max remain visible as hints.
 
-RollingMetric defaults to `aggregation="source"`: it reevaluates the source SQL
-over the window. A COUNT or SUM therefore gives a rolling total, while a ratio
-retains its ratio-of-totals semantics. To plot average volume per calendar period:
-
-```python
-RollingMetric("quotes", CalendarWindow("weeks", 7), name="quotes_rolling",
-              aggregation="mean", alias="Average weekly quotes · 7 weeks")
-```
-
-`mean` requires an additive source and a CalendarWindow. It divides the source
-window result by available calendar periods: one, then two, up to the configured
-window length. Periods are counted from the group's first observation on the
-window's date column, using shared filters/cohort constraints independently of
-metric scopes. History before reporting bounds contributes to both numerator and
-denominator. Partial edge periods count once; their totals are not extrapolated
-to full weeks. Interior empty periods still count in the denominator, following
-Dataset.missing_dates for unknown versus no activity.
-
-Rolling calendar/duration coverage checks are clipped to the group's first/last
-observations. A partial initial or final week is not missing coverage. Gaps inside
-that observed extent still produce unknown results under missing_dates="unknown".
-Final null replacements and activity masking remain unchanged; fill="activity"
-still prevents trailing values beyond the activity span. Numeric and duration
-windows retain source aggregation only. Automatically generated mean names add
-`_mean`, and cache keys include the aggregation choice.
-
-For this explicit rolling mean, `average_lines="mean"` uses source totals at
-the **window's calendar grain**, so a weekly rate has a weekly reference even
-when sampled daily or monthly. `overall` still returns the unwindowed source
-total. Other rolling metrics retain display-grain source mean references.
+RollingMetric always averages period metric values. See
+[the full rolling specification](rolling-metrics.md) for calendar, duration and
+numeric windows, partial boundaries, derived dependencies and migration. No
+aggregation selector, additive flag or dataset missing-date policy remains.
 
 `OneWayPlot` supports additional `group_by` dimensions, like `XYPlot`. Each grouping combination produces its own bar and line traces on a shared category/bin axis. See grouped comparisons below.
 
@@ -928,7 +907,7 @@ HeatmapPlot("NIPQ by age and channel", x="age", y="channel", z="nipq",
 The two factors must be distinct source columns. z and optional hover_metrics are
 registered metrics. Both factors are mapped before DuckDB aggregates original
 rows, retaining scopes, correctly recalculated ratios and derived expressions.
-Absent cells are null gaps, including when additive metrics would otherwise use
+Absent cells are null gaps, including when metrics explicitly use
 zero for an observed empty total. There is no grouping/faceting or automatic
 exposure threshold in this version.
 
@@ -1138,8 +1117,8 @@ The same setting can be bound to an applied Control.
 Neither mode infers denominators or weighting from author SQL. For RollingMetric,
 references use the unwindowed source. Derived expressions recursively unwrap
 rolling dependencies while retaining their expression and scopes. For mean, that
-source expression is evaluated at the display grain using the requested metric's
-resolved null/fill settings; plotted rolling points are never averaged. A seven-
+source expression is evaluated at its window grain for rolling metrics (display
+grain for raw metrics), using the source null/fill settings; plotted rolling points are never averaged. A seven-
 week rolling quote line therefore has a mean **weekly source volume** at weekly
 resolution, not a mean seven-week volume. Hover/name and reference metadata identify
 mode and source grain. Metric formats and series colours are preserved.
@@ -1188,23 +1167,12 @@ scopes and values: a genuine zero observation establishes activity. A group with
 no reporting observations has no span. Source rows/expressions are not completed
 or filled; the policy applies to final results.
 
-With activity, explicit null_value and automatic additive zeros (when the Dataset
-uses missing_dates="no_activity") apply only inside that span. Inactive ends remain
-null, including empty COUNT outputs that would otherwise manufacture zeros.
-Interior gaps retain normal SQL/null behaviour unless a replacement applies.
-With all, replacements apply over the complete reporting axis, restoring the
-former full-axis behaviour. It does not add missing source rows or bypass unknown
-coverage checks. Without a replacement, nulls remain null. With activity, rolling
-outputs are also null outside the span, even if earlier observations remain in
-the window. Pre-reporting history still contributes to calculations inside the
-span; use fill="all" to retain rolling tails beyond it.
-
-Dataset.missing_dates answers whether absent calendar observations are unknown or
-no activity. Metric.fill answers **where final temporal results are allowed**. Under unknown,
-leave null_value=None to retain unknown results; explicit null_value=0 fills unknown
-results inside activity unless fill="all" is chosen. Non-temporal replacements
-remain unchanged. To migrate charts requiring the old full-axis zeros/replacements,
-set fill="all" on the relevant source/derived metric or override it on the roll.
+With activity, explicit null_value replacements apply only inside the shared
+span. With all, replacements apply across the required temporal grid. There are
+no implicit zeros. Rolling sources use these completed period values as AVG
+inputs; rolling outputs are masked outside activity unless fill="all". Source
+history remains available before reporting bounds. There is no Dataset.missing_dates
+setting or per-day coverage check. Non-temporal explicit replacements remain.
 
 ### Intraday grains and bounds
 
@@ -1219,9 +1187,9 @@ that the inclusive reporting endpoint is honoured exactly. A date bound covers
 the entire corresponding day; a datetime bound is an inclusive exact instant.
 Bounds are normalised before intersections, so mixed date/datetime filters work.
 Exact instants also apply at daily/coarser grains. Empty intraday buckets are
-completed; under no_activity additive metrics become zero and ratios retain null
-behaviour. Under unknown, raw empty intraday buckets remain unknown. Daily/coarser
-calendar coverage rules remain unchanged.
+completed as NULL, or replaced by the metric's explicit null_value where its
+fill policy permits. Partial periods are actual observed values, not incomplete
+coverage failures.
 
 The engine compares integer nanosecond timestamps, evaluates rolling metrics at
 one nanosecond before the next bucket boundary (capped by reporting end), and
@@ -1333,11 +1301,11 @@ General helpers live directly in `duckndash.metrics`, with model helpers in
 
 | Helper | Signature after name | Defaults |
 |---|---|---|
-| Count | `column=None, alias=None, format=",.0f", *, null_value=None, additive=True, scope=None, fill="activity"` | Counts rows, or non-null column values |
-| Sum | `column, alias=None, format=None, *, null_value=None, additive=True, scope=None, fill="activity"` | SQL SUM; empty/all-null is null |
-| Mean | `column, alias=None, format=None, *, null_value=None, additive=False, scope=None, fill="activity"` | SQL AVG; nulls omitted |
-| model.BrierScore | `*, actual, prediction, alias=None, format=".4f", null_value=None, additive=False, scope=None, fill="activity"` | Mean squared probability error |
-| model.Accuracy | `*, actual, prediction, threshold=.5, alias=None, format=".1%", null_value=None, additive=False, scope=None, fill="activity"` | Mean correct binary classifications |
+| Count | `column=None, alias=None, format=",.0f", *, null_value=None, scope=None, fill="activity"` | Counts rows, or non-null column values |
+| Sum | `column, alias=None, format=None, *, null_value=None, scope=None, fill="activity"` | SQL SUM; empty/all-null is null |
+| Mean | `column, alias=None, format=None, *, null_value=None, scope=None, fill="activity"` | SQL AVG; nulls omitted |
+| model.BrierScore | `*, actual, prediction, alias=None, format=".4f", null_value=None, scope=None, fill="activity"` | Mean squared probability error |
+| model.Accuracy | `*, actual, prediction, threshold=.5, alias=None, format=".1%", null_value=None, scope=None, fill="activity"` | Mean correct binary classifications |
 
 Identifiers are quoted as column names, never interpreted as expressions. Model
 helpers exclude pairs with null actual/prediction; authors supply binary 0/1 targets

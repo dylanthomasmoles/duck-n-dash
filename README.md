@@ -46,7 +46,7 @@ from duckndash import (
 
 Dashboard(
     "Trading",
-    Dataset("data/quotes.parquet", time_column="date", missing_dates="no_activity"),
+    Dataset("data/quotes.parquet", time_column="date"),
     metrics=(
         Metric("nipq", "SUM(net_income) / NULLIF(SUM(quotes), 0)",
                alias="Net income per quote", format=".2f"),
@@ -165,15 +165,17 @@ is now available, with standalone dashboard starters described below.
 
 ## Time-series enhancements
 
-`RollingMetric` evaluates its source over a window: rolling COUNT/SUM gives a
-total, while rolling conversion retains a ratio of totals. For average weekly
-volume, use `RollingMetric("quotes", CalendarWindow("weeks", 7),
-aggregation="mean")` with an additive source. This divides the window total by
-the available calendar periods, growing from one up to seven; it does not
-average quote rows. Partial first/last periods count once, without extrapolation.
-Rolling coverage checks trim to the group's observed extent, while genuinely
-missing interior dates still follow Dataset.missing_dates. Activity/NA rules apply. Its mean reference uses weekly
-source totals even when the curve is sampled daily or monthly.
+`RollingMetric` averages period metric values with SQL `AVG`: zeros count,
+NULLs are ignored, and all-NULL windows remain NULL. A seven-week window uses
+weekly values, including current partial weeks; gaps do not invalidate the window
+or cause it to reach further back. Derived sources average their base dependencies
+independently before evaluating their formula graph. Define a pure Metric with a
+ratio expression to average period ratios instead.
+
+Missing-value settings belong to metrics: `null_value=None` preserves missing
+periods; `null_value=0` supplies zero inputs before rolling. Dataset.missing_dates,
+additive and RollingMetric aggregation/null_value have been removed. See the
+[rolling specification and migration guide](docs/rolling-metrics.md).
 
 ```python
 from duckndash import DateAnnotation, DatetimeAnnotation, DurationWindow
@@ -195,7 +197,7 @@ applied Controls. Annotations are presentation only and do not change query keys
 
 Metrics now default to `fill="activity"`: replacements stay between the first and
 last observed display buckets per group. Use `fill="all"` to retain full-axis
-filling. This is independent of Dataset.missing_dates. Rolling outputs also stop
+filling. Rolling outputs also stop
 at activity boundaries, even when earlier observations remain in the window.
 Pre-reporting history still contributes inside the activity span, and fill values
 never enter intermediate expressions.
@@ -299,7 +301,7 @@ uv sync --locked
 On 12 November 2026, the local environment was rebuilt because its interpreter
 under `/tmp/pricing-python` had lost its standard library. The repaired `.venv`
 uses uv's persistent managed Python 3.12.12. No dependency or lockfile changes
-were needed. The current suite has 159 tests with the optional generation group
+were needed. The current suite has 163 tests with the optional generation group
 enabled, including ten data-generation tests. Tests cover general functionality
 using controlled fixtures; the four dataset dashboards are flexible author
 examples, and their plot selections, widget keys and output shapes are not test

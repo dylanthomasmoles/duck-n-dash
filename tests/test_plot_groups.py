@@ -13,7 +13,7 @@ class PlotGroupTests(unittest.TestCase):
         return f'''
 from duckndash import *
 plots = tuple(TimeSeriesPlot(f'Plot {{i}}', y='quotes', grain='monthly') for i in range({count}))
-Dashboard('Grid', Dataset('data/quotes.parquet', time_column='date', missing_dates='no_activity'),
+Dashboard('Grid', Dataset('data/quotes.parquet', time_column='date'),
           (Metric('quotes', 'SUM(quotes)'),),
           plots=(PlotGroup('group', plots, max_columns={max_columns}, title='Grouped charts'),)).render()
 '''

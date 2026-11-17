@@ -96,7 +96,7 @@ class StreamlitTests(unittest.TestCase):
             return original(engine, query)
         script = """
 from duckndash import *
-Dashboard('Batching', Dataset('data/quotes.parquet', time_column='date', missing_dates='no_activity'),
+Dashboard('Batching', Dataset('data/quotes.parquet', time_column='date'),
     (Metric('quotes', 'SUM(quotes)'), Metric('income', 'SUM(net_income)')),
     plots=(TimeSeriesPlot('Quotes', y=('quotes',), grain='monthly'),
            TimeSeriesPlot('Income', y=('income',), grain='monthly'))).render()
@@ -163,15 +163,16 @@ Dashboard('Single UI', Dataset('data/quotes.parquet'), (),
         import base64
         import json
         import struct
+        import math
         def normalise(value):
             if isinstance(value, dict):
                 if 'bdata' in value and value.get('dtype') == 'f8':
                     data = base64.b64decode(value['bdata'])
-                    return [round(v[0], 10) for v in struct.iter_unpack('<d', data)]
+                    return [normalise(v[0]) for v in struct.iter_unpack('<d', data)]
                 return {k: normalise(v) for k, v in value.items()}
             if isinstance(value, list):
                 return [normalise(v) for v in value]
-            return round(value, 10) if isinstance(value, float) else value
+            return (None if math.isnan(value) else round(value, 8)) if isinstance(value, float) else value
         return [normalise(json.loads(chart.proto.spec)) for chart in app.get("plotly_chart")]
 
     def test_missing_parquet(self):

@@ -18,9 +18,9 @@ class FillReferenceTests(unittest.TestCase):
         pl.DataFrame(dict(day=[date(2026,1,n) for n in (1,2,4,5,6,9)],
             g=['B','A','A','C','A','B'],quotes=[10,0,4,10,8,3],sales=[1,0,2,3,2,2])).write_parquet(self.path)
         self.ds=d.Dataset(str(self.path),time_column='day')
-        self.metrics=(d.metrics.Sum('q','quotes'),d.metrics.Count('rows'),
-            d.Metric('raw_count','COUNT(*)'),d.Metric('zero_override','SUM(quotes)',null_value=0),
-            d.metrics.Sum('all','quotes',fill='all'),d.metrics.Sum('sales','sales'),
+        self.metrics=(d.metrics.Sum('q','quotes',null_value=0),d.metrics.Count('rows',null_value=0),
+            d.Metric('raw_count','COUNT(*)',null_value=0),d.Metric('zero_override','SUM(quotes)',null_value=0),
+            d.metrics.Sum('all','quotes',null_value=0,fill='all'),d.metrics.Sum('sales','sales',null_value=0),
             d.Metric('unfilled','SUM(quotes)'),
             d.DerivedMetric('ratio','sales/NULLIF(q,0)',format='.1%'),
             d.DerivedMetric('override','sales/NULLIF(q,0)',null_value=7),
@@ -46,8 +46,8 @@ class FillReferenceTests(unittest.TestCase):
             self.assertEqual(f['override'].to_list(),[None,7,7,.5,7,.25,None,None])
             self.assertEqual(f['override_all'].to_list(),[7,7,7,.5,7,.25,7,7])
 
-    def test_unknown_nulls_nonzero_overrides_and_non_temporal_unchanged(self):
-        with d.DuckDBEngine(replace(self.ds,missing_dates='unknown'),self.metrics) as e:
+    def test_explicit_metric_nulls_nonzero_replacements_and_non_temporal_values(self):
+        with d.DuckDBEngine(self.ds,tuple(replace(m,null_value=None) if m.name in ('q','rows') else m for m in self.metrics)) as e:
             f=self.a(e.query(replace(self.spec,metrics=self.spec.metrics+('zero_override',))))
             self.assertEqual(f['q'].to_list(),[None,0,None,4,None,8,None,None])
             self.assertEqual(f['rows'].to_list(),[None,1,None,1,None,1,None,None])
@@ -75,12 +75,12 @@ class FillReferenceTests(unittest.TestCase):
         with d.DuckDBEngine(self.ds,metrics) as e:
             q=replace(self.spec,metrics=('roll','roll_count','inherit','restricted'))
             a=self.a(e.query(q))
-            self.assertEqual(a['roll'].to_list(),[None,0,0,4,4,8,None,None])
-            self.assertEqual(a['roll_count'].to_list(),[None,1,1,1,1,1,None,None])
+            self.assertEqual(a['roll'].to_list(),[None,0,0,2,2,4,None,None])
+            self.assertEqual(a['roll_count'].to_list(),[None,1,.5,.5,.5,.5,None,None])
             self.assertEqual(a['inherit'][-1],0);self.assertIsNone(a['restricted'][-1])
             history=e.query(replace(q,start=date(2026,1,7),end=date(2026,1,7)))
             self.assertIsNone(self.a(history)['roll'][0])  # no reporting activity
-            self.assertEqual(self.a(history)['inherit'][0],8)  # all retains rolling history
+            self.assertEqual(self.a(history)['inherit'][0],4)  # all retains rolling history
             self.assertEqual(e.metrics['inherit'].fill,'all')
             self.assertEqual(e.metrics['restricted'].fill,'activity')
 
@@ -116,14 +116,14 @@ class FillReferenceTests(unittest.TestCase):
             self.assertEqual(mixed.columns,['g','q','ratio'])
             self.assertAlmostEqual(mixed['q'][0],12/5);self.assertAlmostEqual(mixed['ratio'][0],1/3)
 
-    def test_rolling_source_means_resolved_override_and_derived_dependencies(self):
-        metrics=self.metrics+(d.RollingMetric('q',d.CalendarWindow(periods=2),name='override_roll',null_value=5,fill='all'),
+    def test_rolling_source_reference_fill_and_derived_dependencies(self):
+        metrics=self.metrics+(d.RollingMetric('q',d.CalendarWindow(periods=2),name='override_roll',fill='all'),
             d.DerivedMetric('combined','roll + q',null_value=9,fill='all'),)
         with d.DuckDBEngine(self.ds,metrics) as e:
             before=dict(e.metrics)
             q=replace(self.spec,metrics=('override_roll','combined'))
             mean=self.a(e.time_series_averages(q,modes='mean'))
-            self.assertEqual(mean['override_roll'][0],37/8)
+            self.assertEqual(mean['override_roll'][0],12/5)
             self.assertEqual(mean['combined'][0],69/8)  # source expression 2*q, not rolling points
             overall=self.a(e.time_series_averages(q))
             self.assertEqual(overall['combined'][0],24)
@@ -198,11 +198,11 @@ class FillReferenceTests(unittest.TestCase):
         with d.DuckDBEngine(d.Dataset(str(self.path),time_column='ts'),
                 (d.metrics.Sum('q','q'),d.RollingMetric('q',d.DurationWindow(seconds=2),name='duration'))) as e:
             q=d.QuerySpec(('q',),grain='second',group_by=('g',),start=origin,end=origin+timedelta(seconds=4))
-            self.assertEqual(self.a(e.query(q))['q'].to_list(),[None,0,0,4,None])
-            self.assertAlmostEqual(self.a(e.time_series_averages(q,modes='mean'))['q'][0],4/3)
+            self.assertEqual(self.a(e.query(q))['q'].to_list(),[None,0,None,4,None])
+            self.assertAlmostEqual(self.a(e.time_series_averages(q,modes='mean'))['q'][0],2)
             rolling=replace(q,metrics=('duration',))
             self.assertIsNone(self.a(e.query(rolling))['duration'][-1])
-            self.assertAlmostEqual(self.a(e.time_series_averages(rolling,modes='mean'))['duration'][0],4/3)
+            self.assertAlmostEqual(self.a(e.time_series_averages(rolling,modes='mean'))['duration'][0],2)
 
     def test_controls_helpers_and_session_isolation(self):
         fill=d.Control('fill','selectbox','activity',options=('activity','all'))

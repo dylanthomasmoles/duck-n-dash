@@ -102,10 +102,10 @@ filter out unsuccessful quotes from conversion denominators. Scenarios are three
 mutually exclusive alternatives for each sampled quote: aggregate within scenario,
 never sum all scenarios as one portfolio. See the starter comments for extensions.
 
-Dataset defaults to `missing_dates="no_activity"` (preserving the author's local
-default). Choose `unknown` explicitly when missing calendar days mean unavailable
-observations. Sparse monthly collections use no_activity; absent averages remain
-null rather than inventing zero prices.
+Missing values are a metric choice: null_value=None retains NULL; null_value=0
+supplies zero. There is no Dataset.missing_dates or additive flag. Rolling metrics
+average period inputs, with independent base averages for derived sources. See
+[rolling semantics and migration](rolling-metrics.md).
 
 ## Verification and errors
 
@@ -140,13 +140,13 @@ the old complete-axis behaviour. Scopes do not redefine activity; zero observati
 count and absent groups have no span. Rolling outputs are null outside the span,
 even if their windows contain earlier observations; select fill="all" to retain
 those tails. Pre-reporting history still contributes within the span.
-Dataset.missing_dates remains an independent unknown/no_activity choice.
+Source replacements apply before rolling AVG; all-NULL windows remain NULL.
 
 Choose average_lines="mean" for source-period volume and "overall" for ratios of
 totals. True means overall; mappings select modes per y metric. Rolling references
 unwrap their source rather than averaging rolling points. Means include all
 non-null final source-period values, including zero/nonzero fills, and depend on
-display grain. Hover identifies source/mode; labels extend inward at the endpoint
+the source window grain for rolling metrics (display grain for raw metrics). Hover identifies source/mode; labels extend inward at the endpoint
 and follow legend toggles. The trading starter demonstrates both modes while
 preserving the author's seven-week windows and pricing-model grouping.
 

@@ -1,5 +1,8 @@
 # Time-series fill policies and meaningful average lines
 
+Historical plan: rolling and missing-value semantics here are superseded by
+[rolling-metrics.md](rolling-metrics.md). Do not reintroduce dataset coverage or additive filling.
+
 Status: implemented and verified. Current local dashboard edits preserved.
 
 Verification: 13 focused tests pass; the current full suite passes all 152 tests.

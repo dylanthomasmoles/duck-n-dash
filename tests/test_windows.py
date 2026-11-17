@@ -19,8 +19,8 @@ class WindowTests(unittest.TestCase):
             'group': ['A', 'A', 'A', 'B'], 'amount': [10, 20, 30, 30],
             'quotes': [10, 2, 3, 5], 'sales': [2, 1, 3, 1],
         }).write_parquet(self.path)
-        self.dataset = Dataset(str(self.path), time_column='quote_date', missing_dates='no_activity')
-        self.quotes = Metric('quotes', 'SUM(quotes)', format=',.0f', additive=True)
+        self.dataset = Dataset(str(self.path), time_column='quote_date')
+        self.quotes = Metric('quotes', 'SUM(quotes)', format=',.0f', null_value=0)
         self.sales = Metric('sales', 'COALESCE(SUM(sales),0)', scope='sold')
         self.conversion = DerivedMetric('conversion', 'sales / NULLIF(quotes,0)', alias='Conversion', format='.1%')
         self.base = (self.quotes, self.sales, self.conversion)
@@ -52,7 +52,7 @@ class WindowTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Unknown rolling source'):
             self.engine(RollingMetric('missing'))
 
-    def test_calendar_windows_absolute_grouped_and_weighted(self):
+    def test_calendar_windows_grouped_dependency_averages(self):
         roll = RollingMetric(self.conversion, CalendarWindow(periods=2))
         with self.engine(roll, RollingMetric('conversion', CalendarWindow(periods=3))) as engine:
             filters = (Predicate('quote_date', 'range', (date(2024, 3, 1), date(2024, 3, 1))),)
@@ -61,7 +61,7 @@ class WindowTests(unittest.TestCase):
             a = frame.filter(pl.col('group') == 'A').row(0, named=True)
             self.assertEqual(a['conversion'], 1)
             self.assertEqual(a[roll.name], .8)  # (1+3)/(2+3), not average(.5,1)
-            self.assertEqual(a['conversion_3d'], .8)
+            self.assertEqual(a['conversion_3d'], 1.2)  # quotes include an explicit zero; sales skip NULL
             self.assertEqual(frame.filter(pl.col('group') == 'B')[roll.name][0], .2)
             # Display grain changes do not change the metric's 2-day window.
             monthly = engine.query(QuerySpec((roll.name,), grain='monthly', start=date(2024, 3, 1), end=date(2024, 3, 1)))
@@ -74,8 +74,8 @@ class WindowTests(unittest.TestCase):
         with self.engine(*metrics) as engine:
             frame = engine.query(QuerySpec(tuple(m.name for m in metrics), grain='daily',
                                  start=date(2024, 3, 1), end=date(2024, 3, 1)))
-            self.assertEqual(frame['quotes_2m'][0], 10)  # Feb 1–Mar 1, leap day included
-            self.assertEqual(frame['quotes_2w'][0], 10)  # Feb 19–Mar 1
+            self.assertEqual(frame['quotes_2m'][0], 5)  # Feb 1–Mar 1, leap day included
+            self.assertEqual(frame['quotes_2w'][0], 5)  # Feb 19–Mar 1
             self.assertEqual(frame['quotes_1y'][0], 20)  # Jan 1–Mar 1
 
     def test_alternate_date_column_and_cohort_filter(self):
@@ -83,10 +83,10 @@ class WindowTests(unittest.TestCase):
         with self.engine(roll) as engine:
             frame = engine.query(QuerySpec(('quotes', 'incepted'), grain='daily', start=date(2024, 3, 1), end=date(2024, 3, 1)))
             self.assertEqual(frame['quotes'][0], 8)
-            self.assertEqual(frame['incepted'][0], 12)  # source rows dated Feb 29 and Mar 1 by inception
+            self.assertEqual(frame['incepted'][0], 6)  # source rows dated Feb 29 and Mar 1 by inception
             scoped = engine.query(QuerySpec(('incepted',), grain='daily',
                 filters=(Predicate('quote_date', 'range', (date(2024, 3, 1), date(2024, 3, 1))),)))
-            self.assertEqual(scoped['incepted'][0], 0)  # selected quote cohort has no inception yet
+            self.assertEqual(scoped['incepted'][0], None)  # selected quote cohort has no inception yet
             alternate_axis = engine.query(QuerySpec(('quotes',), x='inception_date', grain='daily'))
             self.assertIn('inception_date', alternate_axis.columns)
 
@@ -111,13 +111,13 @@ class WindowTests(unittest.TestCase):
                 start=date(2024, 3, 1), end=date(2024, 3, 1)))
             self.assertEqual(frame['conversion_2d'][0], .4)  # A sales / all quotes
             self.assertAlmostEqual(frame['delta'][0], 3/8 - .4)
-        unknown = Dataset(str(self.path), time_column='quote_date', missing_dates='unknown')
+        unknown = Dataset(str(self.path), time_column='quote_date')
         with self.engine(RollingMetric('quotes', CalendarWindow(periods=3)), dataset=unknown) as engine:
             frame = engine.query(QuerySpec(('quotes_3d',), grain='daily', start=date(2024, 3, 1), end=date(2024, 3, 1)))
-            self.assertIsNone(frame['quotes_3d'][0])  # Feb 28 has no observation
-        with self.engine(RollingMetric('quotes', CalendarWindow(periods=3), null_value=-1, fill='all')) as engine:
+            self.assertAlmostEqual(frame['quotes_3d'][0],10/3)  # explicit zeros participate
+        with self.engine(RollingMetric('quotes', CalendarWindow(periods=3),  fill='all')) as engine:
             empty = engine.query(QuerySpec(('quotes_3d',), grain='daily', start=date(2024, 3, 10), end=date(2024, 3, 10)))
-            self.assertEqual(empty['quotes_3d'][0], -1)
+            self.assertEqual(empty['quotes_3d'][0], None)  # no inherited post-average replacement
 
     def test_invalid_contexts_cycles_and_cache_reuse(self):
         roll = RollingMetric('quotes')
@@ -146,10 +146,10 @@ class WindowTests(unittest.TestCase):
                          RollingMetric('quotes', CalendarWindow('years', 1))) as engine:
             frame = engine.query(QuerySpec(('quotes_2d', 'quotes_2w', 'quotes_1y'), grain='daily',
                                  start=date(2026, 1, 2), end=date(2026, 1, 2)))
-            self.assertEqual(frame.row(0)[1:], (2, 12, 2))
+            self.assertEqual(frame.row(0)[1:], (1, 12, 2))
             later = engine.query(QuerySpec(('quotes_2w',), grain='daily',
                                  start=date(2026, 1, 15), end=date(2026, 1, 15)))
-            self.assertEqual(later['quotes_2w'][0], 3)  # Jan 2 is outside Jan 5–15
+            self.assertEqual(later['quotes_2w'][0], 1.5)  # Jan 2 is outside Jan 5–15
 
     def test_controls_only_display_grain_and_batch_raw_with_rolling(self):
         from streamlit.testing.v1 import AppTest
@@ -160,9 +160,9 @@ class WindowTests(unittest.TestCase):
             return original(engine, query)
         script = f"""
 from duckndash import *
-q = Metric('quotes', 'SUM(quotes)', additive=True)
+q = Metric('quotes', 'SUM(quotes)', null_value=0)
 grain = Control('grain', 'selectbox', 'daily', options=('daily', 'weekly'))
-Dashboard('Rolling UI', Dataset({str(self.path)!r}, time_column='quote_date', missing_dates='no_activity'),
+Dashboard('Rolling UI', Dataset({str(self.path)!r}, time_column='quote_date'),
     (q, RollingMetric(q)), controls=ControlGroup('display', grain), plots=(
         TimeSeriesPlot('Raw', y='quotes', grain=grain),
         TimeSeriesPlot('Smoothed', y='quotes_7d', grain='daily'),

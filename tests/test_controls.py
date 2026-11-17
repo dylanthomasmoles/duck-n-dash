@@ -21,8 +21,8 @@ class ControlTests(unittest.TestCase):
         pl.DataFrame({'day': [date(2026, 1, 1), date(2026, 1, 2), date(2026, 1, 3)],
                       'age': [20, 30, 40], 'product': ['A', 'B', 'A'],
                       'quotes': [1, 2, 4]}).write_parquet(self.path)
-        self.dataset = Dataset(str(self.path), time_column='day', missing_dates='no_activity')
-        self.q = Metric('quotes', 'SUM(quotes)', additive=True)
+        self.dataset = Dataset(str(self.path), time_column='day')
+        self.q = Metric('quotes', 'SUM(quotes)', null_value=0)
 
     def tearDown(self):
         self.temp.cleanup()
@@ -69,7 +69,7 @@ class ControlTests(unittest.TestCase):
             self.assertEqual(original['smooth'].to_list(), [1, 2, 4])
             engine.set_metrics(second)
             self.assertIs(engine._connection, connection)
-            self.assertEqual(engine.query(spec)['smooth'].to_list(), [1, 3, 6])
+            self.assertEqual(engine.query(spec)['smooth'].to_list(), [1, 1.5, 3])
             self.assertIn('2-day', engine.metrics['smooth'].label)
             with patch.object(engine, '_column', side_effect=AssertionError('Metadata cache missed')):
                 self.assertEqual(engine.filter_options('product'), options)
@@ -107,7 +107,7 @@ class ControlTests(unittest.TestCase):
             TimeSeriesPlot('Overall', y='quotes', grain='overall')
         with DuckDBEngine(self.dataset, (self.q, RollingMetric(self.q, NumericWindow(10), name='smooth'))) as engine:
             figure = XYPlot('Numeric', x='age', y=('quotes', 'smooth')).figure(engine)
-            self.assertEqual(list(figure.data[1].y), [1, 3, 6])
+            self.assertEqual(list(figure.data[1].y), [1, 1.5, 3])
         self.assertEqual(TimeSeriesPlot('Daily', y='quotes').query.grain, 'daily')
 
     def script(self):
@@ -115,8 +115,8 @@ class ControlTests(unittest.TestCase):
 from duckndash import *
 period = Control('period', 'number', 1)
 grain = Control('grain', 'selectbox', 'daily', options=('daily', 'weekly', 'monthly'))
-q = Metric('quotes', 'SUM(quotes)', additive=True)
-Dashboard('Controls', Dataset({str(self.path)!r}, time_column='day', missing_dates='no_activity'),
+q = Metric('quotes', 'SUM(quotes)', null_value=0)
+Dashboard('Controls', Dataset({str(self.path)!r}, time_column='day'),
     (q, RollingMetric(q, CalendarWindow(periods=period), name='smooth')),
     controls=(ControlGroup('window', period), ControlGroup('display', grain)),
     filters=FilterGroup('products', Filter('product')),

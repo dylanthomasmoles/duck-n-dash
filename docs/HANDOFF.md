@@ -1,5 +1,54 @@
 # DuckNDash — project handoff
 
+## Completed: period-based rolling averages (supersedes earlier rolling fixes)
+
+Implemented [rolling-metrics.md](rolling-metrics.md). Every RollingMetric now
+aggregates base metric values per period, applies explicit source replacements,
+and uses DuckDB window AVG. Zero participates, NULL is ignored, all-NULL windows
+remain NULL. Startup and resumption use valid values immediately without extending
+calendar windows beyond N positions or resetting at gaps. Partial periods use
+actual values without extrapolation; there are no daily coverage checks.
+
+Derived sources independently average base dependencies, then evaluate their
+nested formula graph. Intermediate derived null replacements are not injected;
+explicit SQL remains authored. Shared base averages are compiled once per
+compatible window. Numeric coordinates and exact duration unit buckets follow the
+same averaging model. Display/window grains, history, alternate-date cohorts,
+scopes, output activity masking, Controls and caches remain independent.
+
+Breaking API: removed Dataset.missing_dates, additive on metrics/helpers,
+RollingMetric.aggregation and RollingMetric.null_value. Set null_value on source
+metrics where zero is intended. Metric helpers default to preserving NULL; an
+absent temporal COUNT bucket is NULL, while a real observed zero remains zero.
+Removed trading quote zero replacement to skip missing weeks. Migrated examples,
+tests and benchmark; no preparation SQL was changed. Do not restore the old
+coverage/divisor code or use the historical specifications below as current API.
+
+Implementation: duckndash/rolling.py is a query-local compiler for bounded
+snapshot period grids, scoped base period aggregates and shared SQL window
+averages. It materializes the average relation once per compatible window and
+uses reserved __de_ metadata names. engine.py expands derived graphs over those
+base averages. Nonrolling derived semantics and overall references remain;
+rolling mean references use unwindowed source values at the window unit grain.
+
+Validation: 163 tests pass, including eight focused rolling oracle tests. The
+million-row benchmark passes with independent calendar and duration period-grid
+AVG checks, Controls/cache/connection reuse, distributions, analytical displays,
+ROC and concurrent sessions. Weekly cold query ~0.404 s, cached ~0.0004 s, 98 rows;
+intraday timings and fill/reference checks are in the benchmark output. Timings
+are local smoke measurements, not a production capacity guarantee.
+Commands: `.venv/bin/python -m unittest discover -s tests` and
+`.venv/bin/python scripts/benchmark.py --rows 1000000`.
+
+Manual verification: independent weekly-count averages match all 316 unfiltered
+trading group/week points and all 1,106 channel-filtered points. PondCompare,
+QuackQuote and WaddleMarket each reproduce the Balanced v1 gap and June 30
+resumption; the new values match the period AVG immediately. No dataset-dashboard
+regression tests were added. Streamlit state tests normalize NULL/NaN equivalently
+and compare floats to eight decimal places rather than binary encodings.
+Existing local work was preserved. No commit or deployment was requested.
+
+
 ## Memory-safe dashboard batching
 
 Reproduced the reported 8 MiB allocation failure at 482.2/488.2 MiB in a fresh

@@ -32,8 +32,8 @@ class AnalyticalDisplayTests(unittest.TestCase):
             'sales': [1, 9, 1, 8, 1, 0, 2, 3],
             'income': [20., 60., 5., 10., 2., 3., 4., 6.],
         }).write_parquet(self.path)
-        self.dataset = Dataset(str(self.path), time_column='date', missing_dates='no_activity')
-        self.metrics = (Metric('quotes', 'SUM(quotes)', 'Quotes', ',.0f', additive=True),
+        self.dataset = Dataset(str(self.path), time_column='date')
+        self.metrics = (Metric('quotes', 'SUM(quotes)', 'Quotes', ',.0f', null_value=0),
                         Metric('income', 'SUM(income)', 'Income', '.2f'),
                         Metric('sales', 'COALESCE(SUM(sales),0)', scope='sold'),
                         DerivedMetric('conversion', 'sales/NULLIF(quotes,0)', 'Conversion', '.1%'))
@@ -116,7 +116,7 @@ class AnalyticalDisplayTests(unittest.TestCase):
         self.assertNotIn('q1', DataTable.from_plot('H data', plots[4]).data(self.engine).columns)
         self.assertIn('y', DataTable.from_plot('OW data', plots[2]).data(self.engine).columns)
         filtered = DataTable('Filtered', QuerySpec(('quotes',), filters=(Predicate('x', 'eq', 'A'),)))
-        self.assertIsNone(filtered.data(self.engine, (Predicate('y', 'eq', 'V'),))['quotes'][0])
+        self.assertEqual(filtered.data(self.engine, (Predicate('y', 'eq', 'V'),))['quotes'][0],0)
 
     def test_scenario_alignment_null_keys_missing_zero_negative_and_ratios(self):
         path = Path(self.temp.name) / 'scenarios.parquet'
@@ -191,9 +191,9 @@ Dashboard('Tables', Dataset({str(self.path)!r}), (
 from duckndash import *
 p = Control('period','number',2)
 g = Control('grain','selectbox','daily',options=('daily','weekly'))
-q = Metric('quotes','SUM(quotes)',additive=True)
+q = Metric('quotes','SUM(quotes)',null_value=0)
 source = TimeSeriesPlot('Hidden source', y='smooth', grain=g)
-Dashboard('Derived table', Dataset({str(self.path)!r},time_column='date',missing_dates='no_activity'),
+Dashboard('Derived table', Dataset({str(self.path)!r},time_column='date'),
  (q,RollingMetric(q,CalendarWindow(periods=p),name='smooth')),
  controls=ControlGroup('settings',(p,g)),
  plots=(DataTable.from_plot('Source data',source),)).render()

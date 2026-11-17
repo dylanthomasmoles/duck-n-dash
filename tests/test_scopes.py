@@ -19,13 +19,13 @@ class ScopeTests(unittest.TestCase):
             'quotes': [10, 20, 30, 40], 'sales': [1, 2, 0, 4],
         }).write_parquet(path)
         self.metrics = (
-            Metric('quotes', 'SUM(quotes)', additive=True),
+            Metric('quotes', 'SUM(quotes)', null_value=0),
             Metric('sales', 'SUM(sales)', scope='sales', null_value=0),
             Metric('eligible', 'COUNT(*) FILTER (WHERE sales > 0)', scope='sales'),
             DerivedMetric('conversion', 'sales / NULLIF(quotes, 0)'),
             DerivedMetric('percent', 'conversion * 100'),
         )
-        self.engine = DuckDBEngine(Dataset(str(path), time_column='day', missing_dates='no_activity'), self.metrics)
+        self.engine = DuckDBEngine(Dataset(str(path), time_column='day'), self.metrics)
         self.home = Predicate('sold_product', 'in', ('Home',), scope='sales')
 
     def tearDown(self):
@@ -58,8 +58,8 @@ class ScopeTests(unittest.TestCase):
         frame = self.engine.query(QuerySpec(('quotes_3d', 'sales_3d', 'conversion_3d'), grain='daily',
                                  start=date(2026, 1, 3), end=date(2026, 1, 3), group_by=('channel',), filters=(self.home,)))
         direct = frame.filter(pl.col('channel') == 'Direct').row(0, named=True)
-        self.assertEqual(direct['quotes_3d'], 60)
-        self.assertEqual(direct['sales_3d'], 1)
+        self.assertEqual(direct['quotes_3d'], 20)
+        self.assertEqual(direct['sales_3d'], 1/3)
         self.assertAlmostEqual(direct['conversion_3d'], 1/60)
 
     def test_one_way_other_and_bin_parameters(self):

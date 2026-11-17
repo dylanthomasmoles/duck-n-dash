@@ -147,13 +147,10 @@ class Dataset:
     paths: str | tuple[str, ...]
     preparation_sql: str = "SELECT * FROM source"
     time_column: str | None = None
-    missing_dates: Literal["unknown", "no_activity"] = "no_activity"
     columns: tuple[Column, ...] = ()
     post_filter_columns: tuple[Column, ...] = ()
 
     def __post_init__(self):
-        if self.missing_dates not in {"unknown", "no_activity"}:
-            raise ValueError("missing_dates must be unknown or no_activity")
         for stage in ('columns', 'post_filter_columns'):
             definitions = tuple(getattr(self, stage))
             if any(not isinstance(c, Column) for c in definitions):
@@ -186,7 +183,6 @@ class Metric:
     alias: str | None = None
     format: str | None = None  # Plotly/D3 tick and hover format
     null_value: float | None = None
-    additive: bool = False
     scope: str | None = None
     fill: Literal['activity', 'all'] | Control = 'activity'
 
@@ -250,16 +246,9 @@ class RollingMetric:
     name: str | None = None
     alias: str | None = None
     format: str | None = None
-    null_value: float | None = None
-    additive: bool | None = None
     fill: Literal['activity', 'all'] | Control | None = None
-    aggregation: Literal['source', 'mean'] = 'source'
 
     def __post_init__(self):
-        if self.aggregation not in ('source', 'mean'):
-            raise ValueError('RollingMetric aggregation must be source or mean')
-        if self.aggregation == 'mean' and not isinstance(self.window, CalendarWindow):
-            raise ValueError('RollingMetric mean requires a CalendarWindow')
         if self.fill is not None and not isinstance(self.fill, Control) and self.fill not in ('activity', 'all'):
             raise ValueError('fill must be activity or all')
         if not isinstance(self.metric, (Metric, str)) or isinstance(self.metric, str) and not self.metric:
@@ -270,15 +259,14 @@ class RollingMetric:
         if has_control(self.window):
             if self.name is None:
                 raise ValueError("Configurable rolling metrics require an explicit name")
-            Metric(self.name, "", null_value=self.null_value)
+            Metric(self.name, "")
             return
         suffix = (f"{self.window.periods}{self.window.grain[0]}" if isinstance(self.window, CalendarWindow)
                   else (f"{self.window.periods}{dict(seconds='s', minutes='min', hours='h')[self.window.unit]}"
                         if isinstance(self.window, DurationWindow) else f"range{self.window.width:g}"))
         if self.name is None:
-            mean_suffix = '_mean' if self.aggregation == 'mean' else ''
-            object.__setattr__(self, "name", f"{source}_{suffix}{mean_suffix}")
-        Metric(self.name, "", null_value=self.null_value)  # common name/value validation
+            object.__setattr__(self, "name", f"{source}_{suffix}")
+        Metric(self.name, "")  # common name/value validation
 
     @property
     def scope(self):

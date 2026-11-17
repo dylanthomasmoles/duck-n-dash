@@ -29,7 +29,7 @@ class HotReloadTests(unittest.TestCase):
                     code = f"""
                 import duckndash as d
                 d.run(lambda: d.Dashboard(
-                    'Reload', d.Dataset({str(source)!r}, time_column='day', missing_dates='no_activity'),
+                    'Reload', d.Dataset({str(source)!r}, time_column='day'),
                     (d.Metric('sales', 'SUM(sold)'), d.Metric('quotes', 'COUNT(*)'),
                      d.DerivedMetric('conversion', 'sales / NULLIF(quotes, 0)', format='.1%'),
                      d.RollingMetric('conversion', d.CalendarWindow(), name='smooth')),

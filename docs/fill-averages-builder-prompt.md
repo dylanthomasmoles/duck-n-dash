@@ -1,5 +1,8 @@
 # Builder prompt: fill policies and average references
 
+Historical plan: rolling and missing-value semantics here are superseded by
+[rolling-metrics.md](rolling-metrics.md). Do not reintroduce dataset coverage or additive filling.
+
 Read docs/HANDOFF.md, README.md, docs/dashboard-engine.md and
 docs/time-series-fill-averages-plan.md. Inspect git status and current code first.
 

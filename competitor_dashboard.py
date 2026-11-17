@@ -11,7 +11,7 @@ def build_dashboard(data_dir=DATA_DIR):
     # One row = one returned product offer, not one submitted risk or insurer.
     # Snapshot collections are discrete observations, not daily activity with
     # unknown intervening days. Aggregate the returned rows within each month.
-    dataset = dnd.Dataset(str(data_dir / "competitor_quotes.parquet"), missing_dates="no_activity",
+    dataset = dnd.Dataset(str(data_dir / "competitor_quotes.parquet"),
         post_filter_columns=(dnd.Column("price_rank", """RANK() OVER (
             PARTITION BY snapshot_month, cover_tier, risk_id, comparison_site
             ORDER BY premium

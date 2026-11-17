@@ -28,16 +28,16 @@ class TimeEnhancementTests(unittest.TestCase):
             'group': ['A', 'A', 'A', 'A', 'B', 'A'],
             'quotes': [1, 3, 2, 4, 10, 5], 'sales': [1, 1, 1, 2, 1, 4],
         }).write_parquet(self.path)
-        self.dataset = Dataset(str(self.path), time_column='ts', missing_dates='no_activity')
-        self.metrics = (Metric('quotes','SUM(quotes)',alias='Quotes',format=',.0f',additive=True),
+        self.dataset = Dataset(str(self.path), time_column='ts')
+        self.metrics = (Metric('quotes','SUM(quotes)',alias='Quotes',format=',.0f',null_value=0),
                         Metric('sales','COALESCE(SUM(sales),0)',scope='sold'),
                         DerivedMetric('ratio','sales/NULLIF(quotes,0)',format='.1%'))
 
     def tearDown(self):
         self.temp.cleanup()
 
-    def engine(self, *metrics, missing='no_activity'):
-        return DuckDBEngine(Dataset(str(self.path),time_column='ts',missing_dates=missing),self.metrics+metrics)
+    def engine(self, *metrics):
+        return DuckDBEngine(Dataset(str(self.path),time_column='ts'),self.metrics+metrics)
 
     def test_annotation_contracts_and_merging_clipping(self):
         for value in (datetime(2026,1,1), '2026-01-01T00:00:00', '2026-1-1'):
@@ -71,7 +71,7 @@ class TimeEnhancementTests(unittest.TestCase):
             self.assertIsNone(frame['ratio'][3])
             self.assertEqual(frame['ts'][2],datetime(2026,11,14))
             self.assertEqual(frame['ts'].dtype,pl.Datetime('ns'))
-        with self.engine(missing='unknown') as engine:
+        with DuckDBEngine(self.dataset, (Metric('quotes','SUM(quotes)'),)) as engine:
             frame=engine.query(QuerySpec(('quotes',),grain='second'))
             self.assertIsNone(frame['quotes'][3])
             self.assertEqual(frame['quotes'][0],4)
@@ -105,11 +105,11 @@ class TimeEnhancementTests(unittest.TestCase):
             self.assertIn('2-second',engine.metrics['smooth'].label)
             frame=engine.query(QuerySpec(('smooth',),grain='second'))
             # First endpoint is 23:59:58.999999999: includes both observations.
-            self.assertEqual(frame['smooth'].to_list(),[4,6,16,14,15])
+            self.assertEqual(frame['smooth'].to_list(),[4,3,8,7,5])
             exact=engine.query(QuerySpec(('smooth',),grain='second',start=datetime(2026,11,14),end=datetime(2026,11,14)))
-            self.assertEqual(exact['smooth'][0],9) # (23:59:58, midnight], lower endpoint excluded
+            self.assertEqual(exact['smooth'][0],3) # (23:59:58, midnight], lower endpoint excluded
             coarse=engine.query(QuerySpec(('smooth',),grain='daily',start=datetime(2026,11,14),end=datetime(2026,11,14)))
-            self.assertEqual(coarse['smooth'][0],9)
+            self.assertEqual(coarse['smooth'][0],3)
             self.assertIn('quotes',engine.metrics)
 
     def test_duration_history_alternate_columns_scopes_and_ratios(self):
@@ -120,25 +120,25 @@ class TimeEnhancementTests(unittest.TestCase):
                            filters=(Predicate('group','eq','A',scope='sold'),))
             row=engine.query(spec).row(0,named=True)
             self.assertAlmostEqual(row['smooth'],5/10)
-            self.assertEqual(row['alternate_total'],9) # earlier alternate event falls exactly on excluded lower endpoint
+            self.assertEqual(row['alternate_total'],2.25) # average includes partial unit buckets; lower endpoint is excluded
             self.assertAlmostEqual(row['delta'],.5-.5)
             cohort=engine.query(QuerySpec(('alternate_total',),grain='second',
                 filters=(Predicate('ts','range',(datetime(2026,11,14),datetime(2026,11,14))),)))
             self.assertEqual(cohort['alternate_total'][0],4)
 
-    def test_duration_unknown_unit_coverage_and_calendar_coverage(self):
+    def test_duration_unit_averages_and_partial_calendar(self):
         with self.engine(RollingMetric('quotes',DurationWindow(seconds=2),name='seconds'),
                          RollingMetric('quotes',DurationWindow(minutes=1),name='minutes'),
                          RollingMetric('quotes',DurationWindow(minutes=2),name='minutes2'),
-                         RollingMetric('quotes',CalendarWindow(periods=1),name='calendar'),missing='unknown') as engine:
+                         RollingMetric('quotes',CalendarWindow(periods=1),name='calendar')) as engine:
             frame=engine.query(QuerySpec(('seconds','minutes','minutes2','calendar'),grain='second'))
-            self.assertEqual(frame['seconds'][1],6)
-            self.assertIsNone(frame['seconds'][3])
-            self.assertEqual(frame['minutes'][3],20)
-            self.assertEqual(frame['minutes2'][3],20)  # available startup minute, not missing history
+            self.assertEqual(frame['seconds'][1],3)
+            self.assertEqual(frame['seconds'][3],7)
+            self.assertEqual(frame['minutes'][3],10)
+            self.assertEqual(frame['minutes2'][3],10)  # two observed minute totals averaged independently
             self.assertEqual(frame['calendar'][2],14)
             # The exact instant includes three intersected second buckets, all observed here.
-            self.assertEqual(engine.query(QuerySpec(('seconds',),grain='second',start=datetime(2026,11,14),end=datetime(2026,11,14)))['seconds'][0],9)
+            self.assertEqual(engine.query(QuerySpec(('seconds',),grain='second',start=datetime(2026,11,14),end=datetime(2026,11,14)))['seconds'][0],3)
 
     def test_averages_weighted_scoped_rolling_dependencies_and_cache(self):
         with self.engine(RollingMetric('ratio',DurationWindow(seconds=3),name='smooth'),
@@ -245,9 +245,9 @@ Dashboard('Datetime UI',Dataset({str(self.path)!r},time_column='ts'),(Metric('qu
 from duckndash import *
 n=Control('window','number',2)
 g=Control('grain','selectbox','second',options=('second','minute','hourly'))
-q=Metric('quotes','SUM(quotes)',additive=True)
+q=Metric('quotes','SUM(quotes)',null_value=0)
 p=TimeSeriesPlot('Source',y='smooth',grain=g,average_lines=True)
-Dashboard('Intraday controls',Dataset({str(self.path)!r},time_column='ts',missing_dates='no_activity'),
+Dashboard('Intraday controls',Dataset({str(self.path)!r},time_column='ts'),
  (q,RollingMetric(q,DurationWindow(seconds=n),name='smooth')),
  controls=ControlGroup('settings',(n,g)),plots=(DataTable.from_plot('Data',p),)).render()
 """

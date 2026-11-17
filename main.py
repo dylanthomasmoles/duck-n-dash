@@ -12,7 +12,7 @@ from duckndash import (
 
 def build_dashboard():
     dataset = Dataset(str(Path(__file__).parent / "data" / "quotes.parquet"),
-                      time_column="date", missing_dates="no_activity",
+                      time_column="date",
                       preparation_sql="""
                           SELECT *, CAST(date AS TIMESTAMP) + age * INTERVAL '1 second' AS event_time,
                               net_income / NULLIF(quotes, 0) AS actual_response,
@@ -27,8 +27,8 @@ def build_dashboard():
                             options=("daily", "weekly", "monthly", "annually"))
     display_others = Control("display_others", "checkbox", True, label="Display others")
     metrics = (
-        Metric("quotes", "SUM(quotes)", "Quotes", ",.0f", additive=True),
-        Metric("income", "SUM(net_income)", "Net income", ",.0f", additive=True),
+        Metric("quotes", "SUM(quotes)", "Quotes", ",.0f", null_value=0),
+        Metric("income", "SUM(net_income)", "Net income", ",.0f", null_value=0),
         nipq,
         RollingMetric("quotes", DurationWindow(seconds=30, column="event_time"), name="quotes_30s"),
         RollingMetric(nipq, CalendarWindow(periods=rolling_days), name="nipq_rolling"),

@@ -7,7 +7,7 @@ import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 
 from ..models import (BinSpec, Control, DateAnnotation, DatetimeAnnotation,
-                      Predicate, QuerySpec, time_bound_ns, ns_iso, reference_modes, RollingMetric)
+                      Predicate, QuerySpec, time_bound_ns, ns_iso, reference_modes, RollingMetric, CalendarWindow, DurationWindow)
 from ..theme import series_color, trace_meta
 from .base import (BasePlot, _metric_names, _layout, _group_columns, _group_label,
                    _grouped_frames, _ordered_groups)
@@ -125,8 +125,10 @@ class TimeSeriesPlot(BasePlot):
                     source = metrics[name]
                     source_grain = query.grain
                     if isinstance(source, RollingMetric):
-                        if source.aggregation == 'mean':
+                        if isinstance(source.window, CalendarWindow):
                             source_grain = dict(days='daily',weeks='weekly',months='monthly',years='annually')[source.window.grain]
+                        elif isinstance(source.window, DurationWindow):
+                            source_grain = dict(seconds='second',minutes='minute',hours='hourly')[source.window.unit]
                         source = metrics[source.metric]
                     description = (f'Mean {source_grain} source {source.label}' if modes[name] == 'mean'
                                    else f'Overall source {source.label}')
