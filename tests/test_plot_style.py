@@ -179,10 +179,9 @@ class PlotStyleTests(unittest.TestCase):
 
     def test_theme_neutrals_and_linked_reference_colours(self):
         from unittest.mock import patch
-        from streamlit.elements.lib.streamlit_plotly_theme import FADED_TEXT_05
         from duckndash.theme import neutral_color, series_color
         with patch('duckndash.theme._in_streamlit', return_value=True):
-            self.assertEqual(neutral_color(), FADED_TEXT_05)
+            self.assertEqual(neutral_color(), '#737373')
             primary = go.Scatter(y=[1], legendgroup='a', meta=dict(role='metric', metric='value'))
             reference = go.Scatter(y=[2], legendgroup='a', meta=dict(role='reference', metric='value'))
             plot = SimpleNamespace(style=d.PlotStyle(series=(d.SeriesStyle(role='metric', colour=d.ThemeColour(2)),)), customise=None)

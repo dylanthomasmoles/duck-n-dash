@@ -259,7 +259,7 @@ class DoubleLiftTests(unittest.TestCase):
             self.assertEqual(list(figure.data[0].y), [4,4,2])
             self.assertEqual(figure.data[0].yaxis, 'y')
             self.assertEqual(figure.data[0].marker.color, '#808080')
-            self.assertEqual(figure.data[0].opacity, .35)
+            self.assertEqual(figure.data[0].opacity, .65)
             self.assertTrue(all(t.type == 'scatter' and t.yaxis == 'y2' for t in figure.data[1:]))
             self.assertEqual(list(figure.data[1].y), [2.5,6,9])
             self.assertEqual(figure.layout.yaxis.title.text, 'Exposure')

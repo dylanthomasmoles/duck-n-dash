@@ -144,7 +144,7 @@ class DoubleLiftPlot(BasePlot):
         exposure_label = 'Exposure' if self.exposure is not None else 'Rows'
         figure.add_trace(go.Bar(
             x=frame['bucket'], y=frame['exposure'], name=exposure_label,
-            marker_color=neutral_color(), opacity=.35, customdata=context,
+            marker_color=neutral_color(), opacity=.65, customdata=context,
             meta=trace_meta('exposure',source=self.exposure),
             hovertemplate='Bucket %{x}<br>Score: %{customdata[0]}–%{customdata[1]}'
                 '<br>Rows: %{customdata[2]}<br>Exposure: %{y}<extra>%{fullData.name}</extra>',

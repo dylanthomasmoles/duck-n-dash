@@ -39,8 +39,5 @@ def resolve_colour(colour):
 
 
 def neutral_color():
-    """Use Streamlit's browser-resolved neutral token without hardcoding it."""
-    if template() == 'streamlit':
-        from streamlit.elements.lib.streamlit_plotly_theme import FADED_TEXT_05
-        return FADED_TEXT_05
-    return '#808080'
+    """Mid-grey stays visible on both backgrounds without internal theme tokens."""
+    return '#737373' if template() == 'streamlit' else '#808080'

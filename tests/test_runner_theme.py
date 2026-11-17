@@ -107,6 +107,20 @@ class ThemeTests(unittest.TestCase):
                 self.assertEqual(trace.meta['source'],'x')
                 self.assertEqual(set(trace.meta['group']),{'g'})
 
+    def test_neutral_annotations_and_background_bar_contrast(self):
+        with patch('duckndash.theme._in_streamlit', return_value=True):
+            plot = d.TimeSeriesPlot('Events', 'day', 'mean',
+                annotations=(d.DateAnnotation('2026-01-01', 'Event'),))
+            figure = plot.figure(self.engine)
+            self.assertIsNone(figure.layout.annotations[0].font.color)
+            self.assertEqual(figure.layout.shapes[0].line.color, '#737373')
+            figure = d.OneWayPlot('One', 'x', 'rows', y='mean', group_by='g', shared_bars=True).figure(self.engine)
+            bars = [trace for trace in figure.data if trace.type == 'bar']
+            self.assertEqual(bars[0].marker.color, '#737373')
+            self.assertEqual(bars[0].opacity, .65)
+            figure = d.OneWayPlot('Grouped', 'x', 'rows', y='mean', group_by='g').figure(self.engine)
+            self.assertTrue(all(trace.opacity == .65 for trace in figure.data if trace.type == 'bar'))
+
     def test_metadata_for_every_builtin_and_overrides_last(self):
         plots=(d.XYPlot('XY','x','mean'),d.BarPlot('bar','g','rows'),
                d.BoxPlot('box','x'),d.HeatmapPlot('heat','g','x','mean',x_levels=('A','B'),y_bins=d.BinSpec(n=2)),

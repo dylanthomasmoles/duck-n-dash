@@ -1677,8 +1677,9 @@ so the same style can be reused across themes and filtering cannot change its
 assigned palette slot. It is supported in `SeriesStyle.colour`, `LineStyle.colour`,
 and `PlotStyle.palette`; for example `palette=(dnd.ThemeColour(2), "#f97316")`.
 Explicit CSS colours remain fixed overrides. Outside Streamlit, positions use the
-native Plotly fallback palette. Streamlit resolves its palette and neutral tokens
-in the browser for light/dark mode. Heatmap colour scales remain independently
+native Plotly fallback palette. Streamlit resolves palette colours in the browser for light/dark mode.
+Annotation text inherits the theme foreground; neutral marks use mid-grey and
+background bars use 65% opacity for visibility on both backgrounds. Heatmap colour scales remain independently
 configurable through `HeatmapStyle`.
 
 ### The customise escape hatch

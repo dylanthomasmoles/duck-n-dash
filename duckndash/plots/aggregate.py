@@ -184,7 +184,7 @@ class TimeSeriesPlot(BasePlot):
                 figure.add_shape(type='line', x0=at, x1=at, y0=0, y1=1,
                                  xref='x', yref='paper', line=dict(color=neutral_color(), dash='dash'))
                 figure.add_annotation(x=at, y=1.04, xref='x', yref='paper', text='<br>'.join(labels),
-                                      showarrow=False, font=dict(color=neutral_color()))
+                                      showarrow=False)
             figure.update_xaxes(range=[ns_iso(min(bounds[0], time_bound_ns(frame[x].min()))),
                                        ns_iso(max(bounds[1], time_bound_ns(frame[x].max())))])
         if self.annotations or self.average_lines:
@@ -305,7 +305,7 @@ class OneWayPlot(BasePlot):
             if len(pooled) != len(pooled_rows):
                 raise ValueError("bar_frame must have one row per category")
             fig.add_trace(go.Bar(x=keys, y=[pooled.get(category) for category in categories],
-                                name=f"{bar.label} · Overall", opacity=.35, marker_color=neutral_color(),
+                                name=f"{bar.label} · Overall", opacity=.65, marker_color=neutral_color(),
                                 meta=trace_meta('exposure',metric=self.bar,source=self.x),
                                 legendgroup="overall", offsetgroup="overall", customdata=x,
                                 hovertemplate="%{customdata}<br>%{y" +
@@ -323,7 +323,7 @@ class OneWayPlot(BasePlot):
             def hover(metric):
                 return "%{customdata}<br>%{y" + (":" + metric.format if metric.format else "") + "}<extra>%{fullData.name}</extra>"
             if not shared:
-                fig.add_trace(go.Bar(x=keys, y=values(self.bar), name=label(bar), opacity=.35,
+                fig.add_trace(go.Bar(x=keys, y=values(self.bar), name=label(bar), opacity=.65,
                                     marker_color=colour, legendgroup=legendgroup, offsetgroup=legendgroup,
                                     meta=trace_meta('exposure',metric=self.bar,source=self.x,group=zip(self.group_by,group)),
                                     customdata=x, hovertemplate=hover(bar)), secondary_y=False)
