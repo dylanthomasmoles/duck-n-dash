@@ -11,11 +11,13 @@ from .plots import (
     BasePlot, BarPlot, BoxPlot, DoubleLiftPlot, HeatmapPlot, HistogramPlot,
     LinePlot, OneWayPlot, ROCPlot, ScatterPlot, TimeSeriesPlot, XYPlot,
 )
-from .displays import DataTable, KPICard, ScenarioTable
+from .displays import BootstrapDisplay, DataTable, KPICard, ScenarioTable
+from .bootstrap import BootstrapSpec, BootstrapResult
 from .ui import ControlGroup, Dashboard, Filter, FilterGroup, PlotGroup
 from .app import run
 
 __all__ = [
+    "BootstrapSpec", "BootstrapResult", "BootstrapDisplay",
     "run", "ROCPlot", "ROCResult", "BaseDisplay", "BasePlot", "ScatterPlot",
     "LinePlot", "Column", "metrics", "DateAnnotation", "DatetimeAnnotation",
     "DurationWindow", "DoubleLiftResult", "HeatmapPlot", "DoubleLiftPlot",

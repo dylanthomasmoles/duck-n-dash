@@ -63,6 +63,7 @@ appearance; see the usage guide's separate-process launch commands.
 | Exact binary discrimination / weighted ROC | ROCPlot |
 | Tabular aggregates / plot data | DataTable / DataTable.from_plot |
 | Alternatives versus a named base | ScenarioTable |
+| Joint metric uncertainty across groups | BootstrapSpec + BootstrapDisplay with existing plots |
 | Bespoke Plotly or native display | BasePlot / BaseDisplay dataclass subclass |
 
 ## Runnable recipes and source grains
@@ -85,6 +86,16 @@ For full public signatures, formats and data-frame contracts see
 [Duck and Cover data](duck-and-cover-data.md).
 
 ## Populations before appearance
+
+For Bayesian bootstrap uncertainty, define ordinary metrics and pass their names
+to `BootstrapSpec`. `unit=None` samples source rows; `unit="customer_id"` shares
+one customer weight across quotes and groups without reshaping the source.
+`metrics.CountDistinct` provides the customer denominator when its column matches
+the sampling unit. Request correlated metrics together; compare groups afterwards
+with `result.compare(...)`. `BootstrapDisplay` adapts draws to existing histogram,
+box and scatter plots, and `DataTable.from_plot` can show its summary view.
+See [the bootstrap API and examples](../README.md#bayesian-bootstrap-uncertainty)
+for exact compression, supported expressions and memory semantics.
 
 Preparation SQL is for genuine source preparation. Reusable derived values belong
 in columns. Upfront columns evaluate once conceptually over prepared rows;

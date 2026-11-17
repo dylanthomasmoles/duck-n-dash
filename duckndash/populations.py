@@ -20,7 +20,7 @@ def population_query(method):
             bound.arguments['filters'] = filters
         with self._lock:
             self._refresh()
-            with self._population(filters, spec):
+            with self._population(filters, spec if isinstance(spec, QuerySpec) else None):
                 return method(*bound.args, **bound.kwargs)
     return execute
 

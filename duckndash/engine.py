@@ -12,6 +12,19 @@ from sqlglot.tokens import TokenType
 from .populations import PopulationStages, population_query
 
 
+class _FrameDataset:
+    """An owned, immutable snapshot used by result displays."""
+    columns = ()
+    post_filter_columns = ()
+    preparation_sql = 'SELECT * FROM source'
+
+    def __init__(self, frame):
+        self.frame = frame.clone()
+
+    def version(self):
+        return id(self)
+
+
 def quote(name):
     return '"' + name.replace('"', '""') + '"'
 
@@ -98,6 +111,17 @@ def _binary_roc(engine, actual, predictions, weight, filters):
 
 
 class DuckDBEngine(PopulationStages):
+    @classmethod
+    def from_frame(cls, frame, metrics=(), **kwargs):
+        """Query an owned Polars frame snapshot without temporary files."""
+        return cls(_FrameDataset(frame), metrics, **kwargs)
+
+    @population_query
+    def bayesian_bootstrap(self, spec, filters=()):
+        """Joint metric draws, with one weight per declared sampling unit."""
+        from .bootstrap import bootstrap
+        return bootstrap(self, spec, tuple(filters))
+
     def __init__(self, dataset: Dataset, metrics=(), *, cache_entries=64, threads=2,
                  memory_limit="512MB"):
         self.dataset = dataset
@@ -176,7 +200,10 @@ class DuckDBEngine(PopulationStages):
     def _refresh(self):
         version = (self.dataset.version(), repr(self.dataset))
         if version != self._version:
-            self._connection.read_parquet(self.dataset.files(), union_by_name=True).create_view("source", replace=True)
+            if isinstance(self.dataset, _FrameDataset):
+                self._connection.from_arrow(self.dataset.frame.to_arrow()).create_view("source", replace=True)
+            else:
+                self._connection.read_parquet(self.dataset.files(), union_by_name=True).create_view("source", replace=True)
             sql = self.dataset.preparation_sql
             available = self._connection.sql(sql).columns
             sql = self._append_columns(sql, self.dataset.columns, available)

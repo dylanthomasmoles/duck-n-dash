@@ -17,11 +17,21 @@ def build_dashboard(data_dir=DATA_DIR):
         dnd.DerivedMetric("conversion", "sales / NULLIF(quotes, 0)", "Conversion", ".1%"),
         dnd.Metric("gwp", "SUM(written_premium)", "Written premium (£)", ",.0f", null_value=0),
         dnd.DerivedMetric("average_premium", "gwp / NULLIF(sales, 0)", "Premium per sale (£)", ",.2f"),
+        dnd.DerivedMetric("premium_per_quote", "gwp / NULLIF(quotes, 0)", "Premium per quote (£)", ",.2f"),
         dnd.RollingMetric("quotes", CalendarWindow(grain='weeks', periods=7), name='quotes_rolling', alias='Quotes per week · 7-week rolling average'),
         dnd.RollingMetric("conversion", CalendarWindow(grain='weeks', periods=7), name='conversion_rolling')
     )
     grain = dnd.Control("grain", "selectbox", "weekly", label="Trend grain",
                         options=("daily", "weekly", "monthly"))
+
+    bootstrap = dnd.BootstrapSpec(
+        ("conversion", "average_premium", "premium_per_quote"),
+        group_by="pricing_model", draws=1_000, seed=42)
+
+    uncertainty = dnd.BootstrapDisplay(
+        "Conversion uncertainty", bootstrap,
+        dnd.HistogramPlot("Conversion uncertainty", x="conversion", group_by="pricing_model",
+                          normalization="probability_density", bins=dnd.BinSpec(n=40)))
     return dnd.Dashboard(
         "Duck and Cover · Trading", dataset, metrics,
         filters=(
@@ -50,6 +60,16 @@ def build_dashboard(data_dir=DATA_DIR):
             ), max_columns=2),
             dnd.DataTable("Channel summary", query=dnd.QuerySpec(
                 ("quotes", "sales", "conversion", "gwp", "average_premium"), group_by=("channel",))),
+            dnd.PlotGroup("Bayesian uncertainty", (
+                uncertainty,
+                dnd.BootstrapDisplay("Premium per quote uncertainty", bootstrap,
+                    dnd.BoxPlot("Premium per quote uncertainty", x="premium_per_quote", group_by="pricing_model")),
+                dnd.BootstrapDisplay("Joint conversion and sold premium", bootstrap,
+                    dnd.ScatterPlot("Joint conversion and sold premium", x="conversion", y="average_premium",
+                                    group_by="pricing_model", hover_columns="draw")),
+                dnd.DataTable.from_plot("Metric credible intervals", dnd.BootstrapDisplay(
+                    "Metric credible intervals", bootstrap, uncertainty.display, view="summary")),
+            ), max_columns=2),
         ),
     )
     # Extend here: rolling conversion, age bins, pricing-version or MDD comparisons.

@@ -5,6 +5,59 @@ import re
 
 from .models import Predicate, QuerySpec
 from .plots.base import _group_columns, _metric_names
+from .bootstrap import BootstrapSpec
+
+
+@dataclass
+class BootstrapDisplay(BaseDisplay):
+    """Render bootstrap frames with an existing plot or table display.
+
+    Dashboard filters select source rows. The nested display's filters select
+    bootstrap output rows instead. Pairwise differences are comparison - baseline.
+    """
+    name: str
+    spec: BootstrapSpec
+    display: BaseDisplay
+    view: str = 'draws'
+    baseline: dict | None = None
+    comparison: dict | None = None
+    relative: bool = False
+    level: float = .95
+    title: str | None = None
+
+    def __post_init__(self):
+        if not isinstance(self.spec, BootstrapSpec):
+            raise TypeError('BootstrapDisplay.spec requires BootstrapSpec')
+        if not isinstance(self.display, BaseDisplay) or isinstance(self.display, BootstrapDisplay):
+            raise TypeError('BootstrapDisplay requires an existing display')
+        if self.view not in ('draws', 'summary'):
+            raise ValueError('BootstrapDisplay.view must be draws or summary')
+        if (self.baseline is None) != (self.comparison is None):
+            raise ValueError('Supply both baseline and comparison')
+        if self.relative and self.baseline is None:
+            raise ValueError('Relative differences require a comparison')
+
+    def data(self, engine, filters=()):
+        result = engine.bayesian_bootstrap(self.spec, filters=filters)
+        if self.baseline is not None:
+            result = result.compare(baseline=self.baseline, comparison=self.comparison, relative=self.relative)
+        return result.summary(self.level) if self.view == 'summary' else result.draws
+
+    def render(self, engine, filters=(), *, key=None):
+        from .engine import DuckDBEngine, quote
+        from .models import Metric
+        frame = self.data(engine, filters)
+        # Formatting registry only: nested plots consume result columns as data.
+        metrics = []
+        for name, dtype in frame.schema.items():
+            if dtype.is_numeric():
+                original = engine.metrics.get(name) if name in self.spec.metrics else None
+                metrics.append(Metric(name, f'AVG({quote(name)})',
+                    alias=original.alias if original else None,
+                    format=('.1%' if self.relative else original.format) if original else None))
+        with DuckDBEngine.from_frame(frame, metrics) as result_engine:
+            nested = replace(self.display, title=self.title) if self.title else self.display
+            nested.render(result_engine, key=key or self.name)
 
 
 def _number_options(format_string):

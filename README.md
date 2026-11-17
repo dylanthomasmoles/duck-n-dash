@@ -283,6 +283,136 @@ The [authoring manual](docs/authoring.md) explains the distinction and links the
 complete API/data-frame contracts. Standard Streamlit theme examples are under
 examples/themes; no separate styling or CLI system is introduced.
 
+## Bayesian bootstrap uncertainty
+
+Bootstrap existing metrics jointly across any number of groups. Each draw uses
+the same observation weights for every metric, preserving relationships such as
+`average_premium * conversion == premium_per_quote`.
+
+```python
+spec = dnd.BootstrapSpec(
+    metrics=("conversion", "average_premium", "premium_per_quote"),
+    group_by="pricing_model",
+    draws=5_000,
+    seed=42,
+)
+result = engine.bayesian_bootstrap(spec, filters=())
+result.draws       # draw, pricing_model, conversion, average_premium, premium_per_quote
+result.observed    # ordinary unweighted values per group, without presentation fills
+result.summary()   # metric, observed, median, lower, upper, valid_draws, plus group keys
+
+delta = result.compare(
+    baseline={"pricing_model": "A"},
+    comparison={"pricing_model": "B"},
+)
+delta.summary()    # also includes probability_positive = P(B > A)
+```
+
+Comparisons reuse draws and calculate B minus A. `relative=True` calculates
+`B / A - 1`; zero baselines produce nulls. Credible bounds are equal-tail
+intervals, defaulting to 95%; change them with `summary(level=0.90)`.
+For a joint question, filter matching draw rows, for example
+`delta.draws.select(((pl.col("conversion") > 0) &
+(pl.col("premium_per_quote") > 0)).mean())` when both metrics have valid draws.
+Separate requests are not guaranteed to share draw weights: request all metrics
+and groups needed for a joint analysis together.
+
+### Customer sampling from quote rows
+
+Set `unit="customer_id"` to assign one random weight to a customer, shared by all
+their quotes and every group in which they appear. The engine constructs customer
+contributions internally; the input remains one row per quote.
+
+```python
+metrics = (
+    dnd.metrics.CountDistinct("customers", "customer_id"),
+    dnd.metrics.Sum("sales", "sold"),       # numeric 0/1; cast booleans in Metric SQL
+    dnd.metrics.Sum("premium", "written_premium"),
+    dnd.DerivedMetric("conversion", "sales / NULLIF(customers, 0)"),
+    dnd.DerivedMetric("average_premium", "premium / NULLIF(sales, 0)"),
+    dnd.DerivedMetric("premium_per_customer", "premium / NULLIF(customers, 0)"),
+)
+spec = dnd.BootstrapSpec(
+    ("conversion", "average_premium", "premium_per_customer"),
+    unit="customer_id", group_by="pricing_model",
+)
+```
+
+With at most one sale per customer in each reported population, `sales/customers`
+is customer conversion. Otherwise it is sales per customer and can exceed one.
+The corresponding identity uses premium **per customer**, rather than per quote.
+Add `COUNT(*)` as a separate base metric to calculate premium per quote with the
+same customer weights.
+
+`unit=None` (default) samples rows independently. Composite keys are supported
+with `unit=("household_id", "customer_id")`. Null unit identifiers are rejected.
+`COUNT(DISTINCT column)` is supported only when `column` matches a declared
+single-column sampling unit. Its weighted interpretation counts each eligible
+unit once, rather than counting positive-weight identifiers literally.
+
+### Reuse existing displays
+
+```python
+uncertainty = dnd.BootstrapDisplay(
+    "Conversion uncertainty", spec,
+    dnd.HistogramPlot("Conversion", x="conversion", group_by="pricing_model",
+                      normalization="probability_density"),
+)
+joint = dnd.BootstrapDisplay(
+    "Joint uncertainty", spec,
+    dnd.ScatterPlot("Joint uncertainty", x="conversion", y="average_premium",
+                    group_by="pricing_model", hover_columns="draw"),
+)
+summary = dnd.DataTable.from_plot(
+    "Credible intervals",
+    dnd.BootstrapDisplay("Summary source", spec, uncertainty.display, view="summary"),
+)
+```
+
+Place these displays in a dashboard like other displays. The adapter also accepts
+`baseline`, `comparison`, `relative` and `level`. Existing box plots work as well.
+Dashboard filters select original observations before sampling, including metric
+filter scopes; nested display filters select columns of the resulting draw or
+summary frame. `DuckDBEngine.from_frame(frame, metrics=())` can also query an owned
+in-memory result snapshot directly; close it with a context manager.
+
+### Supported metrics, compression and limits
+
+Supported base aggregates are `COUNT`, `SUM`, `AVG`, and sampling-unit distinct
+counts, including aggregate `FILTER` and existing metric scopes. Scalar formulas
+and `DerivedMetric` dependencies are evaluated on the weighted aggregates.
+Rolling metrics, windows, subqueries and other aggregates fail explicitly.
+SQL null eligibility is retained. Undefined/nonfinite results remain null even
+if a metric has a presentation `null_value`; summaries exclude invalid draws and
+report valid counts. A metric with no valid draws has null summary statistics.
+
+The engine groups identical complete sampling-unit contribution vectors, including
+their contributions to every group. A component representing `m` identical units
+receives a `Gamma(m, 1)` weight; normalized components therefore have the exact
+aggregated Dirichlet distribution. Non-buyers often collapse to one component per
+membership pattern; different premiums remain distinct. No rounding or binning
+is applied. Set `compression="none"` to disable this optimisation.
+
+Group totals are scaled to each group's observed number of sampling units. This
+conditions on observed customer/row counts and does not model future volume.
+Shared units retain dependence across groups. Bootstrap uncertainty only covers
+observed outcomes and does not establish causal effects between groups.
+
+Contribution tables and draws are cached separately. `working_memory_mb=64`
+bounds estimated batched simulation arrays, **not** total process memory, DuckDB
+preparation, cached contribution storage, plotting payloads or retained draws.
+Draw storage grows with groups × metrics × draws. Diagnostics report sampling
+units, unique vectors, compression ratio, batch size, estimated batch bytes and
+invalid draws. Benchmarks:
+
+```sh
+uv run --locked python scripts/benchmark_bootstrap.py --rows 1000000 --draws 1000
+uv run --locked python scripts/benchmark_bootstrap.py --dataset trading --draws 1000
+```
+
+Public frequency-weighted input, approximate compression and ranking helpers are
+not included. The draw frame remains available for downstream analyses.
+
 ## Local Python environment
 
 The project targets Python 3.12 (`.python-version` and `pyproject.toml`). Use uv's

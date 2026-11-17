@@ -19,8 +19,14 @@ def Sum(name, column, alias=None, format=None, *, null_value=None, scope=None, f
     return Metric(name, f'SUM({_quote(column)})', alias, format, null_value, scope, fill=fill)
 
 
+def CountDistinct(name, column, alias=None, format=',.0f', *, null_value=None, scope=None, fill="activity"):
+    """Count distinct non-null values."""
+    return Metric(name, f'COUNT(DISTINCT {_quote(column)})',
+                  alias, format, null_value, scope, fill=fill)
+
+
 def Mean(name, column, alias=None, format=None, *, null_value=None, scope=None, fill="activity"):
     return Metric(name, f'AVG({_quote(column)})', alias, format, null_value, scope, fill=fill)
 
 
-__all__ = ['Count', 'Sum', 'Mean', 'model']
+__all__ = ['Count', 'CountDistinct', 'Sum', 'Mean', 'model']
