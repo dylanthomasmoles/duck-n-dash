@@ -1,7 +1,7 @@
 """Server-aggregated histograms and box summaries."""
 from dataclasses import field, dataclass
 from typing import Callable
-from .style import PlotStyle, BarLabels, finish
+from .style import PlotStyle, AxisStyle, HeatmapStyle, finish
 
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
@@ -57,7 +57,11 @@ class HistogramPlot(BasePlot):
     title: str | None = None
     customise: Callable | None = None
     style: PlotStyle | None = field(default=None, kw_only=True)
-    bar_labels: BarLabels | None = field(default=None, kw_only=True)
+    x_axis: AxisStyle | None = field(default=None, kw_only=True)
+    y_axis: AxisStyle | None = field(default=None, kw_only=True)
+    secondary_y_axis: AxisStyle | None = field(default=None, kw_only=True)
+    height: int | None = field(default=None, kw_only=True)
+    bar_labels: str | None = field(default=None, kw_only=True)
 
     def __post_init__(self):
         self.group_by = _group_columns(self.group_by)
@@ -145,6 +149,10 @@ class BoxPlot(BasePlot):
     title: str | None = None
     customise: Callable | None = None
     style: PlotStyle | None = field(default=None, kw_only=True)
+    x_axis: AxisStyle | None = field(default=None, kw_only=True)
+    y_axis: AxisStyle | None = field(default=None, kw_only=True)
+    secondary_y_axis: AxisStyle | None = field(default=None, kw_only=True)
+    height: int | None = field(default=None, kw_only=True)
 
     def __post_init__(self):
         self.group_by = _group_columns(self.group_by)

@@ -2,7 +2,7 @@
 from dataclasses import field, dataclass, replace
 from datetime import date, datetime
 from typing import Callable
-from .style import PlotStyle, BarLabels, PointLabels, StackTotals, finish
+from .style import PlotStyle, AxisStyle, HeatmapStyle, finish
 
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
@@ -55,7 +55,11 @@ class TimeSeriesPlot(BasePlot):
     title: str | None = None
     customise: Callable | None = None
     style: PlotStyle | None = field(default=None, kw_only=True)
-    point_labels: PointLabels | None = field(default=None, kw_only=True)
+    x_axis: AxisStyle | None = field(default=None, kw_only=True)
+    y_axis: AxisStyle | None = field(default=None, kw_only=True)
+    secondary_y_axis: AxisStyle | None = field(default=None, kw_only=True)
+    height: int | None = field(default=None, kw_only=True)
+    point_labels: bool = field(default=False, kw_only=True)
     annotations: tuple[DateAnnotation | DatetimeAnnotation, ...] = ()
     average_lines: bool | str | dict[str, str] | Control = False
 
@@ -205,7 +209,11 @@ class XYPlot(BasePlot):
     title: str | None = None
     customise: Callable | None = None
     style: PlotStyle | None = field(default=None, kw_only=True)
-    point_labels: PointLabels | None = field(default=None, kw_only=True)
+    x_axis: AxisStyle | None = field(default=None, kw_only=True)
+    y_axis: AxisStyle | None = field(default=None, kw_only=True)
+    secondary_y_axis: AxisStyle | None = field(default=None, kw_only=True)
+    height: int | None = field(default=None, kw_only=True)
+    point_labels: bool = field(default=False, kw_only=True)
 
     def __post_init__(self):
         if not self.x:
@@ -251,8 +259,12 @@ class OneWayPlot(BasePlot):
     title: str | None = None
     customise: Callable | None = None
     style: PlotStyle | None = field(default=None, kw_only=True)
-    bar_labels: BarLabels | None = field(default=None, kw_only=True)
-    point_labels: PointLabels | None = field(default=None, kw_only=True)
+    x_axis: AxisStyle | None = field(default=None, kw_only=True)
+    y_axis: AxisStyle | None = field(default=None, kw_only=True)
+    secondary_y_axis: AxisStyle | None = field(default=None, kw_only=True)
+    height: int | None = field(default=None, kw_only=True)
+    bar_labels: str | None = field(default=None, kw_only=True)
+    point_labels: bool = field(default=False, kw_only=True)
     group_by: tuple[str, ...] | str = ()
     shared_bars: bool = False
 
@@ -353,8 +365,12 @@ class BarPlot(BasePlot):
     title: str | None = None
     customise: Callable | None = None
     style: PlotStyle | None = field(default=None, kw_only=True)
-    bar_labels: BarLabels | None = field(default=None, kw_only=True)
-    stack_totals: StackTotals | None = field(default=None, kw_only=True)
+    x_axis: AxisStyle | None = field(default=None, kw_only=True)
+    y_axis: AxisStyle | None = field(default=None, kw_only=True)
+    secondary_y_axis: AxisStyle | None = field(default=None, kw_only=True)
+    height: int | None = field(default=None, kw_only=True)
+    bar_labels: str | None = field(default=None, kw_only=True)
+    stack_totals: bool = field(default=False, kw_only=True)
 
     def __post_init__(self):
         if not isinstance(self.y, str) or not self.y:

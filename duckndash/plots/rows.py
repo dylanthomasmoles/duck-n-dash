@@ -1,7 +1,7 @@
 """Individual-row displays; no aggregation, sampling or implicit row cap."""
 from dataclasses import field, dataclass
 from typing import Callable
-from .style import PlotStyle, PointLabels, finish
+from .style import PlotStyle, AxisStyle, HeatmapStyle, finish
 
 import plotly.graph_objects as go
 
@@ -21,7 +21,11 @@ class ScatterPlot(BasePlot):
     title: str | None = None
     customise: Callable | None = None
     style: PlotStyle | None = field(default=None, kw_only=True)
-    point_labels: PointLabels | None = field(default=None, kw_only=True)
+    x_axis: AxisStyle | None = field(default=None, kw_only=True)
+    y_axis: AxisStyle | None = field(default=None, kw_only=True)
+    secondary_y_axis: AxisStyle | None = field(default=None, kw_only=True)
+    height: int | None = field(default=None, kw_only=True)
+    point_labels: bool = field(default=False, kw_only=True)
     supports_scopes = False
     mode = 'markers'
 

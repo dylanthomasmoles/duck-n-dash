@@ -30,10 +30,11 @@ class LineStyle:
     colour: str | None = None
     dash: str | None = None
     width: float | None = None
+    shape: str | None = None
 
     def __post_init__(self):
         _positive(self.width, 'line width')
-        go.scatter.Line(color=self.colour, dash=self.dash, width=self.width)
+        go.scatter.Line(color=self.colour, dash=self.dash, width=self.width, shape=self.shape)
 
 
 @dataclass
@@ -47,36 +48,26 @@ class MarkerStyle:
             raise TypeError('marker show must be boolean')
 
 
-@dataclass
-class SeriesSelector:
+@dataclass(kw_only=True)
+class SeriesStyle:
     metric: str | None = None
     source: str | tuple | None = None
     group: Mapping | None = None
     role: str | None = None
-
-    def matches(self, meta):
-        return all(value is None or meta.get(key) == value for key, value in
-                   (('metric', self.metric), ('source', self.source), ('role', self.role))) and all(
-                       meta.get('group', {}).get(key) == value and key in meta.get('group', {})
-                       for key, value in (self.group or {}).items())
-
-
-    def __post_init__(self):
-        if self.group is not None and not isinstance(self.group, Mapping):
-            raise TypeError('selector group must be a mapping')
-
-
-@dataclass
-class SeriesStyle:
-    selector: SeriesSelector
     colour: str | None = None
     line: LineStyle | None = None
     marker: MarkerStyle | None = None
     label: str | None = None
 
+    def matches(self, meta):
+        return all(value is None or meta.get(key) == value for key, value in
+                   (('metric', self.metric), ('source', self.source), ('role', self.role))) and all(
+                       key in meta.get('group', {}) and meta['group'][key] == value
+                       for key, value in (self.group or {}).items())
+
     def __post_init__(self):
-        if not isinstance(self.selector, SeriesSelector):
-            raise TypeError('selector must be SeriesSelector')
+        if self.group is not None and not isinstance(self.group, Mapping):
+            raise TypeError('group must be a mapping')
         if self.colour is not None:
             go.scatter.Line(color=self.colour)
         if self.line is not None and not isinstance(self.line, LineStyle):
@@ -103,59 +94,24 @@ class AxisStyle:
 
 
 @dataclass
-class LegendStyle:
-    show: bool | None = None
-    position: str | None = None
-
-    def __post_init__(self):
-        if self.show is not None and not isinstance(self.show, bool):
-            raise TypeError('legend show must be boolean')
-        if self.position not in (None, 'top', 'bottom', 'left', 'right'):
-            raise ValueError('legend position must be top, bottom, left or right')
-
-
-@dataclass
 class PlotStyle:
     palette: tuple[str, ...] | None = None
     series: tuple[SeriesStyle, ...] = ()
     line: LineStyle = field(default_factory=LineStyle)
     marker: MarkerStyle = field(default_factory=MarkerStyle)
-    legend: LegendStyle = field(default_factory=LegendStyle)
-    x_axis: AxisStyle = field(default_factory=AxisStyle)
-    y_axis: AxisStyle = field(default_factory=AxisStyle)
-    secondary_y_axis: AxisStyle = field(default_factory=AxisStyle)
-    height: int | None = None
+    legend: str | bool | None = None
 
     def __post_init__(self):
         _palette(self.palette)
-        _positive(self.height, 'height')
-        if self.height is not None and (not isinstance(self.height, int) or self.height < 10):
-            raise ValueError('height must be an integer of at least 10 pixels')
-        for value, cls in ((self.line, LineStyle), (self.marker, MarkerStyle), (self.legend, LegendStyle),
-                           (self.x_axis, AxisStyle), (self.y_axis, AxisStyle), (self.secondary_y_axis, AxisStyle)):
+        if self.legend is not None and self.legend is not False and self.legend not in ('top', 'bottom', 'left', 'right'):
+            raise ValueError('legend must be None, False, top, bottom, left or right')
+        if self.legend is not None and not isinstance(self.legend, (str, bool)):
+            raise TypeError('legend must be a position or False')
+        for value, cls in ((self.line, LineStyle), (self.marker, MarkerStyle)):
             if not isinstance(value, cls):
                 raise TypeError(f'Expected {cls.__name__}')
         if any(not isinstance(item, SeriesStyle) for item in self.series):
             raise TypeError('series must contain SeriesStyle objects')
-
-
-@dataclass
-class BarLabels:
-    position: str = 'inside_top'
-
-    def __post_init__(self):
-        if self.position not in ('inside_top', 'inside_bottom', 'inside_center', 'outside'):
-            raise ValueError('Invalid bar label position')
-
-
-@dataclass
-class StackTotals:
-    pass
-
-
-@dataclass
-class PointLabels:
-    pass
 
 
 @dataclass
@@ -164,13 +120,10 @@ class HeatmapStyle:
     palette: str | tuple | None = None
     bounds: tuple[float, float] | None = None
     midpoint: float | None = None
-    show_values: bool = False
 
     def __post_init__(self):
         if self.show_scale is not None and not isinstance(self.show_scale, bool):
             raise TypeError('show_scale must be boolean')
-        if not isinstance(self.show_values, bool):
-            raise TypeError('show_values must be boolean')
         _bounds(self.bounds)
         if self.midpoint is not None and not isfinite(self.midpoint):
             raise ValueError('midpoint must be finite')
@@ -208,7 +161,7 @@ def _trace_style(trace, line=None, marker=None):
     if line:
         if line.colour is not None:
             _colour(trace, line.colour)
-        trace.line.update({k: v for k, v in dict(color=line.colour, dash=line.dash, width=line.width).items() if v is not None})
+        trace.line.update({k: v for k, v in dict(color=line.colour, dash=line.dash, width=line.width, shape=line.shape).items() if v is not None})
     if marker:
         if marker.size is not None:
             trace.marker.size = marker.size
@@ -250,12 +203,32 @@ def _valid(value):
 
 def finish(plot, figure, metrics=None):
     """Apply opt-in presentation settings, then invoke the user override once."""
-    option_types = dict(style=PlotStyle, bar_labels=BarLabels, point_labels=PointLabels,
-                        stack_totals=StackTotals, heatmap_style=HeatmapStyle)
-    for name, cls in option_types.items():
+    for name, cls in dict(style=PlotStyle, heatmap_style=HeatmapStyle,
+                          x_axis=AxisStyle, y_axis=AxisStyle, secondary_y_axis=AxisStyle).items():
         value = getattr(plot, name, None)
         if value is not None and not isinstance(value, cls):
             raise TypeError(f'{name} must be {cls.__name__}')
+    for name in ('point_labels', 'stack_totals', 'show_values'):
+        if hasattr(plot, name) and not isinstance(getattr(plot, name), bool):
+            raise TypeError(f'{name} must be boolean')
+    bars = getattr(plot, 'bar_labels', None)
+    if bars is not None and bars not in ('inside_top', 'inside_bottom', 'inside_center', 'outside'):
+        raise ValueError('Invalid bar_labels position')
+    for name, axis in (('x_axis', figure.layout.xaxis), ('y_axis', figure.layout.yaxis)):
+        option = getattr(plot, name, None)
+        if option is not None:
+            _axis(axis, option)
+    secondary = getattr(plot, 'secondary_y_axis', None)
+    if secondary is not None:
+        if 'yaxis2' not in figure.layout or figure.layout.yaxis2.overlaying != 'y':
+            raise ValueError('secondary_y_axis requires a secondary y axis')
+        _axis(figure.layout.yaxis2, secondary)
+    height = getattr(plot, 'height', None)
+    _positive(height, 'height')
+    if height is not None:
+        if not isinstance(height, int) or height < 10:
+            raise ValueError('height must be an integer of at least 10 pixels')
+        figure.layout.height = height
     style = getattr(plot, 'style', None)
     if style:
         links = {}
@@ -286,7 +259,7 @@ def finish(plot, figure, metrics=None):
                     _colour(trace, peer.line.color)
         for rule in style.series:
             for trace in figure.data:
-                if rule.selector.matches(trace.meta or {}):
+                if rule.matches(trace.meta or {}):
                     if rule.colour is not None:
                         _colour(trace, rule.colour)
                     _trace_style(trace, rule.line, rule.marker)
@@ -301,28 +274,19 @@ def finish(plot, figure, metrics=None):
                                 colour = rule.colour or (rule.line.colour if rule.line else None)
                                 if colour:
                                     _colour(peer, colour)
-        _axis(figure.layout.xaxis, style.x_axis)
-        _axis(figure.layout.yaxis, style.y_axis)
-        secondary = style.secondary_y_axis
-        if secondary != AxisStyle():
-            if 'yaxis2' not in figure.layout or figure.layout.yaxis2.overlaying != 'y':
-                raise ValueError('secondary_y_axis requires a secondary y axis')
-            _axis(figure.layout.yaxis2, secondary)
-        if style.height is not None:
-            figure.layout.height = style.height
-        if style.legend.show is not None:
-            figure.layout.showlegend = style.legend.show
+        if style.legend is False:
+            figure.layout.showlegend = False
         positions = dict(top=dict(orientation='h', x=0, y=1.12, xanchor='left', yanchor='bottom'),
                          bottom=dict(orientation='h', x=0, y=-.3, xanchor='left', yanchor='top'),
                          left=dict(orientation='v', x=-.15, y=1, xanchor='right', yanchor='top'),
                          right=dict(orientation='v', x=1.02, y=1, xanchor='left', yanchor='top'))
-        if style.legend.position:
-            figure.update_layout(legend=positions[style.legend.position])
+        if isinstance(style.legend, str):
+            figure.update_layout(showlegend=True, legend=positions[style.legend])
     bars = getattr(plot, 'bar_labels', None)
     points = getattr(plot, 'point_labels', None)
     stacked = getattr(plot, 'stacked', False)
     if bars:
-        if stacked and bars.position == 'outside':
+        if stacked and bars == 'outside':
             raise ValueError('Stacked bar labels must be inside; use stack_totals for outside totals')
         for trace in figure.data:
             if trace.type != 'bar':
@@ -330,12 +294,12 @@ def finish(plot, figure, metrics=None):
             trace.text = ['' if not _valid(v) else v for v in trace.y]
             # Explicit text values omit nonfinite values while retaining D3 formatting.
             trace.texttemplate = _template('text', _format(trace, metrics))
-            trace.textposition = 'outside' if bars.position == 'outside' else 'inside'
-            trace.insidetextanchor = dict(inside_top='end', inside_bottom='start', inside_center='middle').get(bars.position, 'end')
+            trace.textposition = 'outside' if bars == 'outside' else 'inside'
+            trace.insidetextanchor = dict(inside_top='end', inside_bottom='start', inside_center='middle').get(bars, 'end')
             trace.textangle = 0
             trace.textfont.size = 12
             trace.constraintext = 'both'
-            if bars.position == 'outside':
+            if bars == 'outside':
                 trace.cliponaxis = False
         figure.update_layout(uniformtext=dict(minsize=12, mode='hide'))
     if points:
@@ -386,7 +350,9 @@ def finish(plot, figure, metrics=None):
                 trace.zmin, trace.zmax = heat.bounds
             elif heat.midpoint is not None:
                 trace.zmid = heat.midpoint
-            if heat.show_values:
+    if getattr(plot, 'show_values', False):
+        for trace in figure.data:
+            if trace.type == 'heatmap':
                 trace.text = [[v if _valid(v) else '' for v in row] for row in trace.z]
                 trace.texttemplate = _template('text', _format(trace, metrics))
     if plot.customise:

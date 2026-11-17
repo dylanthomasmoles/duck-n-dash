@@ -1,7 +1,7 @@
 """Heatmaps, paired double-lift and exact ROC displays."""
 from dataclasses import field, dataclass
 from typing import Callable
-from .style import PlotStyle, BarLabels, PointLabels, HeatmapStyle, finish
+from .style import PlotStyle, AxisStyle, HeatmapStyle, finish
 
 import polars as pl
 import plotly.graph_objects as go
@@ -30,7 +30,12 @@ class HeatmapPlot(BasePlot):
     title: str | None = None
     customise: Callable | None = None
     style: PlotStyle | None = field(default=None, kw_only=True)
+    x_axis: AxisStyle | None = field(default=None, kw_only=True)
+    y_axis: AxisStyle | None = field(default=None, kw_only=True)
+    secondary_y_axis: AxisStyle | None = field(default=None, kw_only=True)
+    height: int | None = field(default=None, kw_only=True)
     heatmap_style: HeatmapStyle | None = field(default=None, kw_only=True)
+    show_values: bool = field(default=False, kw_only=True)
 
     def __post_init__(self):
         if self.x == self.y:
@@ -105,8 +110,12 @@ class DoubleLiftPlot(BasePlot):
     title: str | None = None
     customise: Callable | None = None
     style: PlotStyle | None = field(default=None, kw_only=True)
-    bar_labels: BarLabels | None = field(default=None, kw_only=True)
-    point_labels: PointLabels | None = field(default=None, kw_only=True)
+    x_axis: AxisStyle | None = field(default=None, kw_only=True)
+    y_axis: AxisStyle | None = field(default=None, kw_only=True)
+    secondary_y_axis: AxisStyle | None = field(default=None, kw_only=True)
+    height: int | None = field(default=None, kw_only=True)
+    bar_labels: str | None = field(default=None, kw_only=True)
+    point_labels: bool = field(default=False, kw_only=True)
 
     def __post_init__(self):
         if self.ranking not in ('ratio', 'difference'):
@@ -180,7 +189,11 @@ class ROCPlot(BasePlot):
     title: str | None = None
     customise: Callable | None = None
     style: PlotStyle | None = field(default=None, kw_only=True)
-    point_labels: PointLabels | None = field(default=None, kw_only=True)
+    x_axis: AxisStyle | None = field(default=None, kw_only=True)
+    y_axis: AxisStyle | None = field(default=None, kw_only=True)
+    secondary_y_axis: AxisStyle | None = field(default=None, kw_only=True)
+    height: int | None = field(default=None, kw_only=True)
+    point_labels: bool = field(default=False, kw_only=True)
     supports_scopes = False
 
     def __post_init__(self):

@@ -1520,88 +1520,151 @@ promised independent themes.
 
 ## Typed plot customization
 
-Every built-in plot accepts keyword-only `style=PlotStyle(...)`. Omit it to keep
-existing theme defaults. These settings change presentation only; they do not
-change queries, aggregation, filtering, or table exports. `customise(fig)` still
-runs once, after the complete figure and all typed settings are applied.
+Every built-in plot accepts `style=PlotStyle(...)` for reusable appearance.
+Axes, height, and labels are keyword-only settings on the individual plot.
+Omitted settings preserve existing defaults. These options change presentation,
+not queries or aggregation. Import the public API with `import duckndash as dnd`.
 
 ```python
-from duckndash import (
-    BarPlot, BarLabels, StackTotals, PlotStyle, LineStyle, MarkerStyle,
-    SeriesStyle, SeriesSelector, AxisStyle, LegendStyle,
-    TimeSeriesPlot, PointLabels, HeatmapPlot, HeatmapStyle, BinSpec,
-)
-
-style = PlotStyle(
+shared_style = dnd.PlotStyle(
     palette=("#2563eb", "#f97316"),
-    series=(SeriesStyle(SeriesSelector(group={"channel": "Direct"}),
-                        colour="#2563eb", label="Direct sales"),),
-    line=LineStyle(width=2, dash="solid"),
-    marker=MarkerStyle(show=True, size=5),
-    y_axis=AxisStyle(label="Revenue"),
-    legend=LegendStyle(position="top"),
-    height=450,
+    line=dnd.LineStyle(width=2),
+    marker=dnd.MarkerStyle(show=True, size=5),
+    legend="top",
+    series=(
+        dnd.SeriesStyle(group={"channel": "Direct"}, colour="#2563eb"),
+    ),
 )
-
-bars = BarPlot("Revenue", x="product", y="revenue", group_by="channel",
-               style=style, bar_labels=BarLabels("inside_center"))
-stacked = BarPlot("Revenue breakdown", x="product", y="revenue",
-                  group_by="channel", stacked=True,
-                  bar_labels=BarLabels(), stack_totals=StackTotals())
-trend = TimeSeriesPlot("Revenue trend", x="date", y="revenue",
-                       style=style, point_labels=PointLabels())
-heatmap = HeatmapPlot("Conversion", x="age", y="channel", z="conversion",
-                      x_bins=BinSpec(n=10), y_levels=("Direct", "Broker"),
-                      heatmap_style=HeatmapStyle(show_scale=True, palette="RdBu",
-                                                bounds=(0, 1), midpoint=.2,
-                                                show_values=True))
+trend = dnd.TimeSeriesPlot(
+    "Revenue trend", x="date", y="revenue", group_by="channel",
+    style=shared_style,
+    y_axis=dnd.AxisStyle(label="Revenue", bounds=(0, 100_000)),
+    height=450, point_labels=True,
+)
 ```
 
-`PlotStyle` accepts `palette`, `series`, `line`, `marker`, `legend`, `x_axis`,
-`y_axis`, `secondary_y_axis`, and `height`. `LineStyle` accepts `colour`, Plotly
-`dash` styles, and positive `width`. `MarkerStyle` accepts `show` and positive
-`size`. `AxisStyle` accepts `label`, `bounds=(low, high)`, `log=True`, and
-`tick_angle`; number formats continue to come from metrics. Bounds are data
-values even for logarithmic axes. Use `label=""` to hide an axis title.
-Secondary-axis settings require a plot with an overlaid secondary y axis.
-`LegendStyle` accepts `show` and `position="top"`, `"bottom"`, `"left"`, or
-`"right"`. Histogram marginal axes retain their existing subplot layout;
-shared axis options address the primary axes.
+`PlotStyle` contains only `palette`, `series`, `line`, `marker`, and `legend`.
+Reuse it across plots with different axes and heights. `legend=None` retains
+current defaults, `False` hides it, and `"top"`, `"bottom"`, `"left"`, or
+`"right"` shows and positions it. Boolean `True` is not supported.
 
-A `SeriesSelector` matches any supplied `metric`, `source`, `group`, and `role`
-against trace metadata. `group` is a mapping of column names to values; partial
-mappings are supported. An empty selector matches every trace. `SeriesStyle`
-accepts `colour`, `line`, `marker`, and `label`. Explicit mappings stay stable
-when filtering removes other groups; palettes alone retain trace-order
-assignment. Precedence is defaults, global settings, matching series rules in
-declaration order, then `customise`. Auxiliary reference/chance/exposure traces
-retain their neutral styles unless targeted; linked average lines, one-way bars,
-and histogram marginal boxes follow explicitly assigned primary colours.
+`LineStyle` supports `colour`, positive `width`, `dash` (for example `"solid"`,
+`"dash"`, or `"dot"`), and `shape`: `"linear"`, `"spline"`, `"hv"`, `"vh"`,
+`"hvh"`, or `"vhv"`. Shapes change the connection between plotted values, not
+underlying calculations. `MarkerStyle` supports `show` and positive `size`.
 
-Value labels are disabled by default. `BarLabels` supports `inside_top` (the
-default when enabled), `inside_bottom`, `inside_center`, and `outside`. Available
-on bar, one-way, histogram, and double-lift plots. Inside labels use horizontal
-12 px text and hide when the bar is too short or narrow; hover remains available.
-For negative bars, top means the value end and bottom means the baseline end.
-Outside labels need room outside the bar, rather than inside its height.
+Use keyword-only `SeriesStyle` rules for stable colours and targeted overrides:
 
-Stacked bars require inside segment labels. `BarPlot(..., stacked=True,
-stack_totals=StackTotals())` adds outside totals, summing the displayed segments;
-positive and negative stacks have separate totals. This is an arithmetic sum,
-including for metrics that are not inherently additive. Outside labels preserve
-explicit axis bounds; dense labels can overlap, and stack totals do not recompute
-when traces are toggled in the browser legend.
+```python
+rolling_style = dnd.PlotStyle(series=(
+    dnd.SeriesStyle(
+        metric="quotes_rolling", role="metric",
+        line=dnd.LineStyle(shape="spline"),
+        marker=dnd.MarkerStyle(show=False),
+    ),
+))
+```
 
-`PointLabels()` displays the plotted y value above each primary point on XY,
-time-series, scatter, line, one-way, double-lift, and ROC plots. It does not force
-markers on or label reference/chance lines. Labels inherit metric formats;
-raw-column and derived distribution values use Plotly numeric defaults. Missing
-and non-finite values have no labels. Point-label collision avoidance is not
-provided.
+Rules match all supplied `metric`, `source`, `group`, and `role` fields. `source`
+is useful for raw-column plots; `group` is a partial mapping of column names to
+values. No matching fields means all traces. Overrides include `colour`, `line`,
+`marker`, and `label`. Later matching rules win. Explicit colour mappings remain
+stable when filtering removes other groups; palettes alone follow series order.
+Global styles apply to primary traces. Auxiliary traces retain their styling
+unless explicitly targeted, with linked reference lines, one-way bars, and
+marginal boxes following primary colours. Average references remain straight
+when a primary line uses a spline.
 
-`HeatmapStyle` accepts `show_scale`, a named Plotly `palette` or sequence of
-colours, `bounds`, `midpoint`, and `show_values`. Omitted settings preserve the
-existing colour bar and palette. When both bounds and midpoint are supplied,
-the centre colour is positioned at that data value. A midpoint without an
-explicit palette uses `RdBu`. Cell labels inherit the z metric format and omit
-missing cells. These options are static author settings, not dashboard Controls.
+Configure `x_axis`, `y_axis`, and `secondary_y_axis` directly on the plot with
+`AxisStyle(label=..., bounds=(low, high), log=True, tick_angle=...)`. Empty labels
+hide titles. Log bounds are ordinary positive data values. Secondary settings
+require an overlaid secondary y axis; histogram marginal plots retain their
+subplot layout and axis settings address the primary axes. `height` is a positive
+integer of at least 10 pixels.
+
+### Value labels
+
+All labels are off by default and inherit registered metric formats. Raw-column
+and derived histogram values use Plotly defaults. Missing/non-finite values are
+omitted. These settings are static author options, not dashboard Controls.
+
+```python
+bars = dnd.BarPlot(
+    "Revenue", x="product", y="revenue",
+    bar_labels="inside_center",
+)
+stacked = dnd.BarPlot(
+    "Revenue breakdown", x="product", y="revenue", group_by="channel",
+    stacked=True, bar_labels="inside_top", stack_totals=True,
+)
+```
+
+`bar_labels` accepts `None`, `"inside_top"`, `"inside_bottom"`,
+`"inside_center"`, or `"outside"`. Available on bar, one-way, histogram, and
+double-lift plots. Inside labels use horizontal 12 px text and hide when bars
+are too short or narrow. For negative bars, top is the value end and bottom is
+the baseline end. Outside labels require space beyond the value end.
+
+Stacked bars permit inside segment labels only. `BarPlot(stack_totals=True)`
+requires `stacked=True` and adds outside totals, with separate positive and
+negative totals. Totals are arithmetic sums even for non-additive metrics and
+do not update when traces are hidden through the browser legend.
+
+`point_labels=True` displays values above primary points on XY, time-series,
+scatter, line, one-way, double-lift, and ROC plots. It does not enable markers or
+label reference/chance lines. Dense point/outside labels can overlap. Outside
+labels preserve explicit axis bounds.
+
+### Heatmap colours and cell values
+
+```python
+heatmap = dnd.HeatmapPlot(
+    "Conversion", x="age", y="channel", z="conversion",
+    x_bins=dnd.BinSpec(n=10), y_levels=("Direct", "Broker"),
+    heatmap_style=dnd.HeatmapStyle(
+        show_scale=True, palette="RdBu", bounds=(0, 1), midpoint=.2,
+    ),
+    show_values=True,
+)
+```
+
+`HeatmapStyle` accepts `show_scale`, `palette` (a Plotly name or sequence of
+colours), `bounds`, and `midpoint`. Fixed bounds allow comparisons across filters;
+midpoint positions the centre colour at that value. A midpoint without a palette
+uses `RdBu`. `show_values=True` works independently of `heatmap_style` and
+inherits the z metric format.
+
+### Migration from the initial v5.4 forms
+
+The previous forms have been removed without compatibility aliases.
+
+| Previous | Current |
+|---|---|
+| `PlotStyle(y_axis=..., height=...)` | Plot arguments `y_axis=..., height=...` |
+| `legend=LegendStyle(position="top")` | `legend="top"` |
+| `legend=LegendStyle(show=False)` | `legend=False` |
+| `point_labels=PointLabels()` | `point_labels=True` |
+| `stack_totals=StackTotals()` | `stack_totals=True` |
+| `bar_labels=BarLabels("inside_top")` | `bar_labels="inside_top"` |
+| `SeriesStyle(SeriesSelector(metric="m"), ...)` | `SeriesStyle(metric="m", ...)` |
+| `HeatmapStyle(show_values=True)` | Plot argument `show_values=True` |
+
+### The customise escape hatch
+
+`customise(fig)` still runs exactly once after all typed options and the complete
+figure are built. Mutate the figure directly; its return value is ignored. It
+can override typed settings or configure advanced Plotly options, including
+spline smoothing strength.
+
+```python
+def customise_conversion(fig):
+    fig.add_hline(y=.25, line_dash="dot", annotation_text="Target: 25%")
+    fig.update_layout(hovermode="x unified")
+
+plot = dnd.TimeSeriesPlot(
+    "Conversion trend", x="date", y="conversion",
+    style=dnd.PlotStyle(line=dnd.LineStyle(width=2)),
+    y_axis=dnd.AxisStyle(bounds=(0, 1)),
+    customise=customise_conversion,
+)
+```

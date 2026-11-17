@@ -38,8 +38,10 @@ def build_dashboard(data_dir=DATA_DIR):
             ), max_columns=3),
             dnd.PlotGroup("Trading examples", (
                 dnd.TimeSeriesPlot("Average weekly quotes (7-week rolling)", y="quotes_rolling", grain=grain, group_by='pricing_model', average_lines="mean", x='quote_datetime',
-                customise=lambda fig: fig.update_traces(mode="lines", line_shape="spline",
-                selector=lambda trace: trace.meta and trace.meta.get("role") == "metric" and trace.meta.get("metric") == "quotes_rolling")),
+                style=dnd.PlotStyle(series=(dnd.SeriesStyle(
+                    metric="quotes_rolling", role="metric",
+                    line=dnd.LineStyle(shape="spline"),
+                    marker=dnd.MarkerStyle(show=False)),))),
                 dnd.TimeSeriesPlot("Conversion", y="conversion", grain=grain, group_by='pricing_model', average_lines="overall",
                                    annotations=(dnd.DateAnnotation("2026-04-01", "Rural flock demand shift"),), x='quote_datetime'),
                 dnd.TimeSeriesPlot("Rolling Conversion", y="conversion_rolling", grain=grain, group_by='pricing_model',
