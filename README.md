@@ -456,3 +456,30 @@ are `duckndash`. Update imports from `from dashboard_engine import Dashboard` to
 `from duckndash import Dashboard` (and submodules such as `duckndash.models`).
 There is no compatibility shim. Public classes and the usage-guide path are unchanged.
 This internal rename does not introduce packaging/publishing or establish name ownership.
+
+### Share an offline report
+
+In the dashboard sidebar, choose **Generate report**, then **Download HTML**.
+Open the downloaded file in a browser; charts retain hover, zoom, and legend
+interaction without a server or internet connection. Use its **Print / Save as PDF**
+button and select **Save as PDF**, with A4 landscape paper.
+
+Reports include selected displays in dashboard order, complete output tables,
+applied filters (including scopes), analysis settings, and a timestamp. They preserve the configured app theme, using the viewer’s reported light/dark
+mode, including configured chart palettes, backgrounds, text colors, and font
+settings. Browser-injected CSS and remote font files are not embedded. Enable
+**Background graphics** in the print dialog to retain backgrounds in the PDF. Unsubmitted filter/settings changes and
+browser-only chart zoom, legend visibility, and table sorting are not captured.
+Changing the applied state, display selection, or refreshing data clears the old
+download; generate a fresh report afterward. Report files contain the data needed
+by their included displays, so review the selected displays before sharing.
+
+Custom `BaseDisplay` extensions can implement
+`report_sections(self, engine, filters=())`, returning a sequence of `ReportSection`
+objects imported from `duckndash`. Supported kinds are `chart` (Plotly figure JSON),
+`table` (`(headers, rows)` of display strings), and `kpi` (a display string).
+For example, `return (ReportSection(self.name, 'kpi', 'Ready'),)`.
+Charts and tables derived from built-in displays are supported automatically.
+A selected custom display without export support produces a clear error rather
+than an incomplete report. `ReportSnapshot` and `duckndash.reports.to_html()` also
+allow HTML rendering without Streamlit.

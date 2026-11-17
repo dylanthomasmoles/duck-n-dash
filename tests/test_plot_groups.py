@@ -41,7 +41,7 @@ Dashboard('Grid', Dataset('data/quotes.parquet'),
                 self.assertFalse(app.exception)
                 self.assert_layout(app, rows)
                 self.assertEqual(self.titles(app), [f'Plot {i}' for i in range(count)])
-                self.assertEqual(len(app.subheader), 1 if count else 0)
+                self.assertEqual(len(app.main.subheader), 1 if count else 0)
 
     def test_selection_repacks_and_preserves_author_order(self):
         app = AppTest.from_string(self.script()).run()
@@ -58,7 +58,7 @@ Dashboard('Grid', Dataset('data/quotes.parquet'),
             app.multiselect(key='Grid:plots').set_value([]).run()
         self.assertFalse(app.exception)
         self.assertFalse(app.get('plotly_chart'))
-        self.assertFalse(app.subheader)
+        self.assertFalse(app.main.subheader)
         self.assert_layout(app, [])
         app.multiselect(key='Grid:plots').set_value(['Plot 3', 'Plot 0']).run()
         self.assert_layout(app, [2])
@@ -87,7 +87,7 @@ Dashboard('Mixed', Dataset('data/quotes.parquet'),
         self.assertEqual(calls[0].metrics, ('quotes', 'income'))
         app.multiselect(key='Mixed:plots').set_value(['After', 'Between', 'Before']).run()
         self.assertEqual(self.titles(app), ['Before', 'Between', 'After'])
-        self.assertEqual([h.value for h in app.subheader], ['last'])
+        self.assertEqual([h.value for h in app.main.subheader], ['last'])
 
     def test_hidden_grouped_one_way_is_not_queried_and_widgets_keep_keys(self):
         script = '''

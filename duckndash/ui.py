@@ -297,9 +297,11 @@ class Dashboard:
             st.session_state[resource_key] = existing
         engine = existing[1]
         engine.set_metrics(metrics)
+        refreshed = False
         with st.sidebar:
             if st.button("Refresh data", key=f"{self.name}:refresh"):
                 engine.refresh()
+                refreshed = True
             applied = tuple(p for group in self.filters for p in group.render(engine, key=f"{self.name}:filter:{group.name}"))
             names = [p.name for p in plots]
             selected = st.multiselect("Displays", names, default=names, key=f"{self.name}:plots")
@@ -355,3 +357,34 @@ class Dashboard:
                 item.render(render_plot, selected=selected)
             elif item.name in selected:
                 render_plot(item)
+
+        from .reports import snapshot, to_html, filename, state_signature
+        # Validate the source version even when there are no visible query displays.
+        engine.schema()
+        from .theme import current_report_theme
+        export_theme = current_report_theme()
+        report_key = f"{resource_key}:report"
+        report_signature = state_signature((signature, id(engine), engine._version, metrics, layout, applied, values, selected, export_theme))
+        previous = st.session_state.get(report_key)
+        if refreshed or (previous and previous[0] != report_signature):
+            st.session_state.pop(report_key, None)
+        with st.sidebar:
+            st.subheader("Export report")
+            st.caption("Download an offline HTML report, then open it and choose Print / Save as PDF. Includes complete output tables.")
+            if st.button("Generate report", key=f"{self.name}:generate_report", disabled=not selected):
+                st.session_state.pop(report_key, None)
+                try:
+                    with st.spinner("Generating report…"):
+                        labels = {(f.column, f.scope): f.label or f.column.replace('_', ' ').title()
+                                  for group in self.filters for f in group.filters}
+                        settings = {c.label or c.name: values[c.name] for group in self.controls
+                                    for c in group.controls if c.name in values}
+                        report = snapshot(self.name, layout, selected, engine, applied, settings, labels, theme=export_theme)
+                        html = to_html(report).encode('utf-8')
+                        st.session_state[report_key] = (report_signature, html)
+                except Exception as error:
+                    st.error(f"Unable to generate report: {error}")
+            saved = st.session_state.get(report_key)
+            if saved:
+                st.download_button("Download HTML", saved[1], file_name=filename(self.name),
+                                   mime="text/html", key=f"{self.name}:download_report")

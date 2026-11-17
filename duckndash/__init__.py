@@ -37,3 +37,7 @@ __all__ += ['PlotStyle', 'LineStyle', 'MarkerStyle', 'SeriesStyle', 'AxisStyle',
 from .theme import ThemeColour
 
 __all__ += ["ThemeColour"]
+
+from .reports import ReportSection, ReportSnapshot
+
+__all__ += ["ReportSection", "ReportSnapshot"]

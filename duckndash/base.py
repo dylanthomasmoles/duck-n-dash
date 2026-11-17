@@ -7,6 +7,11 @@ class BaseDisplay(ABC):
     title: str | None = None
     supports_scopes = True
 
+    def report_sections(self, engine, filters=()):
+        """Return ReportSection objects for offline export; override for custom displays."""
+        from .reports import display_sections
+        return display_sections(self, engine, filters)
+
     @abstractmethod
     def render(self, engine, filters=(), *, key=None):
         """Render under the dashboard's applied filters and unique widget key."""
