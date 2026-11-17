@@ -239,6 +239,7 @@ def finish(plot, figure, metrics=None):
         if (trace.type == 'scatter' and meta.get('role') == 'metric'
                 and isinstance((metrics or {}).get(meta.get('metric')), RollingMetric)):
             trace.line.shape = 'spline'
+            _trace_style(trace, marker=MarkerStyle(show=False))
     style = getattr(plot, 'style', None)
     if style:
         links = {}

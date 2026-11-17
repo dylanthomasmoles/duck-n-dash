@@ -66,7 +66,9 @@ is useful for raw-column plots; `group` is a partial mapping of column names to
 values. No matching fields means all traces. Overrides include `colour`, `line`,
 `marker`, and `label`. Later matching rules win. Explicit colour mappings remain
 stable when filtering removes other groups; palettes alone follow series order.
-Rolling metric lines default to `shape="spline"`; ordinary metric lines keep
+Rolling metric lines default to `shape="spline"` with markers hidden. Use
+`PlotStyle(marker=MarkerStyle(show=True))` or a matching series rule to enable
+markers explicitly. Ordinary metric lines keep
 straight connections. This changes interpolation only, preserves gaps and plotted
 values, and leaves reference lines straight. Override with
 `PlotStyle(line=LineStyle(shape="linear"))` or a matching `SeriesStyle` rule.

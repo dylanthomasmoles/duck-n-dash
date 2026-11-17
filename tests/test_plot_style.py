@@ -204,8 +204,20 @@ class PlotStyleTests(unittest.TestCase):
         fig = plot.figure_from_data(frame, metrics)
         self.assertIsNone(fig.data[0].line.shape)
         self.assertEqual(fig.data[1].line.shape, 'spline')
+        self.assertEqual(fig.data[0].mode, 'lines+markers')
+        self.assertEqual(fig.data[1].mode, 'lines')
         self.assertFalse(fig.data[1].connectgaps)
         self.assertEqual(list(fig.data[1].y), [2., 3., 5.])
+        plot.point_labels = True
+        self.assertEqual(plot.figure_from_data(frame, metrics).data[1].mode, 'lines+text')
+        plot.point_labels = False
+        plot.style = d.PlotStyle(marker=d.MarkerStyle(show=True))
+        self.assertEqual(plot.figure_from_data(frame, metrics).data[1].mode, 'lines+markers')
+        plot.style = d.PlotStyle(series=(d.SeriesStyle(metric='rolling', marker=d.MarkerStyle(show=True)),))
+        self.assertEqual(plot.figure_from_data(frame, metrics).data[1].mode, 'lines+markers')
+        plot.customise = lambda fig: fig.update_traces(mode='lines+markers')
+        self.assertEqual(plot.figure_from_data(frame, metrics).data[1].mode, 'lines+markers')
+        plot.customise = None
         plot.style = d.PlotStyle(line=d.LineStyle(width=3))
         self.assertEqual(plot.figure_from_data(frame, metrics).data[1].line.shape, 'spline')
         plot.style = d.PlotStyle(line=d.LineStyle(shape='linear'))
