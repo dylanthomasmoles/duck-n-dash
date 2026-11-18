@@ -95,7 +95,7 @@ class ColumnTests(unittest.TestCase):
             self.assertEqual(lift.diagnostics['eligible_rows'],1)
 
     def test_filtered_bins_and_separate_engines(self):
-        bins=d.BinSpec(n=2,inner_fraction=1)
+        bins=d.BinSpec(n=2,lower_quantile=0,upper_quantile=1)
         with d.DuckDBEngine(self.dataset,self.metrics) as a, d.DuckDBEngine(self.dataset,self.metrics) as b:
             a_hist=a.histogram('relative')
             small=a.histogram('relative',filters=(d.Predicate('tier','eq',2),))

@@ -37,7 +37,7 @@ class DistributionTests(unittest.TestCase):
         self.temp.cleanup()
 
     def test_histogram_endpoints_empty_cells_and_density(self):
-        bins = BinSpec('explicit', edges=(0, 2, 4, 10))
+        bins = BinSpec('explicit', show_tails=False, edges=(0, 2, 4, 10))
         frame = self.engine.histogram('value', bins=bins, group_by='group')
         self.assertEqual(frame.filter(pl.col('group') == 'A')['count'].to_list(), [2, 1, 2])
         self.assertEqual(frame.filter(pl.col('group') == 'B')['count'].to_list(), [0, 1, 1])
@@ -56,7 +56,7 @@ class DistributionTests(unittest.TestCase):
                 self.assertEqual(trace.type, 'bar')
                 self.assertIn('Density:', trace.hovertemplate)
             self.assertEqual(figure.layout.barmode, 'stack' if stacked else 'overlay')
-        final = self.engine.histogram('value', bins=BinSpec('explicit', edges=(0, 2, 4)), group_by='group')
+        final = self.engine.histogram('value', bins=BinSpec('explicit', show_tails=False, edges=(0, 2, 4)), group_by='group')
         self.assertEqual(final.filter(pl.col('group') == 'A')['count'].to_list(), [2, 2])
 
     def test_source_edges_are_stable_finite_shared_and_quantiles(self):
@@ -103,7 +103,7 @@ class DistributionTests(unittest.TestCase):
                 frame = engine.histogram('value', bins=spec)
                 self.assertEqual(frame.select('bin_left', 'bin_right', 'count').row(0), (4.5, 5.5, 2))
                 self.assertEqual(HistogramPlot('Constant', 'value', bins=spec).figure(engine).data[0].width[0], 1)
-            self.assertTrue(engine.histogram('value', bins=BinSpec('explicit', edges=(0, 1))).is_empty())
+            self.assertTrue(engine.histogram('value', bins=BinSpec('explicit', show_tails=False, edges=(0, 1))).is_empty())
 
     def test_collapsed_central_edges_retain_rare_tails(self):
         path = Path(self.temp.name) / 'skewed.parquet'
@@ -134,7 +134,7 @@ class DistributionTests(unittest.TestCase):
         self.assertEqual(figure.layout.xaxis.type, 'linear')
 
     def test_margins_match_boxes_and_include_outside_groups(self):
-        bins = BinSpec('explicit', edges=(0, 2))
+        bins = BinSpec('explicit', show_tails=False, edges=(0, 2))
         histogram = self.engine.histogram('value', bins=bins, group_by='group')
         boxes = self.engine.box_summary('value', group_by='group')
         plot = HistogramPlot('Margin', 'value', bins=bins, group_by='group', marginal='box')
@@ -174,8 +174,7 @@ class DistributionTests(unittest.TestCase):
                 method('factor')
             with self.assertRaisesRegex(ValueError, 'Duplicate'):
                 method('value', group_by=('group', 'group'))
-        with self.assertRaisesRegex(ValueError, 'finite'):
-            self.engine.histogram('value', bins=BinSpec('explicit', edges=(0, float('inf'))))
+        self.assertGreater(self.engine.histogram('value', bins=BinSpec('explicit', show_tails=False, edges=(0, float('inf'))))['count'].sum(), 0)
         first_hist = self.engine.histogram('value')
         first_box = self.engine.box_summary('value')
         self.engine.set_metrics((Metric('changed', 'COUNT(*)'),))
@@ -227,7 +226,7 @@ class DistributionTests(unittest.TestCase):
         negative = BarPlot('Balance', 'factor', 'balance', group_by='group', stacked=True).figure(self.engine)
         self.assertTrue(any(value < 0 for trace in negative.data for value in trace.y if value is not None))
         self.assertTrue(all(trace.offsetgroup == 'stack' for trace in negative.data))
-        bins = BinSpec('explicit', edges=(0, 4, 10), labels=('Low', 'High'))
+        bins = BinSpec('explicit', show_tails=False, edges=(0, 4, 10), labels=('Low', 'High'))
         binned = BarPlot('Binned', 'value', 'quotes', bins=bins, group_by=('group', 'channel'), show_other=False).figure(self.engine)
         self.assertTrue(all(trace.x == binned.data[0].x for trace in binned.data))
         grouped = BarPlot('Grouped', 'factor', 'quotes', group_by='group').figure(self.engine)

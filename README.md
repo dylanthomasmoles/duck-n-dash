@@ -483,3 +483,6 @@ Charts and tables derived from built-in displays are supported automatically.
 A selected custom display without export support produces a clear error rather
 than an incomplete report. `ReportSnapshot` and `duckndash.reports.to_html()` also
 allow HTML rendering without Streamlit.
+
+For bar/one-way ordering, category selection, and numeric bin tails, see the
+[category customization guide](docs/category-ordering.md).

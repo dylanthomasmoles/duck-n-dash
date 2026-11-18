@@ -97,9 +97,9 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(frame['category'].to_list(), ['young', 'old', None])
         self.assertEqual([float(v) for v in frame['quotes']], [10, 7, 1])
         edges = self.engine.bin_edges('age', BinSpec(n=2))
-        self.assertEqual(len(edges), 5)
+        self.assertEqual(len(edges), 3)
         self.assertEqual(self.engine.one_way('age', 'quotes', bins=BinSpec(n=2))['quotes'].sum(), 18)
-        self.assertEqual(self.engine.bin_edges('age', BinSpec('quantile', n=2)), (10., 25., 40.))
+        self.assertEqual(self.engine.bin_edges('age', BinSpec('quantile', n=2, lower_quantile=0, upper_quantile=1)), (10., 25., 40.))
         self.rows = [dict(day=date(2026, 1, 1), species='A', quotes=2, income=1., age=5.)] * 3
         self.write()
         self.assertEqual(self.engine.bin_edges('age', BinSpec('quantile', n=10)), (5.,))

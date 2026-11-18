@@ -2,6 +2,7 @@
 from dataclasses import field, dataclass, replace
 from datetime import date, datetime
 from typing import Callable
+from .ordering import order_frame
 from .style import PlotStyle, AxisStyle, HeatmapStyle, finish
 
 import plotly.graph_objects as go
@@ -254,7 +255,7 @@ class OneWayPlot(BasePlot):
     y: tuple[str, ...] | str = ()
     bins: BinSpec | None = None
     levels: tuple | None = None
-    max_categories: int = 20
+    max_categories: int | None = 20
     display_others: bool | Control = True
     title: str | None = None
     customise: Callable | None = None
@@ -268,15 +269,34 @@ class OneWayPlot(BasePlot):
     group_by: tuple[str, ...] | str = ()
     shared_bars: bool = False
 
+    order_by: str | None = field(default=None, kw_only=True)
+    ascending: bool = field(default=True, kw_only=True)
+    category_weight: str | None = field(default=None, kw_only=True)
+    min_category_share: float | None = field(default=None, kw_only=True)
+    category_coverage: float | None = field(default=None, kw_only=True)
+
+    order_using: str = field(default='value', kw_only=True)
+    order_by_group: dict | None = field(default=None, kw_only=True)
+
     def __post_init__(self):
         self.y = _metric_names(self.y)
         self.group_by = (self.group_by,) if isinstance(self.group_by, str) else tuple(self.group_by)
 
     def data(self, engine, filters=(), *, display_others=None):
-        return engine.one_way(self.x, self.bar, self.y, filters=filters,
+        frame = engine.one_way(self.x, self.bar, self.y, filters=filters,
                               bins=self.bins, levels=self.levels, group_by=self.group_by,
-                              max_categories=self.max_categories,
+                              max_categories=self.max_categories, category_weight=self.category_weight,
+                              min_category_share=self.min_category_share, category_coverage=self.category_coverage,
                               show_other=self.display_others if display_others is None else display_others)
+
+        bar_frame = None
+        if self.shared_bars and self.group_by and (self.order_using == 'bar' or self.order_by == self.bar):
+            bar_frame = engine.one_way(self.x, self.bar, filters=filters, bins=self.bins,
+                levels=self.levels, max_categories=self.max_categories,
+                category_weight=self.category_weight, min_category_share=self.min_category_share,
+                category_coverage=self.category_coverage,
+                show_other=self.display_others if display_others is None else display_others)
+        return order_frame(self, frame, bar_frame)
 
     def figure(self, engine, filters=(), *, display_others=None):
         frame = self.data(engine, filters, display_others=display_others)
@@ -284,12 +304,14 @@ class OneWayPlot(BasePlot):
         if self.shared_bars and self.group_by:
             bar_frame = engine.one_way(self.x, self.bar, filters=filters,
                                        bins=self.bins, levels=self.levels,
-                                       max_categories=self.max_categories,
+                                       max_categories=self.max_categories, category_weight=self.category_weight,
+                              min_category_share=self.min_category_share, category_coverage=self.category_coverage,
                                        show_other=self.display_others if display_others is None else display_others)
         return self.figure_from_data(frame, engine.metrics, bar_frame=bar_frame)
 
     def figure_from_data(self, frame, metrics, *, bar_frame=None):
         """Build from engine.one_way() output: category, is_other, and metric columns."""
+        frame = order_frame(self, frame, bar_frame)
         # Use shared category identities so sparse groups align, and real Other remains distinct.
         categories = list(dict.fromkeys((row['category'], row['is_other']) for row in frame.to_dicts()))
         x = ["Other" if other else ("Missing" if category is None else str(category)) for category, other in categories]
@@ -359,7 +381,7 @@ class BarPlot(BasePlot):
     group_by: tuple[str, ...] | str = ()
     filters: tuple[Predicate, ...] = ()
     levels: tuple | None = None
-    max_categories: int = 20
+    max_categories: int | None = 20
     show_other: bool = True
     stacked: bool = False
     title: str | None = None
@@ -372,20 +394,30 @@ class BarPlot(BasePlot):
     bar_labels: str | None = field(default=None, kw_only=True)
     stack_totals: bool = field(default=False, kw_only=True)
 
+    order_by: str | None = field(default=None, kw_only=True)
+    ascending: bool = field(default=True, kw_only=True)
+    category_weight: str | None = field(default=None, kw_only=True)
+    min_category_share: float | None = field(default=None, kw_only=True)
+    category_coverage: float | None = field(default=None, kw_only=True)
+
     def __post_init__(self):
         if not isinstance(self.y, str) or not self.y:
             raise ValueError("BarPlot requires one metric name as y")
         self.group_by = _group_columns(self.group_by)
 
     def data(self, engine, filters=()):
-        return engine.one_way(self.x, self.y, filters=tuple(filters) + tuple(self.filters),
+        frame = engine.one_way(self.x, self.y, filters=tuple(filters) + tuple(self.filters),
                               bins=self.bins, group_by=self.group_by, levels=self.levels,
-                              max_categories=self.max_categories, show_other=self.show_other)
+                              max_categories=self.max_categories, category_weight=self.category_weight,
+                              min_category_share=self.min_category_share, category_coverage=self.category_coverage, show_other=self.show_other)
+
+        return order_frame(self, frame)
 
     def figure(self, engine, filters=()):
         return self.figure_from_data(self.data(engine, filters), engine.metrics)
 
     def figure_from_data(self, frame, metrics):
+        frame = order_frame(self, frame)
         categories = list(dict.fromkeys((r['category'], r['is_other']) for r in frame.to_dicts()))
         labels = ['Other' if other else ('Missing' if value is None else str(value))
                   for value, other in categories]

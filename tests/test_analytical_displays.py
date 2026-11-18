@@ -86,7 +86,7 @@ class AnalyticalDisplayTests(unittest.TestCase):
         frame = self.engine.heatmap('age', 'premium', 'conversion', hover_metrics=('quotes',),
             x_bins=BinSpec('explicit', edges=(0, 25, 80), labels=('Young', 'Older')),
             y_bins=BinSpec('explicit', edges=(0, 300, 900)))
-        young = frame.filter((pl.col('x_order') == 0) & (pl.col('y_order') == 0))
+        young = frame.filter((pl.col('x_category') == 'Young') & (pl.col('y_category') == '0–<300'))
         self.assertEqual(young['quotes'][0], 40)
         self.assertEqual(young['conversion'][0], .25)
         self.assertEqual(frame.filter(pl.col('x_category').is_null())['quotes'][0], 6)

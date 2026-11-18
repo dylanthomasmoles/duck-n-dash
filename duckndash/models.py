@@ -333,24 +333,32 @@ def reference_modes(value, names):
 class BinSpec:
     mode: Literal["equal_width", "quantile", "explicit"] = "equal_width"
     n: int = 10
-    inner_fraction: float = .98
+    lower_quantile: float = .01
+    upper_quantile: float = .99
+    show_tails: bool = True
     edges: tuple[float, ...] = ()
     labels: tuple[str, ...] = ()
 
     def __post_init__(self):
         if self.mode not in {"equal_width", "quantile", "explicit"}:
             raise ValueError("Unsupported bin mode")
-        if self.n < 1 or not 0 < self.inner_fraction <= 1:
-            raise ValueError("Invalid bin count or inner_fraction")
+        if (isinstance(self.n, bool) or not isinstance(self.n, int) or self.n < 1
+                or isinstance(self.lower_quantile, bool) or isinstance(self.upper_quantile, bool)
+                or not 0 <= self.lower_quantile < self.upper_quantile <= 1):
+            raise ValueError("Invalid bin count or quantile bounds")
+        if not isinstance(self.show_tails, bool):
+            raise TypeError('show_tails must be boolean')
         if self.mode == "explicit":
+            if (self.lower_quantile, self.upper_quantile) != (.01, .99):
+                raise ValueError('Explicit bins cannot specify quantile bounds')
             if len(self.edges) < 2 or any(isnan(v) for v in self.edges) or any(a >= b for a, b in zip(self.edges, self.edges[1:])):
                 raise ValueError("Explicit edges must be strictly increasing")
             if self.labels and len(self.labels) != len(self.edges) - 1:
                 raise ValueError("Supply one label per interval")
         if len(set(self.labels)) != len(self.labels):
             raise ValueError("Bin labels must be unique")
-        if "Outside bins" in self.labels:
-            raise ValueError("Outside bins is a reserved bin label")
+        if self.labels and self.mode != 'explicit':
+            raise ValueError('Custom labels require explicit bin edges')
 
 
 @dataclass(frozen=True)

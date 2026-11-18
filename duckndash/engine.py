@@ -794,10 +794,9 @@ class DuckDBEngine(PopulationStages):
             if spec.mode == "explicit":
                 return spec.edges
             if spec.mode == "quantile":
-                fractions = [i / spec.n for i in range(spec.n + 1)]
+                fractions = [spec.lower_quantile + (spec.upper_quantile-spec.lower_quantile)*i/spec.n for i in range(spec.n + 1)]
             else:
-                tail = (1 - spec.inner_fraction) / 2
-                fractions = [tail, 1 - tail]
+                fractions = [spec.lower_quantile, spec.upper_quantile]
             values = self._connection.sql(
                 f"SELECT quantile_cont({c}, ?) FROM {self._report_source if column.lower() in self._post_names else 'prepared'} WHERE isfinite({c})", params=[fractions]).fetchall()[0][0]
             if not values or any(v is None for v in values):
@@ -807,8 +806,28 @@ class DuckDBEngine(PopulationStages):
             low, high = values
             if low == high:
                 return (float(low),)
-            return tuple([float('-inf')] + [low + (high-low)*i/spec.n for i in range(spec.n+1)] + [float('inf')])
+            return tuple(low + (high-low)*i/spec.n for i in range(spec.n+1))
         return self._cached(("bins", column, spec, self._population_key if column.lower() in self._post_names else None), compute)
+
+    def _bin_intervals(self, column, spec):
+        from math import isfinite
+        edges = self.bin_edges(column, spec)
+        intervals = []
+        if not edges:
+            return intervals
+        if spec.show_tails and isfinite(edges[0]):
+            intervals.append((float('-inf'), edges[0], f'Under {edges[0]:g}', False, False))
+        if len(edges) == 1:
+            intervals.append((edges[0], edges[0], str(edges[0]), True, True))
+        for i, (lo, hi) in enumerate(zip(edges, edges[1:])):
+            final = i == len(edges)-2
+            label = spec.labels[i] if spec.labels else self._bin_label(column, lo, hi, final)
+            intervals.append((lo, hi, label, True, final))
+        if spec.show_tails and isfinite(edges[-1]):
+            intervals.append((edges[-1], float('inf'), f'Above {edges[-1]:g}', False, True))
+        if len({item[2] for item in intervals}) != len(intervals):
+            raise ValueError('Bin and tail labels must be unique')
+        return intervals
 
     def _bin_label(self, factor, low, high, final):
         from math import ceil, floor, isinf
@@ -824,17 +843,25 @@ class DuckDBEngine(PopulationStages):
 
     @population_query
     def one_way(self, factor, bar, lines=(), *, filters=(), bins=None,
-                levels=None, max_categories=20, show_other=True, group_by=()):
+                levels=None, max_categories=20, show_other=True, group_by=(),
+                category_weight=None, min_category_share=None, category_coverage=None):
         with self._lock:
-            if max_categories < 1:
+            if max_categories is not None and (isinstance(max_categories, bool) or not isinstance(max_categories, int) or max_categories < 1):
                 raise ValueError("max_categories must be positive")
+            if min_category_share is not None and category_coverage is not None:
+                raise ValueError('Choose min_category_share or category_coverage, not both')
+            for share in (min_category_share, category_coverage):
+                if share is not None and (isinstance(share, bool) or not 0 < share <= 1):
+                    raise ValueError('Category shares must be in (0, 1]')
+            if (levels is not None or bins is not None) and any(v is not None for v in (category_weight, min_category_share, category_coverage)):
+                raise ValueError('Explicit levels/bins cannot use automatic category selection settings')
             group_by = (group_by,) if isinstance(group_by, str) else tuple(group_by)
             if len(set(group_by)) != len(group_by):
                 raise ValueError("Duplicate grouping columns")
             if factor in group_by or set(group_by).intersection(("category", "is_other", bar) + tuple(lines)):
                 raise ValueError("Grouping columns must differ from factor, metrics and output columns")
             key = ("one_way", group_by, factor, bar, tuple(lines), repr(filters), bins,
-                   tuple(levels) if levels is not None else None, max_categories, show_other, repr(self.metrics))
+                   tuple(levels) if levels is not None else None, max_categories, show_other, category_weight, min_category_share, category_coverage, repr(self.metrics))
             def compute():
                 self._set_scopes(filters)
                 c = self._column(factor)
@@ -845,29 +872,41 @@ class DuckDBEngine(PopulationStages):
                 if ordered is not None and len(set(map(str, ordered))) != len(ordered):
                     raise ValueError("Category levels must be unique")
                 if bins:
-                    edges = self.bin_edges(factor, bins)
-                    cases, labels = [], []
-                    if len(edges) == 1:
-                        labels = [str(edges[0])]
-                        cases = [f"WHEN {c} IS NOT NULL THEN ?"]
-                    for i, (lo, hi) in enumerate(zip(edges, edges[1:])):
-                        label = bins.labels[i] if bins.labels else self._bin_label(factor, lo, hi, i == len(edges)-2)
-                        labels.append(label)
-                        op = "<=" if i == len(edges)-2 else "<"
-                        cases.append(f"WHEN {c} >= {lo} AND {c} {op} {hi} THEN ?".replace("-inf", "'-Infinity'::DOUBLE").replace(" inf", " 'Infinity'::DOUBLE"))
-                    # Values outside explicit edges are retained as a named overflow bucket.
-                    bucket = "CASE WHEN " + c + " IS NULL THEN NULL " + " ".join(cases) + " ELSE 'Outside bins' END"
-                    if not cases:
-                        bucket = f"CASE WHEN {c} IS NULL THEN NULL ELSE 'Outside bins' END"
+                    intervals = self._bin_intervals(factor, bins)
+                    cases = []
+                    labels = []
+                    for lo, hi, label, left_closed, right_closed in intervals:
+                        cases.append(f"WHEN {c} {'>=' if left_closed else '>'} ? AND {c} {'<=' if right_closed else '<'} ? THEN ?")
+                        labels.extend((lo, hi, label))
+                    bucket = f"CASE WHEN {c} IS NULL THEN NULL " + ' '.join(cases) + " ELSE '__de_excluded' END" if cases else f"CASE WHEN {c} IS NULL THEN NULL ELSE '__de_excluded' END"
                     params = labels + params
-                    ordered = labels + ["Outside bins", None]
-                sql = f"WITH rows AS (SELECT *, {bucket} AS __de_category FROM {self._report_source} WHERE {where})"
+                    ordered = [item[2] for item in intervals] + [None]
+                sql = f"WITH raw_rows AS (SELECT *, {bucket} AS __de_category FROM {self._report_source} WHERE {where}), rows AS (SELECT * FROM raw_rows" + (" WHERE __de_category IS DISTINCT FROM '__de_excluded'" if bins else '') + ')'
                 names = tuple(dict.fromkeys((bar,) + tuple(lines)))
                 # Rank on aggregates, but form Other from original rows before reaggregation.
                 if ordered is None:
-                    rank_sql, rank_params = self._bind(sql + f" SELECT __de_category, {self._metric(bar)} AS __de_rank FROM rows GROUP BY 1 ORDER BY __de_rank DESC NULLS LAST, __de_category", params)
+                    shares = min_category_share is not None or category_coverage is not None
+                    weight = self._metric(category_weight) if category_weight else ('count(*)' if shares else self._metric(bar))
+                    rank_sql, rank_params = self._bind(sql + f" SELECT __de_category, {weight} AS __de_rank FROM rows GROUP BY 1 ORDER BY __de_rank DESC NULLS LAST, " + ("try_cast(__de_category AS DOUBLE), " if self._numeric_column(factor) else '') + '__de_category', params)
                     ranking = self._connection.sql(rank_sql, params=rank_params).fetchall()
+                    if shares:
+                        from math import isfinite
+                        if any(v is None or not isfinite(v) or v < 0 for _, v in ranking):
+                            raise ValueError('Category weights must be finite and nonnegative')
+                        total = sum(v for _, v in ranking)
+                        selected, cumulative = [], 0
+                        for category, value in ranking:
+                            if not total:
+                                break
+                            if min_category_share is not None and value / total < min_category_share:
+                                continue
+                            if category_coverage is not None and cumulative >= category_coverage * total:
+                                break
+                            selected.append((category, value))
+                            cumulative += value
+                        ranking = selected
                     ordered = [r[0] for r in ranking[:max_categories]]
+                    ordered.sort(key=lambda value: (value is None, float(value) if value is not None and self._numeric_column(factor) else value))
                 string_levels = [str(v) for v in ordered if v is not None]
                 keep_null = None in ordered
                 membership = "__de_category IN (" + ",".join("?" for _ in string_levels) + ")" if string_levels else "FALSE"
@@ -908,29 +947,28 @@ class DuckDBEngine(PopulationStages):
         projection = ', '.join(groups + [f'{c} AS __de_value'])
         return f'SELECT {projection} FROM {self._report_source} WHERE ({where}) AND {c} IS NOT NULL AND isfinite({c})', params
 
-    def _histogram_edges(self, column, bins):
-        """Finite, stable source edges; explicit intervals never acquire tails."""
-        from math import isfinite
-        if bins.mode == 'explicit':
-            if not all(isfinite(edge) for edge in bins.edges):
-                raise ValueError("Histogram explicit edges must be finite")
-            return bins.edges
+    def _finite_bin_bounds(self, column):
         def bounds():
             c = self._column(column)
             return self._connection.sql(
                 f"SELECT min({c}), max({c}) FROM {self._report_source if column.lower() in self._post_names else 'prepared'} WHERE isfinite({c})").fetchall()[0]
-        low, high = self._cached(('finite_bounds', column, self._population_key if column.lower() in self._post_names else None), bounds)
+        return self._cached(('finite_bounds', column, self._population_key if column.lower() in self._post_names else None), bounds)
+
+    def _histogram_edges(self, column, bins):
+        """Finite, stable source edges; explicit intervals never acquire tails."""
+        from math import isfinite
+        low, high = self._finite_bin_bounds(column)
         if low is None:
             return ()
         low, high = float(low), float(high)
-        if low == high:
+        if low == high and bins.mode != 'explicit':
             edges = (low - .5, high + .5)
             if not all(isfinite(e) for e in edges) or edges[0] >= edges[1]:
                 raise ValueError("Constant value cannot be represented by a finite width-1 histogram bin")
             return edges
         edges = self.bin_edges(column, bins)
-        if len(edges) == 1:
-            edges = (float('-inf'),) + edges + (float('inf'),)
+        if bins.show_tails and edges:
+            edges = tuple(sorted(set((min(low, edges[0]), *edges, max(high, edges[-1])))))
         return tuple(sorted(set(low if edge == float('-inf') else high if edge == float('inf') else float(edge)
                                 for edge in edges)))
 
@@ -945,16 +983,27 @@ class DuckDBEngine(PopulationStages):
                 ('bin_index', 'bin_left', 'bin_right', 'count'))
             edges = self._histogram_edges(column, bins)
             from math import isfinite
-            if any(not isfinite(float(right) - float(left)) or float(right) <= float(left)
-                   for left, right in zip(edges, edges[1:])):
-                raise ValueError('Histogram bin widths must be positive and finite at float precision')
             groups = [quote(g) for g in group_by]
-            if len(edges) > 1:
-                bin_sql = 'SELECT * FROM (VALUES ' + ', '.join('(?, ?, ?)' for _ in edges[:-1]) + ') AS b(bin_index, bin_left, bin_right)'
-                for index, (left, right) in enumerate(zip(edges, edges[1:])):
-                    params.extend((index, float(left), float(right)))
+            observed_low, observed_high = self._finite_bin_bounds(column)
+            definitions = []
+            for lo, hi, label, lc, rc in self._bin_intervals(column, bins):
+                if observed_low is None or (lo == float('-inf') and observed_low >= hi) or (hi == float('inf') and observed_high <= lo):
+                    continue
+                left = edges[0] if edges and lo == float('-inf') else lo
+                right = edges[-1] if edges and hi == float('inf') else hi
+                if lo == hi:
+                    left, right = lo-.5, hi+.5
+                if not edges or right <= left:
+                    continue
+                if not isfinite(right-left):
+                    raise ValueError('Histogram bin widths must be positive and finite at float precision')
+                definitions.append((len(definitions), left, right, lo, hi, lc, rc))
+            if definitions:
+                bin_sql = 'SELECT * FROM (VALUES ' + ', '.join('(?, ?, ?, ?, ?, ?, ?)' for _ in definitions) + ') AS b(bin_index, bin_left, bin_right, low, high, left_closed, right_closed)'
+                for definition in definitions:
+                    params.extend(definition)
             else:
-                bin_sql = 'SELECT NULL::BIGINT AS bin_index, NULL::DOUBLE AS bin_left, NULL::DOUBLE AS bin_right WHERE FALSE'
+                bin_sql = 'SELECT NULL::BIGINT AS bin_index, NULL::DOUBLE AS bin_left, NULL::DOUBLE AS bin_right, NULL::DOUBLE AS low, NULL::DOUBLE AS high, TRUE AS left_closed, TRUE AS right_closed WHERE FALSE'
             populations = ('SELECT DISTINCT ' + ', '.join(groups) + ' FROM binned' if groups
                            else 'SELECT 1 AS __de_population FROM binned LIMIT 1')
             dimensions = ', '.join(groups + ['bin_index'])
@@ -965,8 +1014,8 @@ class DuckDBEngine(PopulationStages):
             order = ', '.join([f'g.{g} ASC NULLS LAST' for g in groups] + ['b.bin_index'])
             sql = f'''WITH source_rows AS ({source}), bins AS ({bin_sql}),
                 binned AS (SELECT r.*, b.bin_index FROM source_rows r JOIN bins b
-                    ON r.__de_value >= b.bin_left AND
-                       (r.__de_value < b.bin_right OR (b.bin_index = {len(edges)-2} AND r.__de_value <= b.bin_right))),
+                    ON (r.__de_value > b.low OR (b.left_closed AND r.__de_value = b.low)) AND
+                       (r.__de_value < b.high OR (b.right_closed AND r.__de_value = b.high))),
                 populations AS ({populations}),
                 counts AS (SELECT {dimensions}, count(*) AS count FROM binned GROUP BY {dimensions})
                 SELECT {output} FROM populations g CROSS JOIN bins b
@@ -1011,20 +1060,15 @@ class DuckDBEngine(PopulationStages):
         if bins is not None:
             if not self._numeric_column(column):
                 raise ValueError('Numeric factor bins require a numeric column')
-            edges = self.bin_edges(column, bins)
+            intervals = self._bin_intervals(column, bins)
             labels = []
-            if len(edges) == 1:
-                labels.append((str(edges[0]), False))
-                cases.append(f'WHEN {c} IS NOT NULL THEN 0')
-            for index, (low, high) in enumerate(zip(edges, edges[1:])):
-                final = index == len(edges) - 2
-                labels.append((bins.labels[index] if bins.labels else self._bin_label(column, low, high, final), False))
-                cases.append(f'WHEN {c} >= ? AND {c} {"<=" if final else "<"} ? THEN {index}')
-                params.extend((low, high))
-            outside = len(labels)
-            labels.extend((('Outside bins', False), (None, False)))
-            expression = f'CASE WHEN {c} IS NULL THEN {outside+1} ' + ' '.join(cases) + f' ELSE {outside} END'
-            return expression, params, labels, None
+            for index, (lo, hi, label, lc, rc) in enumerate(intervals):
+                labels.append((label, False))
+                cases.append(f"WHEN {c} {'>=' if lc else '>'} ? AND {c} {'<=' if rc else '<'} ? THEN {index}")
+                params.extend((lo, hi))
+            labels.append((None, False))
+            expression = f'CASE WHEN {c} IS NULL THEN {len(labels)-1} ' + ' '.join(cases) + ' ELSE -1 END'
+            return expression, params, labels, -1
         if levels is None:
             if rank_by is None:
                 raise ValueError('Automatic heatmap categories require an explicit rank_by metric')
@@ -1075,7 +1119,7 @@ class DuckDBEngine(PopulationStages):
                     params.extend(mapping[1])
                 outputs = ', '.join(f'{self._metric(name, fill=True)} AS {quote(name)}' for name in names)
                 allowed = [f'__de_{axis} != {mapping[3]}' for axis, mapping in zip(('x', 'y'), mappings)
-                           if not show_other and mapping[3] is not None]
+                           if mapping[3] == -1 or (not show_other and mapping[3] is not None)]
                 sql = f'''WITH raw AS (SELECT * FROM {self._report_source} WHERE {where}),
                     mapped AS (SELECT *, {mappings[0][0]} AS __de_x, {mappings[1][0]} AS __de_y FROM raw)
                     SELECT __de_x AS x_order, __de_y AS y_order, {outputs} FROM mapped

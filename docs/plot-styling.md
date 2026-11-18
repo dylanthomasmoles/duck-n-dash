@@ -234,3 +234,8 @@ plot = dnd.TimeSeriesPlot(
     customise=customise_conversion,
 )
 ```
+
+## Category ordering and grouping
+
+See [ordering categories, selecting Other, and numeric tails](category-ordering.md)
+for metric/group ordering, share thresholds, cumulative coverage, and BinSpec examples.

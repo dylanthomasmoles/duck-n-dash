@@ -340,7 +340,7 @@ oneway = OneWayPlot(
 
 One bar metric uses the left axis. Line metrics share the right axis and should have compatible units.
 
-Category membership/order are calculated after applied filters using the bar metric. At most `max_categories` ordinary categories are displayed, followed by Other if there are remaining categories. Ties sort by category label. All categories display when below the limit. Other is formed from original rows before metric aggregation.
+Category membership is calculated after applied filters using the bar metric by default; display order is now natural unless explicitly configured. See [category ordering, selection, and tails](category-ordering.md). At most `max_categories` ordinary categories are displayed, followed by Other if there are remaining categories. Ties sort by category label. All categories display when below the limit. Other is formed from original rows before metric aggregation.
 
 ```python
 OneWayPlot("Ordered products", "product", "quotes", ("nipq",),
@@ -365,7 +365,7 @@ BinSpec(mode="explicit", edges=(0, 25, 50, 100),
 age_plot = OneWayPlot("Age diagnostics", "age", "quotes", ("nipq",), bins=BinSpec(n=10))
 ```
 
-Equal-width `n` counts interior bins; the two tails are additional. Set `inner_fraction` to change the default .98 central coverage. Quantile boundaries collapse duplicates, so fewer than n bins can result; constant columns have one bin. Edges use finite non-null source values. Intervals are left-closed/right-open except the final interval, which includes its upper edge. Explicit out-of-range values appear in Outside bins. Nulls appear separately as Missing. Numeric bins use edge order, not bar-metric ranking, and are not subject to the categorical top-N cap. Empty bins are omitted.
+Equal-width `n` counts interior bins; separate tails are additional. Set `lower_quantile` and `upper_quantile` (defaults .01/.99) to define central coverage, including asymmetric limits. `show_tails=False` excludes outside observations. Quantile boundaries collapse duplicates, and constant columns have a point bin. Explicit finite edges produce separate low/high tails rather than Outside bins. Missing values remain separate. See [binning and migration examples](category-ordering.md#explicit-quantiles-and-separate-tails).
 
 ## Dashboard: wire it together
 
@@ -531,7 +531,7 @@ frame = engine.one_way("product", "quotes", ("nipq",))
 figure = plot.figure_from_data(frame, engine.metrics)
 ```
 
-One-way prepared data must contain `category`, `is_other`, and requested metric columns, in display order. Binning, ranking and Other aggregation must already be complete; `figure_from_data` only builds the chart. XY prepared data contains x, grouping columns and requested metrics.
+One-way prepared data must contain `category`, `is_other`, and requested metric columns, in display order. Binning, ranking and Other aggregation must already be complete; `figure_from_data` applies requested metric ordering and builds the chart. XY prepared data contains x, grouping columns and requested metrics.
 
 Migration: OneWayPlot's `factor` is now `x`, and `lines` is now `y`; `bar` is unchanged. Filter uses only `label`; its redundant `alias` argument was removed. Metric's `alias` is unchanged. There are no compatibility aliases for the removed keyword names. Existing positional OneWayPlot arguments retain their order: name, x, bar, y.
 
@@ -918,7 +918,7 @@ selection requires an explicit registered `rank_by`. Each axis is ranked
 independently over the shared-filter population, using that metric and its scopes.
 Defaults are `max_categories=20`, `show_other=True`. Explicit levels bypass ranking
 for that axis. Source-stable numeric bins use the existing one-way factor rules,
-including Missing and explicit Outside bins. Bins take precedence over levels.
+including Missing and separate numeric tails. Bins take precedence over levels.
 Real labels named Other or Missing retain distinct identities from synthetic
 buckets. Entirely absent axis categories/bins are omitted, matching one-way plots;
 absent combinations of displayed axes remain null.
