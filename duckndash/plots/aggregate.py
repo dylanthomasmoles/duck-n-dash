@@ -268,6 +268,7 @@ class OneWayPlot(BasePlot):
     point_labels: bool = field(default=False, kw_only=True)
     group_by: tuple[str, ...] | str = ()
     shared_bars: bool = False
+    series_style_by: str = field(default="metric", kw_only=True)
 
     order_by: str | None = field(default=None, kw_only=True)
     ascending: bool = field(default=True, kw_only=True)
@@ -279,6 +280,8 @@ class OneWayPlot(BasePlot):
     order_by_group: dict | None = field(default=None, kw_only=True)
 
     def __post_init__(self):
+        if self.series_style_by not in ("metric", "group"):
+            raise ValueError("series_style_by must be metric or group")
         self.y = _metric_names(self.y)
         self.group_by = (self.group_by,) if isinstance(self.group_by, str) else tuple(self.group_by)
 
@@ -333,10 +336,13 @@ class OneWayPlot(BasePlot):
                                 hovertemplate="%{customdata}<br>%{y" +
                                 (":" + bar.format if bar.format else "") + "}<extra>%{fullData.name}</extra>"), secondary_y=False)
         groups = frame.partition_by(list(self.group_by), as_dict=True) if self.group_by else {(): frame}
-        for index, (group, data) in enumerate(groups.items()):
+        for index, group in enumerate(_ordered_groups(groups)):
+            data = groups[group]
             suffix = " · ".join(f"{column}={'Missing' if value is None else value}" for column, value in zip(self.group_by, group))
             legendgroup = f"group:{index}"
             colour = series_color(index)
+            linked_bars = bool(self.group_by) and len(self.y) == 1
+            bar_colour = colour if linked_bars or not self.y else neutral_color()
             rows = {(r['category'], r['is_other']): r for r in data.to_dicts()}
             def values(metric):
                 return [rows.get(category, {}).get(metric) for category in categories]
@@ -346,13 +352,20 @@ class OneWayPlot(BasePlot):
                 return "%{customdata}<br>%{y" + (":" + metric.format if metric.format else "") + "}<extra>%{fullData.name}</extra>"
             if not shared:
                 fig.add_trace(go.Bar(x=keys, y=values(self.bar), name=label(bar), opacity=.65,
-                                    marker_color=colour, legendgroup=legendgroup, offsetgroup=legendgroup,
+                                    marker_color=bar_colour, legendgroup=legendgroup, offsetgroup=legendgroup,
                                     meta=trace_meta('exposure',metric=self.bar,source=self.x,group=zip(self.group_by,group)),
                                     customdata=x, hovertemplate=hover(bar)), secondary_y=False)
             for metric_index, name in enumerate(self.y):
                 metric = metrics[name]
+                multiple = len(self.y) > 1
+                colour_by_metric = multiple and (not self.group_by or self.series_style_by == 'group')
+                line_colour = series_color(metric_index if colour_by_metric else index)
+                style_index = (index if self.group_by and self.series_style_by == 'group' else metric_index) if multiple else 0
+                dashes = ('solid', 'dash', 'dot', 'dashdot', 'longdash', 'longdashdot')
+                symbols = ('circle', 'square', 'diamond', 'cross', 'triangle-up', 'x')
                 fig.add_trace(go.Scatter(x=keys, y=values(name), name=label(metric),
-                                        line=dict(color=colour),
+                                        line=dict(color=line_colour, dash=dashes[style_index % len(dashes)]),
+                                        marker=dict(color=line_colour, symbol=symbols[style_index % len(symbols)]),
                                         meta=trace_meta('metric',metric=name,source=self.x,group=zip(self.group_by,group)),
                                         legendgroup=legendgroup, mode="lines+markers", connectgaps=False,
                                         customdata=x, hovertemplate=hover(metric)), secondary_y=True)

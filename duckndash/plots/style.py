@@ -44,9 +44,14 @@ class LineStyle:
 class MarkerStyle:
     show: bool | None = None
     size: float | None = None
+    symbol: str | None = None
 
     def __post_init__(self):
         _positive(self.size, 'marker size')
+        if self.symbol is not None:
+            if not isinstance(self.symbol, str):
+                raise TypeError('marker symbol must be a name')
+            go.scatter.Marker(symbol=self.symbol)
         if self.show is not None and not isinstance(self.show, bool):
             raise TypeError('marker show must be boolean')
 
@@ -167,6 +172,8 @@ def _trace_style(trace, line=None, marker=None):
             _colour(trace, line.colour)
         trace.line.update({k: v for k, v in dict(color=resolve_colour(line.colour), dash=line.dash, width=line.width, shape=line.shape).items() if v is not None})
     if marker:
+        if marker.symbol is not None:
+            trace.marker.symbol = marker.symbol
         if marker.size is not None:
             trace.marker.size = marker.size
         if marker.show is not None:
@@ -240,10 +247,18 @@ def finish(plot, figure, metrics=None):
                 and isinstance((metrics or {}).get(meta.get('metric')), RollingMetric)):
             trace.line.shape = 'spline'
             _trace_style(trace, marker=MarkerStyle(show=False))
+    one_way = hasattr(plot, 'series_style_by')
+    if one_way and plot.series_style_by not in ('metric', 'group'):
+        raise ValueError('series_style_by must be metric or group')
+    link_exposure = not one_way or bool(plot.group_by and len(plot.y) == 1)
     style = getattr(plot, 'style', None)
     if style:
         links = {}
         palette_index = 0
+        if one_way:
+            group_keys = sorted({tuple((t.meta or {}).get('group', {}).get(c) for c in plot.group_by)
+                                 for t in figure.data if (t.meta or {}).get('role') == 'metric'},
+                                key=lambda g: tuple((v is None, v) for v in g))
         neutral = {'reference', 'chance', 'exposure'}
         for trace in figure.data:
             meta = trace.meta or {}
@@ -255,7 +270,13 @@ def finish(plot, figure, metrics=None):
                     if old not in links:
                         links[old] = style.palette[palette_index % len(style.palette)]
                         palette_index += 1
-                    _colour(trace, links[old])
+                    if one_way:
+                        group_key = tuple(meta.get('group', {}).get(c) for c in plot.group_by)
+                        slot = (plot.y.index(meta['metric']) if len(plot.y) > 1 and (not plot.group_by or plot.series_style_by == 'group')
+                                else group_keys.index(group_key))
+                        _colour(trace, style.palette[slot % len(style.palette)])
+                    else:
+                        _colour(trace, links[old])
                 _trace_style(trace, style.line, style.marker)
         # Propagate primary styles to companion traces before targeted overrides.
         for trace in figure.data:
@@ -264,7 +285,7 @@ def finish(plot, figure, metrics=None):
                 peer = next((t for t in figure.data if t.legendgroup == trace.legendgroup and (t.meta or {}).get('role') == 'metric'), None)
                 if peer is not None:
                     _colour(trace, peer.line.color)
-            elif meta.get('role') == 'exposure':
+            elif meta.get('role') == 'exposure' and link_exposure:
                 peer = next((t for t in figure.data if t.legendgroup == trace.legendgroup and (t.meta or {}).get('role') == 'metric'), None)
                 if peer is not None:
                     _colour(trace, peer.line.color)
@@ -281,7 +302,7 @@ def finish(plot, figure, metrics=None):
                             if peer is trace or peer.legendgroup != trace.legendgroup:
                                 continue
                             pm = peer.meta or {}
-                            if pm.get('role') == 'reference' or (peer.type == 'box' and trace.type == 'bar') or ({pm.get('role'), (trace.meta or {}).get('role')} == {'metric', 'exposure'}):
+                            if pm.get('role') == 'reference' or (peer.type == 'box' and trace.type == 'bar') or (link_exposure and {pm.get('role'), (trace.meta or {}).get('role')} == {'metric', 'exposure'}):
                                 colour = rule.colour or (rule.line.colour if rule.line else None)
                                 if colour:
                                     _colour(peer, colour)

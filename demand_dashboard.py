@@ -31,7 +31,7 @@ def build_dashboard(data_dir=DATA_DIR):
     # Both displays share one aggregation. Missing/invalid pairs are excluded;
     # repeated product rows remain separate observations, not quote conversion.
     confusion = dnd.HeatmapPlot("GBM confusion heatmap", x="predicted_gbm_class", y="purchased",
-        z="product_rows", x_bins=dnd.BinSpec(n=2, labels=CLASSES), y_bins=dnd.BinSpec(n=2), show_other=False,
+        z="product_rows", x_bins=dnd.BinSpec(n=2), y_bins=dnd.BinSpec(n=2), show_other=False,
         customise=lambda fig: (fig.update_traces(texttemplate="%{z:,.0f}", selector={"type": "heatmap"}),
                                fig.update_xaxes(title="Predicted class"),
                                fig.update_yaxes(title="Actual class", autorange="reversed")))

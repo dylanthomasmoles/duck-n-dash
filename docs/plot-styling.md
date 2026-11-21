@@ -47,7 +47,7 @@ current defaults, `False` hides it, and `"top"`, `"bottom"`, `"left"`, or
 `LineStyle` supports `colour`, positive `width`, `dash` (for example `"solid"`,
 `"dash"`, or `"dot"`), and `shape`: `"linear"`, `"spline"`, `"hv"`, `"vh"`,
 `"hvh"`, or `"vhv"`. Shapes change the connection between plotted values, not
-underlying calculations. `MarkerStyle` supports `show` and positive `size`.
+underlying calculations. `MarkerStyle` supports `show`, positive `size`, and a named Plotly `symbol`.
 
 Use keyword-only `SeriesStyle` rules for stable colours and targeted overrides:
 
@@ -73,7 +73,7 @@ straight connections. This changes interpolation only, preserves gaps and plotte
 values, and leaves reference lines straight. Override with
 `PlotStyle(line=LineStyle(shape="linear"))` or a matching `SeriesStyle` rule.
 Global styles apply to primary traces. Auxiliary traces retain their styling
-unless explicitly targeted, with linked reference lines, one-way bars, and
+unless explicitly targeted, with linked reference lines, grouped single-metric one-way bars, and
 marginal boxes following primary colours. Average references remain straight
 when a primary line uses a spline.
 
@@ -239,3 +239,54 @@ plot = dnd.TimeSeriesPlot(
 
 See [ordering categories, selecting Other, and numeric tails](category-ordering.md)
 for metric/group ordering, share thresholds, cumulative coverage, and BinSpec examples.
+
+## One-way line defaults
+
+One-way plots distinguish metrics and groups automatically:
+
+| Configuration | Colours | Dashes and marker symbols | Bars |
+|---|---|---|---|
+| One metric, no grouping | First palette colour | Solid, circles | Neutral |
+| Multiple metrics, no grouping | By metric | By metric | Neutral |
+| One metric, grouped | By group | Solid, circles | Match group |
+| Multiple metrics, grouped | By group | By metric | Neutral |
+| Multiple metrics, grouped, `series_style_by="group"` | By metric | By group | Neutral |
+
+The default is `series_style_by="metric"`. Flip it on the plot when both grouping
+and multiple metrics are present:
+
+```python
+plot = dnd.OneWayPlot(
+    "Actual and predicted", x="product", bar="quotes",
+    y=("actual_rate", "logistic_rate", "gbm_rate"), group_by="channel",
+    series_style_by="group",
+)
+```
+
+Without both dimensions, the option retains the applicable single-dimension
+behavior. Grouped behavior follows the declared `group_by` even if only one
+group remains after filtering. Shared overall bars always start neutral;
+bar-only plots retain their previous styling.
+
+Metric slots follow the declared y sequence; group slots follow deterministic
+group order with missing values last. The paired dash/symbol sequence is:
+`solid/circle`, `dash/square`, `dot/diamond`, `dashdot/cross`,
+`longdash/triangle-up`, `longdashdot/x`, cycling after six slots. Colours use the
+active theme or supplied palette. Filtering may shift automatic group slots;
+explicit series mappings can fix identities when needed.
+
+Symbols do not enable markers: rolling metrics still default to spline lines
+with markers hidden. Global and per-series styles override the automatic
+choices, and `customise` runs last. For example:
+
+```python
+style = dnd.PlotStyle(series=(
+    dnd.SeriesStyle(metric="actual_rate", line=dnd.LineStyle(dash="solid"),
+                    marker=dnd.MarkerStyle(symbol="star", show=True)),
+))
+```
+
+Neutral bars are not recoloured by line overrides. To colour them explicitly,
+use `SeriesStyle(role="exposure", colour=...)`. Grouped single-metric plots keep
+their linked line/bar colours. The new automatic encoding is specific to
+`OneWayPlot`; defaults for other line-producing plots are unchanged.
