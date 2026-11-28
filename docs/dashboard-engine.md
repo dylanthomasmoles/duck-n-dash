@@ -205,6 +205,8 @@ Changing a file without changing its size or modification time requires explicit
 
 ## Filter and FilterGroup: reusable controls
 
+Filter groups start expanded. Set `expanded=False` on a `FilterGroup` to start it collapsed.
+
 ```python
 filters = (
     FilterGroup("features", (

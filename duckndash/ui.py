@@ -117,6 +117,7 @@ class FilterGroup:
     filters: Filter | list[Filter] | tuple[Filter, ...]
     apply_button: bool = True
     title: str | None = None
+    expanded: bool = True
 
     def __post_init__(self):
         self.filters = _collection(self.filters, Filter, "FilterGroup.filters")
@@ -124,7 +125,6 @@ class FilterGroup:
     def render(self, engine, *, key):
         import streamlit as st
         state_key = f"{key}:applied"
-        st.subheader(self.title or self.name)
         was_cleared = st.session_state.pop(f"{key}:cleared", False)
 
         def clear():
@@ -148,17 +148,18 @@ class FilterGroup:
         def widgets():
             return tuple(f.render(engine, f"{key}:{i}") for i, f in enumerate(self.filters))
 
-        if self.apply_button:
-            with st.form(f"{key}:form"):
-                draft = widgets()
-                apply_column, clear_column = st.columns(2)
-                with apply_column:
-                    submitted = st.form_submit_button("Apply filters")
-                with clear_column:
-                    st.form_submit_button("Clear filters", on_click=clear)
-        else:
-            draft, submitted = widgets(), True
-            st.button("Clear filters", key=f"{key}:clear", on_click=clear)
+        with st.expander(self.title or self.name, expanded=self.expanded):
+            if self.apply_button:
+                with st.form(f"{key}:form"):
+                    draft = widgets()
+                    apply_column, clear_column = st.columns(2)
+                    with apply_column:
+                        submitted = st.form_submit_button("Apply filters")
+                    with clear_column:
+                        st.form_submit_button("Clear filters", on_click=clear)
+            else:
+                draft, submitted = widgets(), True
+                st.button("Clear filters", key=f"{key}:clear", on_click=clear)
         if not was_cleared and all(p is not None for p in draft) and (submitted or state_key not in st.session_state):
             st.session_state[state_key] = draft
         return st.session_state.get(state_key, ())
