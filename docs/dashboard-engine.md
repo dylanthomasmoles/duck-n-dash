@@ -1711,7 +1711,7 @@ One-way plots distinguish metrics and groups automatically:
 | Configuration | Colours | Dashes and marker symbols | Bars |
 |---|---|---|---|
 | One metric, no grouping | First palette colour | Solid, circles | Neutral |
-| Multiple metrics, no grouping | By metric | By metric | Neutral |
+| Multiple metrics, no grouping | By metric | Solid, circles | Neutral |
 | One metric, grouped | By group | Solid, circles | Match group |
 | Multiple metrics, grouped | By group | By metric | Neutral |
 | Multiple metrics, grouped, `series_style_by="group"` | By metric | By group | Neutral |
@@ -1733,7 +1733,7 @@ group remains after filtering. Shared overall bars always start neutral;
 bar-only plots retain their previous styling.
 
 Metric slots follow the declared y sequence; group slots follow deterministic
-group order with missing values last. The paired dash/symbol sequence is:
+group order with missing values last. For grouped multi-metric plots, the paired dash/symbol sequence is:
 `solid/circle`, `dash/square`, `dot/diamond`, `dashdot/cross`,
 `longdash/triangle-up`, `longdashdot/x`, cycling after six slots. Colours use the
 active theme or supplied palette. Filtering may shift automatic group slots;

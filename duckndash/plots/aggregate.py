@@ -360,7 +360,7 @@ class OneWayPlot(BasePlot):
                 multiple = len(self.y) > 1
                 colour_by_metric = multiple and (not self.group_by or self.series_style_by == 'group')
                 line_colour = series_color(metric_index if colour_by_metric else index)
-                style_index = (index if self.group_by and self.series_style_by == 'group' else metric_index) if multiple else 0
+                style_index = (index if self.series_style_by == 'group' else metric_index) if multiple and self.group_by else 0
                 dashes = ('solid', 'dash', 'dot', 'dashdot', 'longdash', 'longdashdot')
                 symbols = ('circle', 'square', 'diamond', 'cross', 'triangle-up', 'x')
                 fig.add_trace(go.Scatter(x=keys, y=values(name), name=label(metric),

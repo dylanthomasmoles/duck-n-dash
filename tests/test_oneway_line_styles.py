@@ -22,9 +22,12 @@ class OneWayLineStyleTests(unittest.TestCase):
         fig = self.figure()
         lines = [t for t in fig.data if t.type == 'scatter']
         self.assertEqual([t.line.color for t in lines], [series_color(i) for i in range(3)])
-        self.assertEqual([t.line.dash for t in lines], ['solid','dash','dot'])
-        self.assertEqual([t.marker.symbol for t in lines], ['circle','square','diamond'])
+        self.assertEqual([t.line.dash for t in lines], ['solid']*3)
+        self.assertEqual([t.marker.symbol for t in lines], ['circle']*3)
         self.assertEqual(fig.data[0].marker.color, neutral_color())
+        flipped = self.figure(series_style_by='group')
+        self.assertEqual([t.line.dash for t in flipped.data if t.type=='scatter'], ['solid']*3)
+        self.assertEqual([t.marker.symbol for t in flipped.data if t.type=='scatter'], ['circle']*3)
         self.assertEqual(self.figure(y=('a',)).data[0].marker.color, neutral_color())
 
     def test_group_metric_encodings_and_flip(self):
@@ -89,11 +92,12 @@ class OneWayLineStyleTests(unittest.TestCase):
         names=tuple(f'm{i}' for i in range(7))
         frame=pl.DataFrame(dict(category=['X'],is_other=[False],bar=[1],**{n:[1] for n in names}))
         metrics=dict(self.metrics,**{n:SimpleNamespace(label=n,format='') for n in names})
-        plot=d.OneWayPlot('O','x','bar',y=names)
+        frame=frame.with_columns(pl.lit('A').alias('g'))
+        plot=d.OneWayPlot('O','x','bar',y=names,group_by='g')
         fig=plot.figure_from_data(frame,metrics)
         self.assertEqual(fig.data[1].line.dash,fig.data[7].line.dash)
         self.assertEqual(fig.data[1].marker.symbol,fig.data[7].marker.symbol)
-        self.assertFalse(plot.figure_from_data(frame.clear(),metrics).data[0].x)
+        self.assertFalse(plot.figure_from_data(frame.clear(),metrics).data)
 
     def test_engine_rendering_and_missing_groups(self):
         source = pl.DataFrame(dict(x=['A','B','A','B'],g=['known','known',None,None],v=[1.,2.,3.,4.]))
