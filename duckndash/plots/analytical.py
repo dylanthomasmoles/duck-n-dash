@@ -224,7 +224,7 @@ class ROCPlot(BasePlot):
             label = prediction + (f' · AUC {value:.4f}' if value is not None else (' · AUC undefined' if auc is not None else ''))
             figure.add_scatter(x=data['fpr'],y=data['tpr'],mode='lines',name=label,
                 line=dict(color=series_color(len(figure.data))),meta=trace_meta('roc',source=prediction),
-                customdata=data.select('threshold','true_positive_weight','false_positive_weight').rows(),
+                customdata=data.select('threshold','true_positive_weight','false_positive_weight').to_numpy(order='c'),
                 hovertemplate='FPR %{x:.4f}<br>TPR %{y:.4f}<br>Threshold %{customdata[0]}<extra>%{fullData.name}</extra>')
         figure.add_scatter(x=[0,1],y=[0,1],mode='lines',name='Chance',line=dict(color=neutral_color(),dash='dash'),
                            meta=trace_meta('chance'))

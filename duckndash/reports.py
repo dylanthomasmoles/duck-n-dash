@@ -82,18 +82,21 @@ def display_sections(display, engine, filters=()):
 
 def snapshot(title, layout, selected, engine, filters=(), settings=None, filter_labels=None, *, theme=None):
     from dataclasses import replace
-    from .ui import PlotGroup
+    from .ui import Markdown, PlotGroup, _layout_items
     from .theme import report_theme
     sections = []
     with report_theme(theme):
         for item in layout:
             group = item.title or item.name if isinstance(item, PlotGroup) else None
-            for display in item.plots if isinstance(item, PlotGroup) else (item,):
+            for display in _layout_items(item):
+                if isinstance(display, Markdown):
+                    sections.append(ReportSection('', 'text', display.text))
+                    continue
                 if display.name not in selected:
                     continue
                 effective = filters if display.supports_scopes else tuple(p for p in filters if p.scope is None)
                 sections.extend(replace(s, group=group) for s in display.report_sections(engine, effective))
-    if not sections:
+    if not any(section.kind != 'text' for section in sections):
         raise ValueError('Select at least one display to export.')
     labels = filter_labels or {}
     descriptions = tuple(f'{labels.get((p.column, p.scope), p.column)}' + (f' [{p.scope}]' if p.scope else '') +
@@ -127,6 +130,9 @@ def to_html(report):
                 content += '<p>No data.</p>'
         elif section.kind == 'kpi':
             content = f'<p class="kpi">{e(section.content)}</p>'
+        elif section.kind == 'text':
+            body.append(f'<p style="white-space: pre-wrap">{e(section.content)}</p>')
+            continue
         else:
             raise ValueError(f'Unknown report section kind: {section.kind}')
         body.append(f'<section class="{e(section.kind)}-section"><h3>{e(section.title)}</h3>{content}</section>')

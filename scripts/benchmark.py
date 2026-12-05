@@ -7,6 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import date, datetime, timedelta
 import json
+from math import isclose
 from pathlib import Path
 import resource
 import sys
@@ -19,6 +20,13 @@ from polars.testing import assert_frame_equal
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from duckndash import Dataset, DuckDBEngine, Metric, QuerySpec, RollingMetric, CalendarWindow, Control, BinSpec, HistogramPlot, BoxPlot, HeatmapPlot, DoubleLiftPlot, DurationWindow, DerivedMetric, Column, Predicate, ScatterPlot, metrics as metric_helpers
 from duckndash.models import resolve_controls, time_bound_ns
+
+
+def assert_optional_mean(observed, expected):
+    if expected is None:
+        assert observed is None
+    else:
+        assert observed is not None and isclose(observed, expected, rel_tol=1e-10)
 
 
 def main():
@@ -70,15 +78,21 @@ def main():
                 name='quotes_mean'),))
             mean_result = engine.query(replace(query,metrics=('quotes_mean',)))
             # Independent daily-period oracle for the first reporting endpoint.
-            from math import isclose
             first = mean_result.row(0,named=True)
-            endpoint = first['day'] + timedelta(days=6)
+            endpoint = min(first['day'] + timedelta(days=6), query.end)
             expected = engine._connection.sql("""WITH daily AS (
-                SELECT day, SUM(quotes) v FROM prepared WHERE segment=? GROUP BY day)
-                SELECT AVG(coalesce(v,0)) FROM generate_series(?::DATE-INTERVAL '27 days',
-                    ?::DATE, INTERVAL '1 day') periods(p) LEFT JOIN daily ON day=p""",
-                params=[first['segment'],endpoint,endpoint]).fetchall()[0][0]
-            assert isclose(first['quotes_mean'],expected,rel_tol=1e-10)
+                SELECT day, SUM(quotes) v FROM prepared WHERE segment=? GROUP BY day),
+                activity AS (
+                    SELECT min(date_trunc('week', day)) AS first_week,
+                           max(date_trunc('week', day)) AS last_week
+                    FROM daily WHERE day BETWEEN ? AND ?)
+                SELECT CASE WHEN ? BETWEEN first_week AND last_week
+                    THEN AVG(coalesce(v,0)) END
+                FROM generate_series(?::DATE-INTERVAL '27 days',
+                    ?::DATE, INTERVAL '1 day') periods(p) LEFT JOIN daily ON day=p
+                CROSS JOIN activity GROUP BY first_week, last_week""",
+                params=[first['segment'], query.start, query.end, first['day'], endpoint, endpoint]).fetchall()[0][0]
+            assert_optional_mean(first['quotes_mean'], expected)
         with DuckDBEngine(dataset, resolve_controls(configurable, {'period': 28})) as engine:
             start = perf_counter()
             configurable_result = engine.query(query)
@@ -155,7 +169,6 @@ def main():
                 sum(income*exposure)/sum(exposure) AS actual,
                 sum(current_prediction*exposure)/sum(exposure) AS base_prediction,
                 sum(candidate_prediction*exposure)/sum(exposure) AS candidate_prediction FROM prepared''').pl().row(0, named=True)
-            from math import isclose
             assert isclose(result.buckets['exposure'].sum(), totals['exposure'], rel_tol=1e-10)
             for column in ('actual', 'base_prediction', 'candidate_prediction'):
                 mean = sum(row[column] * row['exposure'] for row in result.buckets.to_dicts()) / totals['exposure']
@@ -208,7 +221,7 @@ def main():
                         date_trunc('second',make_timestamp_ns(hi)),INTERVAL '1 second') series(p)
                     LEFT JOIN values ON k=p""",params=[endpoint-5_000_000_000,endpoint]).fetchall()[0][0]
             expected = failure_window_mean(last)
-            assert isclose(traffic['failures_5s'][-1], expected,rel_tol=1e-10)
+            assert_optional_mean(traffic['failures_5s'][-1], expected)
             start = perf_counter()
             assert_frame_equal(engine.query(traffic_query), traffic)
             minute_query = replace(traffic_query, grain='minute')
@@ -231,7 +244,7 @@ def main():
             assert all_frame['requests'][0]==0 and all_frame['requests'][-1]==0
             all_last=time_bound_ns(extended.end,upper=True)
             expected_tail=failure_window_mean(all_last)
-            assert isclose(all_frame['failures_5s'][-1],expected_tail,rel_tol=1e-10)
+            assert_optional_mean(all_frame['failures_5s'][-1], expected_tail)
             all_mean=engine.time_series_averages(extended,modes={'requests':'mean'})['requests'][0]
             assert isclose(all_mean,args.rows/extended_frame.height,rel_tol=1e-10)
             fill_references=dict(seconds=round(perf_counter()-start,6),activity_buckets=active,

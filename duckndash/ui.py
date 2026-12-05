@@ -235,12 +235,56 @@ class PlotGroup:
                     render_plot(plot)
 
 
+@dataclass(frozen=True)
+class Markdown:
+    """Page text rendered with Streamlit's Markdown support."""
+    text: str
+
+    def __post_init__(self):
+        if not isinstance(self.text, str):
+            raise TypeError("Markdown.text must be a string")
+
+
+@dataclass(frozen=True, init=False)
+class Row:
+    """Place displays and Markdown blocks side by side."""
+    items: tuple[BaseDisplay | Markdown, ...]
+
+    def __init__(self, *elements, items=None):
+        # Dataclass replacement uses the field name when resolving controls.
+        children = elements if items is None else tuple(items)
+        if elements and items is not None:
+            raise TypeError("Pass Row items either positionally or by keyword")
+        if not children:
+            raise ValueError("Row requires at least one item")
+        if any(not isinstance(item, (BaseDisplay, Markdown)) for item in children):
+            raise TypeError("Row items must be displays or Markdown")
+        object.__setattr__(self, "items", children)
+
+
+def _layout_items(item):
+    if isinstance(item, Row):
+        return item.items
+    if isinstance(item, PlotGroup):
+        return item.plots
+    return (item,)
+
+
+def _leaf_plots(layout):
+    return tuple(child for item in layout for child in _layout_items(item)
+                 if isinstance(child, BaseDisplay))
+
+
 class Dashboard:
-    def __init__(self, name, dataset, metrics, *, filters=(), plots=(), controls=(), engine_options=None):
+    def __init__(self, name, dataset, metrics, *, filters=(), plots=(), layout=None,
+                 controls=(), engine_options=None):
         self.name, self.dataset = name, dataset
         self.metrics = tuple(metrics)
         self.filters = _collection(filters, FilterGroup, "Dashboard.filters")
         self.plots = (plots,) if isinstance(plots, PlotGroup) else tuple(plots)
+        if layout is not None and self.plots:
+            raise ValueError("Pass either Dashboard.layout or Dashboard.plots")
+        self.layout = tuple(layout) if layout is not None else None
         self.controls = _collection(controls, ControlGroup, "Dashboard.controls")
         self.engine_options = engine_options or {}
         self.validate()
@@ -248,18 +292,24 @@ class Dashboard:
     @property
     def leaf_plots(self):
         """Plots in author order, regardless of their layout container."""
-        return tuple(plot for item in self.plots
-                     for plot in (item.plots if isinstance(item, PlotGroup) else (item,)))
+        return _leaf_plots(self._page_items)
+
+    @property
+    def _page_items(self):
+        return self.plots if self.layout is None else self.layout
 
     def validate(self):
         from collections import Counter
-        for item in self.plots:
-            if not isinstance(item, (BaseDisplay, PlotGroup)):
-                raise TypeError("Dashboard.plots must contain BaseDisplay or PlotGroup instances")
+        for item in self._page_items:
+            if self.layout is None:
+                if not isinstance(item, (BaseDisplay, PlotGroup)):
+                    raise TypeError("Dashboard.plots must contain BaseDisplay or PlotGroup instances")
+            elif not isinstance(item, (BaseDisplay, Markdown, Row, PlotGroup)):
+                raise TypeError("Dashboard.layout must contain displays, Markdown, Row, or PlotGroup")
             if isinstance(item, PlotGroup):
                 item.validate()
         for kind, definitions in (("filter group", self.filters), ("plot", self.leaf_plots),
-                                  ("plot group", tuple(p for p in self.plots if isinstance(p, PlotGroup))),
+                                  ("plot group", tuple(p for p in self._page_items if isinstance(p, PlotGroup))),
                                   ("control group", self.controls),
                                   ("control", tuple(c for g in self.controls for c in g.controls))):
             if any(not isinstance(d.name, str) or not d.name.strip() for d in definitions):
@@ -280,9 +330,8 @@ class Dashboard:
                 for group in self.controls:
                     values.update(group.render(key=f"{self.name}:control:{group.name}"))
         metrics = resolve_controls(self.metrics, values)
-        layout = resolve_controls(self.plots, values)
-        plots = tuple(plot for item in layout
-                      for plot in (item.plots if isinstance(item, PlotGroup) else (item,)))
+        layout = resolve_controls(self._page_items, values)
+        plots = _leaf_plots(layout)
 
         # Cache per browser session, never share mutable DuckDB connections across viewers.
         resource_key = f"dashboard:{self.name}:engine"
@@ -353,11 +402,24 @@ class Dashboard:
             filters = applied if getattr(plot, 'supports_scopes', True) else tuple(p for p in applied if p.scope is None)
             plot.render(engine, filters, key=f"{self.name}:plot:{plot.name}", **kwargs)
 
+        def render_item(item):
+            if isinstance(item, Markdown):
+                st.markdown(item.text)
+            else:
+                render_plot(item)
+
         for item in layout:
             if isinstance(item, PlotGroup):
                 item.render(render_plot, selected=selected)
-            elif item.name in selected:
-                render_plot(item)
+            elif isinstance(item, Row):
+                visible_items = [child for child in item.items
+                                 if isinstance(child, Markdown) or child.name in selected]
+                if visible_items:
+                    for column, child in zip(st.columns(len(visible_items)), visible_items):
+                        with column:
+                            render_item(child)
+            elif isinstance(item, Markdown) or item.name in selected:
+                render_item(item)
 
         from .reports import snapshot, to_html, filename, state_signature
         # Validate the source version even when there are no visible query displays.

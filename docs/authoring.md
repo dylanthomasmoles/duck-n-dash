@@ -14,6 +14,23 @@ explicit axis. Overall start/end are unsupported: use Predicate(date_column,
 
 ## Starting points
 
+Start with the [page layout example](../examples/page_layout.py) when assembling
+a dashboard. Define reusable plots, tables, and KPI cards first, then place them
+in `Dashboard(layout=(...))` in the order they should appear. Each item gets its
+own full-width slot. Use `dnd.Row(a, b)` for side-by-side placement and
+`dnd.Markdown(...)` for headings and text, including inside a row. Hidden displays
+leave room for the remaining row items to expand. Filters live in the sidebar,
+and controls live in the Analysis settings expander at the top.
+
+```sh
+uv run --locked python -m streamlit run examples/page_layout.py
+```
+
+Try moving `quotes_over_time` below the channel row in the layout. Only its
+placement changes. Apply a region filter to see the cards, trend, and channel
+breakdown follow the same selection. HTML reports follow the authored order,
+flatten rows, and include Markdown blocks as plain text.
+
 The four root-level starters are complete runnable scripts over committed data:
 
 Demand also includes a GBM confusion heatmap and matching 2×2 table at
@@ -35,7 +52,7 @@ uv run --locked streamlit run scenario_dashboard.py
 
 Run one at a time, or add `--server.port 8502` etc. The generation dependency group
 is needed only for regenerating data, not dashboard viewing. Verify edits with
-`uv run --locked --group generation python -m unittest discover -s tests` and
+`uv run --locked --group dashboard --group generation python -m unittest discover -s tests` and
 `uv run --locked python scripts/benchmark.py --rows 1000000`.
 
 All starters use `dnd.run(build_dashboard, ...)`; pass the factory so construction

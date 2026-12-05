@@ -4,10 +4,75 @@ Code-first analytical dashboards powered by DuckDB.
 
 A code-first dashboard library: Parquet → DuckDB → Polars results → Plotly graph_objects → Streamlit.
 
+## First dashboard
+
+In a new project, install DuckNDash from a GitHub Release. Use the wheel URL
+copied from the release assets.
+
+```sh
+uv init --python 3.12
+uv python pin 3.12
+uv add "<GitHub Release wheel URL>"
+```
+
+Save this as `dashboard.py`. It creates a demo Parquet file on first run.
+
+```python
+from datetime import date
+from pathlib import Path
+
+import polars as pl
+
+import duckndash as dnd
+
+
+def build_dashboard():
+    path = Path(__file__).with_name("demo_quotes.parquet")
+    if not path.exists():
+        pl.DataFrame({
+            "day": [date(2026, 1, 1), date(2026, 1, 1), date(2026, 1, 2)],
+            "channel": ["Direct", "Partner", "Direct"],
+            "sold": [1, 1, 0],
+        }).write_parquet(path)
+
+    dataset = dnd.Dataset(str(path))
+    metrics = (
+        dnd.Metric("quotes", "COUNT(*)", "Quotes", ",.0f"),
+        dnd.Metric("sales", "SUM(sold)", "Sales", ",.0f"),
+    )
+    quote_count = dnd.KPICard("Quote count", "quotes")
+    sales_count = dnd.KPICard("Sales count", "sales")
+    trend = dnd.TimeSeriesPlot("Quotes by day", x="day", y="quotes", grain="daily")
+
+    return dnd.Dashboard(
+        "Trading", dataset, metrics,
+        filters=dnd.FilterGroup("channel", dnd.Filter("channel"), title="Channel"),
+        layout=(
+            dnd.Row(quote_count, sales_count),
+            dnd.Markdown("Each row in the source represents one quote."),
+            trend,
+        ),
+    )
+
+
+dnd.run(build_dashboard)
+```
+
+```sh
+uv run streamlit run dashboard.py
+```
+
+The page starts with **3 quotes** and **2 sales**. Select **Direct** in the
+sidebar and click **Apply filters** to see **2 quotes** and **1 sale**. Move
+`trend` above the Markdown line to move the chart above the explanation.
+See the [trading layout example](examples/page_layout.py) for a fuller page.
+
+## Develop from a checkout
+
 ```sh
 uv sync --locked
 uv run --locked streamlit run main.py
-uv run --locked python -m unittest discover -s tests
+uv run --locked --group dashboard --group generation python -m unittest discover -s tests
 ```
 
 The bundled demo contains synthetic daily pricing data. Regenerate it with `uv run python fixtures.py`.
@@ -37,26 +102,6 @@ The alias is optional. `import duckndash` and direct imports such as
 `from duckndash import Metric` remain fully supported. The examples below keep
 direct imports for lighter code without repeated prefixes.
 
-## Minimal dashboard
-
-```python
-from duckndash import (
-    Dashboard, Dataset, Metric, Filter, FilterGroup, TimeSeriesPlot, RollingMetric, CalendarWindow,
-)
-
-Dashboard(
-    "Trading",
-    Dataset("data/quotes.parquet"),
-    metrics=(
-        Metric("nipq", "SUM(net_income) / NULLIF(SUM(quotes), 0)",
-               alias="Net income per quote", format=".2f"),
-        RollingMetric("nipq", CalendarWindow(periods=28)),
-    ),
-    filters=(FilterGroup("Products", (Filter("product"),)),),
-    plots=(TimeSeriesPlot("Rolling NIPQ", x="date", y=("nipq", "nipq_28d"), grain="daily"),),
-).render()
-```
-
 All reading, filtering, binning and aggregation run in DuckDB. Polars holds final results and supplies Plotly series; project code does not import pandas. Streamlit currently installs pandas transitively.
 
 For sales-only selections that preserve all quote denominators, see [scoped filters and derived metrics](docs/dashboard-engine.md#scoped-filters-and-derivedmetric-sales-selection-with-all-quotes).
@@ -71,6 +116,17 @@ docker run --rm -p 127.0.0.1:8080:8080 duckndash
 ```
 
 The app accepts Cloud Run's `PORT` environment variable. This v1 reads bundled/local Parquet; it does not query BigQuery. `pricing.py` and its original plan fixtures remain as a separate legacy example and regression tests, outside the new engine.
+
+## Build release artifacts
+
+```sh
+uv build --no-sources
+```
+
+Upload the resulting wheel and source distribution from `dist/` to the GitHub
+Release whose tag matches the package version. To install from source, use
+`uv add "git+<public repository URL>" --tag <release tag>`. A Git install fetches
+repository source, while the release wheel downloads only the built library.
 
 ## Current limits
 
@@ -240,7 +296,7 @@ keeps scikit-learn out of runtime dependencies.
 uv sync --locked --group generation
 uv run --locked --group generation python scripts/generate_duck_and_cover.py
 uv run --locked --group generation python scripts/generate_duck_and_cover.py --validate-only
-uv run --locked --group generation python -m unittest discover -s tests
+uv run --locked --group dashboard --group generation python -m unittest discover -s tests
 ```
 
 The first generation command refuses existing generated files; use a new output

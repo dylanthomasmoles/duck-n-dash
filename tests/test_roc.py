@@ -89,7 +89,11 @@ class ROCTests(unittest.TestCase):
             self.assertEqual(r.curves.filter(pl.col('model')=='relative')['threshold'].to_list(),[float('inf'),1.,.125])
             assert_frame_equal(d.DataTable.from_plot('thresholds',plot).data(e),r.curves)
             with patch.object(e,'roc',side_effect=AssertionError('Prepared figure queried')):
-                self.assertEqual(plot.figure_from_data(r.curves,auc=r.auc).layout.title.text,'Author')
+                figure = plot.figure_from_data(r.curves, auc=r.auc)
+                self.assertEqual(figure.layout.title.text, 'Author')
+                expected = r.curves.filter(pl.col('model') == 'relative').select(
+                    'threshold', 'true_positive_weight', 'false_positive_weight')
+                self.assertEqual(figure.data[1].customdata.tolist(), expected.to_numpy().tolist())
             with self.assertRaisesRegex(ValueError,'scoped'):
                 e.roc('actual','score',filters=(d.Predicate('group','eq','A',scope='s'),))
 

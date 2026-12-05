@@ -9,5 +9,6 @@
 !data/
 !data/plan.parquet
 !data/quotes.parquet
-!dashboard_engine/
-!dashboard_engine/*.py
+!duckndash/
+!duckndash/**
+duckndash/**/__pycache__/

@@ -11,7 +11,7 @@ Amounts are annual GBP; timestamps are timezone-free synthetic business time.
 uv sync --locked --group generation
 uv run --locked --group generation python scripts/generate_duck_and_cover.py
 uv run --locked --group generation python scripts/generate_duck_and_cover.py --validate-only
-uv run --locked --group generation python -m unittest discover -s tests
+uv run --locked --group dashboard --group generation python -m unittest discover -s tests
 ```
 
 Defaults: seed 42, 300,000 trading rows, a fixed panel of 3,000 risks, 18 months

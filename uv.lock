@@ -204,10 +204,9 @@ wheels = [
 [[package]]
 name = "duckndash"
 version = "0.1.0"
-source = { virtual = "." }
+source = { editable = "." }
 dependencies = [
     { name = "duckdb" },
-    { name = "google-cloud-bigquery" },
     { name = "numpy" },
     { name = "plotly" },
     { name = "polars" },
@@ -217,6 +216,9 @@ dependencies = [
 ]
 
 [package.dev-dependencies]
+dashboard = [
+    { name = "google-cloud-bigquery" },
+]
 generation = [
     { name = "scikit-learn" },
 ]
@@ -224,7 +226,6 @@ generation = [
 [package.metadata]
 requires-dist = [
     { name = "duckdb" },
-    { name = "google-cloud-bigquery" },
     { name = "numpy" },
     { name = "plotly" },
     { name = "polars", specifier = ">=2.1.0" },
@@ -234,6 +235,7 @@ requires-dist = [
 ]
 
 [package.metadata.requires-dev]
+dashboard = [{ name = "google-cloud-bigquery" }]
 generation = [{ name = "scikit-learn", specifier = ">=1.9.1" }]
 
 [[package]]

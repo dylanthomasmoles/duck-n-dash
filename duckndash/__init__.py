@@ -13,7 +13,7 @@ from .plots import (
 )
 from .displays import BootstrapDisplay, DataTable, KPICard, ScenarioTable
 from .bootstrap import BootstrapSpec, BootstrapResult
-from .ui import ControlGroup, Dashboard, Filter, FilterGroup, PlotGroup
+from .ui import ControlGroup, Dashboard, Filter, FilterGroup, Markdown, PlotGroup, Row
 from .app import run
 
 __all__ = [
@@ -25,7 +25,7 @@ __all__ = [
     "RollingMetric", "CalendarWindow", "NumericWindow", "Predicate", "QuerySpec",
     "BinSpec", "DuckDBEngine", "BarPlot", "HistogramPlot", "BoxPlot", "PlotGroup",
     "Control", "ControlGroup", "TimeSeriesPlot", "XYPlot", "OneWayPlot", "Filter",
-    "FilterGroup", "Dashboard",
+    "FilterGroup", "Dashboard", "Markdown", "Row",
 ]
 
 from .plots.style import (
