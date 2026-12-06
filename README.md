@@ -471,8 +471,9 @@ not included. The draw frame remains available for downstream analyses.
 
 ## Local Python environment
 
-The project targets Python 3.12 (`.python-version` and `pyproject.toml`). Use uv's
-persistent managed interpreter rather than an interpreter unpacked under `/tmp`:
+DuckNDash requires Python 3.12 or later. The compatibility workflow tests Python
+3.12 through 3.15. The checkout and Docker image default to Python 3.12.
+Use uv's persistent managed interpreter for local development:
 
 ```sh
 uv python install 3.12

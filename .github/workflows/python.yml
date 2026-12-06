@@ -1,0 +1,45 @@
+name: Python compatibility
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.12", "3.13", "3.14", "3.15"]
+    env:
+      UV_PYTHON: ${{ matrix.python }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: latest-known
+          require-checksums: true
+      - run: uv python install "$UV_PYTHON"
+      - run: uv run --locked --group dashboard --group generation python -m unittest discover -s tests
+      - name: Run the README quickstart from the installed wheel
+        shell: bash
+        run: |
+          uv build --no-sources --wheel
+          wheel=$(realpath dist/*.whl)
+          scratch=$(mktemp -d)
+          awk '/^```python$/ { example=1; next } example && /^```$/ { exit } example' README.md > "$scratch/dashboard.py"
+          cd "$scratch"
+          uv run --no-project --with "$wheel" python - <<'PY'
+          from streamlit.testing.v1 import AppTest
+
+          app = AppTest.from_file("dashboard.py", default_timeout=30).run()
+          assert not app.exception and not app.error
+          assert [metric.value for metric in app.metric] == ["3", "2"]
+          app.sidebar.multiselect(key="Trading:filter:channel:0").set_value(["Direct"])
+          next(button for button in app.sidebar.button if button.label == "Apply filters").click().run()
+          assert not app.exception and not app.error
+          assert [metric.value for metric in app.metric] == ["2", "1"]
+          PY

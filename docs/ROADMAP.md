@@ -60,7 +60,7 @@ or documentation where the same problem recurs.
 
 ## Packaging and distribution
 
-Build the Python 3.12 wheel and source distribution from the same repository
+Build the Python 3.12+ wheel and source distribution from the same repository
 used for the dashboards. Both artifacts contain the library and metadata.
 The BigQuery and data-generation dependencies are checkout dependency groups.
 Fresh local projects installed the wheel and a temporary Git tag with `uv`
