@@ -70,7 +70,7 @@ activity; otherwise leave null_value=None. There are no daily completeness tests
 
 ## Metric: author an aggregate once
 
-`Metric(name, formula, alias=None, format=None, null_value=None, scope=None, fill="activity")` defines an aggregate SQL expression. Names are stable query keys, aliases are presentation labels and `format` is a Plotly/D3 format string. Metric names should not overlap source x or grouping columns.
+`Metric(name, formula, alias=None, format=None, null_value=None, scope=None, fill="activity", *, exclude_group_by=())` defines an aggregate SQL expression. Names are stable query keys, aliases are presentation labels and `format` is a Plotly/D3 format string. Metric names should not overlap source x or grouping columns.
 
 ```python
 Metric("conversion", "SUM(sales) / NULLIF(SUM(quotes), 0)",
@@ -451,6 +451,30 @@ with DuckDBEngine(source, metrics) as engine:
 ```
 
 Scopes are implemented as aggregate FILTER predicates with bound values; no source rows are removed by them. Existing FILTER clauses in base formulas are intersected with the scope. Scoped base formulas must be aggregate expressions without subqueries/windows. Derived dependencies expand before rolling and Other aggregation, preserving the correct denominator. Final null replacements on dependencies are not substituted into derived calculations: use COALESCE inside a base formula when zero is part of the metric definition, as in the sales example.
+
+### Aggregates across groups
+
+Use `exclude_group_by=("insurer",)` on a base metric to aggregate over all
+insurers in the filtered population while retaining the query's other grouping
+columns. The result is repeated across the finer output groups for use in a
+`DerivedMetric`. Shared filters and matching metric scopes still apply. An
+excluded name has no effect when it is absent from the query grouping.
+
+```python
+market_screens = dnd.metrics.CountDistinct(
+    "market_screens", "screen_id", exclude_group_by=("insurer",),
+)
+top_of_screen = dnd.DerivedMetric(
+    "top_of_screen", "first_place_screens / NULLIF(market_screens, 0)", format=".1%",
+)
+```
+
+The [competitor starter](../competitor_dashboard.py) uses this with a stacked
+`BarPlot`, fixed screen ranks, and a composite month/site/tier/risk screen ID.
+The shared insurer filter changes the market population. The plot legend
+controls visibility while keeping the population fixed. Group exclusions are
+supported by overall `QuerySpec` queries and categorical bar/one-way plots.
+Calendar, rolling, heatmap, and bootstrap calculations do not support them.
 
 One-way category ranking follows its bar metric's scope, but categories are drawn from the shared-filter population. Other still combines source rows before calculating each scoped aggregate. Use a universally defined factor such as quote channel for a sales-versus-all-quotes comparison; grouping by sold product itself necessarily separates unconverted quotes into Missing.
 

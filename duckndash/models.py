@@ -1,5 +1,5 @@
 """Declarative, Streamlit-independent dashboard specifications."""
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta
 from glob import glob
 from pathlib import Path
@@ -184,6 +184,7 @@ class Metric:
     null_value: float | None = None
     scope: str | None = None
     fill: Literal['activity', 'all'] | Control = 'activity'
+    exclude_group_by: tuple[str, ...] = field(default=(), kw_only=True)
 
     def __post_init__(self):
         if not self.name or self.name.startswith("__de_"):
@@ -192,6 +193,13 @@ class Metric:
             raise ValueError("null_value must be finite")
         if not isinstance(self.fill, Control) and self.fill not in ('activity', 'all'):
             raise ValueError('fill must be activity or all')
+        groups = ((self.exclude_group_by,) if isinstance(self.exclude_group_by, str)
+                  else tuple(self.exclude_group_by))
+        if any(not isinstance(group, str) or not group.strip() for group in groups):
+            raise ValueError('exclude_group_by requires nonempty column names')
+        if len(set(groups)) != len(groups):
+            raise ValueError('exclude_group_by column names must be unique')
+        object.__setattr__(self, 'exclude_group_by', groups)
 
     @property
     def label(self):
@@ -206,6 +214,8 @@ class DerivedMetric(Metric):
         super().__post_init__()
         if self.scope is not None:
             raise ValueError("Derived metrics inherit scopes from their dependencies")
+        if self.exclude_group_by:
+            raise ValueError("Set exclude_group_by on a derived metric's base metrics")
 
 
 @dataclass(frozen=True)

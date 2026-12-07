@@ -324,7 +324,8 @@ class DuckDBEngine(PopulationStages):
             sql = sql[:start] + replacement + sql[end:]
         return sql, values
 
-    def _metric_ast(self, name, stack=(), *, unwindowed=False):
+    def _metric_ast(self, name, stack=(), *, unwindowed=False, base_reference=None,
+                    allow_exclusions=False):
         if name not in self.metrics:
             raise ValueError(f"Unknown metric: {name}")
         if name in stack:
@@ -342,9 +343,15 @@ class DuckDBEngine(PopulationStages):
                 if isinstance(node, exp.Column):
                     if node.table:
                         raise ValueError("Derived metric references cannot be qualified")
-                    return exp.Paren(this=self._metric_ast(node.name, stack + (name,), unwindowed=unwindowed))
+                    return exp.Paren(this=self._metric_ast(
+                        node.name, stack + (name,), unwindowed=unwindowed,
+                        base_reference=base_reference))
                 return node
             return tree.transform(dependency)
+        if base_reference is not None:
+            return base_reference(name, metric)
+        if metric.exclude_group_by and not allow_exclusions:
+            raise ValueError("exclude_group_by requires an overall or categorical grouped query")
         if metric.scope is not None:
             if not tree.find(exp.AggFunc) or tree.find(exp.Select) or tree.find(exp.Window):
                 raise ValueError("Scoped metrics require aggregates without subqueries or windows")
@@ -379,6 +386,58 @@ class DuckDBEngine(PopulationStages):
         if fill and metric.null_value is not None:
             expression = f"coalesce({expression}, {float(metric.null_value)!r})"
         return expression
+
+    def _grouped_select(self, prefix, source, dimensions, names, *, fill=True):
+        """Aggregate dependencies by retained keys and evaluate formulas on the joined results."""
+        if not any(getattr(metric, 'exclude_group_by', ()) for metric in self.metrics.values()):
+            return None
+        full_keys = tuple(key for keys in dimensions.values() for key in keys)
+        grains = {full_keys: {}}
+        references = {}
+        has_exclusions = False
+
+        def reference(name, metric):
+            nonlocal has_exclusions
+            if name not in references:
+                has_exclusions |= bool(metric.exclude_group_by)
+                keys = tuple(key for column, columns in dimensions.items()
+                             if column not in metric.exclude_group_by for key in columns)
+                aggregates = grains.setdefault(keys, {})
+                alias = f'__de_value_{len(references)}'
+                aggregates[name] = alias
+                relation = f'__de_grain_{tuple(grains).index(keys)}'
+                references[name] = exp.column(alias, table=relation)
+            return references[name].copy()
+
+        outputs = []
+        for name in names:
+            tree = self._metric_ast(name, base_reference=reference)
+            value = tree.sql(dialect='duckdb')
+            replacement = self.metrics[name].null_value
+            if fill and replacement is not None:
+                value = f'coalesce(({value}), {float(replacement)!r})'
+            outputs.append(f'{value} AS {quote(name)}')
+        if not has_exclusions:
+            return None
+
+        anchor = '__de_grain_0'
+        ctes, joins = [], []
+        for index, (keys, aggregates) in enumerate(grains.items()):
+            relation = f'__de_grain_{index}'
+            values = [
+                f'{self._metric_ast(name, allow_exclusions=True).sql(dialect="duckdb")} AS {alias}'
+                for name, alias in aggregates.items()
+            ]
+            if not values:
+                values.append('count(*) AS __de_anchor')
+            group = f' GROUP BY {", ".join(keys)}' if keys else ''
+            ctes.append(f'{relation} AS (SELECT {", ".join([*keys, *values])} FROM {source}{group})')
+            if index:
+                match = ' AND '.join(f'{anchor}.{key} IS NOT DISTINCT FROM {relation}.{key}'
+                                     for key in keys) or 'TRUE'
+                joins.append(f'LEFT JOIN {relation} ON {match}')
+        selected = [f'{anchor}.{key}' for key in full_keys] + outputs
+        return f'{prefix}, {", ".join(ctes)} SELECT {", ".join(selected)} FROM {anchor} {" ".join(joins)}'
 
     def _bind_condition(self, condition, values):
         tokens = [t for t in sqlglot.tokenize(condition, read="duckdb") if t.token_type == TokenType.PLACEHOLDER]
@@ -525,6 +584,13 @@ class DuckDBEngine(PopulationStages):
             dimensions = ([self._column(spec.x)] if spec.x else []) + groups
             if len(set(dimensions)) != len(dimensions):
                 raise ValueError("x cannot also be a grouping column")
+            keys = ((x,) if x else ()) + spec.group_by
+            mixed = self._grouped_select(
+                f'WITH __de_input AS (SELECT * FROM {self._report_source} WHERE {where})',
+                '__de_input', dict(zip(keys, ((column,) for column in dimensions))), spec.metrics)
+            if mixed is not None:
+                order = f' ORDER BY {", ".join(dimensions)}' if dimensions else ''
+                return mixed + order, params
             metrics = [f"{self._metric(m, fill=True)} AS {quote(m)}" for m in spec.metrics]
             sql = f"SELECT {', '.join(dimensions + metrics)} FROM {self._report_source} WHERE {where}"
             if dimensions:
@@ -886,8 +952,17 @@ class DuckDBEngine(PopulationStages):
                 # Rank on aggregates, but form Other from original rows before reaggregation.
                 if ordered is None:
                     shares = min_category_share is not None or category_coverage is not None
-                    weight = self._metric(category_weight) if category_weight else ('count(*)' if shares else self._metric(bar))
-                    rank_sql, rank_params = self._bind(sql + f" SELECT __de_category, {weight} AS __de_rank FROM rows GROUP BY 1 ORDER BY __de_rank DESC NULLS LAST, " + ("try_cast(__de_category AS DOUBLE), " if self._numeric_column(factor) else '') + '__de_category', params)
+                    weight_name = category_weight or (None if shares else bar)
+                    rank = (self._grouped_select(sql, 'rows', {factor: ('__de_category',)},
+                                                 (weight_name,), fill=False)
+                            if weight_name else None)
+                    if rank is None:
+                        weight = self._metric(weight_name) if weight_name else 'count(*)'
+                        rank = sql + f" SELECT __de_category, {weight} AS __de_rank FROM rows GROUP BY 1"
+                    else:
+                        rank = f'SELECT __de_category, {quote(weight_name)} AS __de_rank FROM ({rank})'
+                    rank_sql, rank_params = self._bind(rank + ' ORDER BY __de_rank DESC NULLS LAST, '
+                        + ('try_cast(__de_category AS DOUBLE), ' if self._numeric_column(factor) else '') + '__de_category', params)
                     ranking = self._connection.sql(rank_sql, params=rank_params).fetchall()
                     if shares:
                         from math import isfinite
@@ -914,11 +989,21 @@ class DuckDBEngine(PopulationStages):
                     membership += " OR __de_category IS NULL"
                 sql += f", mapped AS (SELECT *, CASE WHEN {membership} THEN __de_category ELSE 'Other' END AS __de_label, NOT coalesce(({membership}), FALSE) AS __de_other FROM rows)"
                 params += string_levels + string_levels
-                selections = [f"{self._metric(m, fill=True)} AS {quote(m)}" for m in names]
-                sql += f" SELECT __de_label AS category, __de_other AS is_other, {', '.join(groups + selections)} FROM mapped"
+                dimensions = {factor: ('__de_label', '__de_other')}
+                dimensions.update(zip(group_by, ((column,) for column in groups)))
+                mixed = self._grouped_select(sql, 'mapped', dimensions, names)
+                if mixed is None:
+                    selections = [f"{self._metric(m, fill=True)} AS {quote(m)}" for m in names]
+                    source = 'mapped'
+                else:
+                    selections = [quote(name) for name in names]
+                    source = f'({mixed})'
+                    sql = ''
+                sql += f" SELECT __de_label AS category, __de_other AS is_other, {', '.join(groups + selections)} FROM {source}"
                 if not show_other:
                     sql += " WHERE NOT __de_other"
-                sql += " GROUP BY " + ", ".join(["__de_label", "__de_other"] + groups)
+                if mixed is None:
+                    sql += " GROUP BY " + ", ".join(["__de_label", "__de_other"] + groups)
                 if groups:
                     sql += " ORDER BY " + ", ".join(groups)
                 sql, params = self._bind(sql, params)
