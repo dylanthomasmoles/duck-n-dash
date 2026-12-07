@@ -472,9 +472,23 @@ top_of_screen = dnd.DerivedMetric(
 The [competitor starter](../competitor_dashboard.py) uses this with a stacked
 `BarPlot`, fixed screen ranks, and a composite month/site/tier/risk screen ID.
 The shared insurer filter changes the market population. The plot legend
-controls visibility while keeping the population fixed. Group exclusions are
-supported by overall `QuerySpec` queries and categorical bar/one-way plots.
-Calendar, rolling, heatmap, and bootstrap calculations do not support them.
+controls visibility while keeping the population fixed.
+
+Group exclusions apply to overall queries, categorical bars and one-way plots,
+heatmaps, scenarios, calendar and rolling queries, and grouped Bayesian
+bootstrap. Row plots and distributions group their source values directly and
+have no named metric dependencies to exclude.
+
+- Calendar and numeric rolling queries keep the reporting x-axis and use the
+  retained group columns within each bucket or window. Calendar fill follows
+  the output group's activity, as for other calendar metrics. Overall
+  references apply group exclusions over the reporting interval.
+- Rolling metrics keep their existing calculation of averaging base metric
+  values over source periods or numeric coordinates. A rolling ratio applies
+  its formula to those averaged inputs at their respective groupings.
+- In grouped bootstrap, each input aggregate uses its own group population
+  and normalization. All populations share the draw weight of each sampling
+  unit, including units that contribute to both an insurer and its market.
 
 One-way category ranking follows its bar metric's scope, but categories are drawn from the shared-filter population. Other still combines source rows before calculating each scoped aggregate. Use a universally defined factor such as quote channel for a sales-versus-all-quotes comparison; grouping by sold product itself necessarily separates unconverted quotes into Missing.
 

@@ -333,7 +333,8 @@ class DuckDBEngine(PopulationStages):
         metric = self.metrics[name]
         if isinstance(metric, RollingMetric):
             if unwindowed:
-                return self._metric_ast(metric.metric, stack + (name,), unwindowed=True)
+                return self._metric_ast(metric.metric, stack + (name,), unwindowed=True,
+                                        base_reference=base_reference, allow_exclusions=allow_exclusions)
             raise ValueError("RollingMetric requires an ordered XY query, not overall/one-way aggregation")
         tree = sqlglot.parse_one(metric.formula, read="duckdb")
         if isinstance(metric, DerivedMetric):
@@ -345,7 +346,7 @@ class DuckDBEngine(PopulationStages):
                         raise ValueError("Derived metric references cannot be qualified")
                     return exp.Paren(this=self._metric_ast(
                         node.name, stack + (name,), unwindowed=unwindowed,
-                        base_reference=base_reference))
+                        base_reference=base_reference, allow_exclusions=allow_exclusions))
                 return node
             return tree.transform(dependency)
         if base_reference is not None:
@@ -378,8 +379,9 @@ class DuckDBEngine(PopulationStages):
                         aggregate.replace(filtered)
         return tree
 
-    def _metric(self, name, *, fill=False, unwindowed=False):
-        expression = "(" + self._metric_ast(name, unwindowed=unwindowed).sql(dialect="duckdb") + ")"
+    def _metric(self, name, *, fill=False, unwindowed=False, allow_exclusions=False):
+        expression = "(" + self._metric_ast(name, unwindowed=unwindowed,
+                                          allow_exclusions=allow_exclusions).sql(dialect="duckdb") + ")"
         metric = self.metrics[name]
         if isinstance(metric, RollingMetric) and unwindowed:
             metric = self.metrics[metric.metric]
@@ -387,7 +389,7 @@ class DuckDBEngine(PopulationStages):
             expression = f"coalesce({expression}, {float(metric.null_value)!r})"
         return expression
 
-    def _grouped_select(self, prefix, source, dimensions, names, *, fill=True):
+    def _grouped_select(self, prefix, source, dimensions, names, *, fill=True, unwindowed=False):
         """Aggregate dependencies by retained keys and evaluate formulas on the joined results."""
         if not any(getattr(metric, 'exclude_group_by', ()) for metric in self.metrics.values()):
             return None
@@ -411,9 +413,12 @@ class DuckDBEngine(PopulationStages):
 
         outputs = []
         for name in names:
-            tree = self._metric_ast(name, base_reference=reference)
+            tree = self._metric_ast(name, base_reference=reference, unwindowed=unwindowed)
             value = tree.sql(dialect='duckdb')
-            replacement = self.metrics[name].null_value
+            metric = self.metrics[name]
+            if unwindowed and isinstance(metric, RollingMetric):
+                metric = self.metrics[metric.metric]
+            replacement = metric.null_value
             if fill and replacement is not None:
                 value = f'coalesce(({value}), {float(replacement)!r})'
             outputs.append(f'{value} AS {quote(name)}')
@@ -447,7 +452,7 @@ class DuckDBEngine(PopulationStages):
             condition = condition[:token.start] + f"${key}" + condition[token.end + 1:]
         return condition
 
-    def _ordered_metric(self, name, *, axis, match, temporal, window=None, stack=(), cohort=(), intraday=False,
+    def _ordered_metric(self, name, *, axis, temporal, window=None, stack=(), cohort=(), intraday=False,
                         unwindowed=False, compiler=None):
         if name not in self.metrics:
             raise ValueError(f"Unknown metric: {name}")
@@ -457,7 +462,7 @@ class DuckDBEngine(PopulationStages):
         if isinstance(metric, RollingMetric):
             if window is not None:
                 raise ValueError("Rolling a rolling metric is not supported")
-            expression = self._ordered_metric(metric.metric, axis=axis, match=match, temporal=temporal,
+            expression = self._ordered_metric(metric.metric, axis=axis, temporal=temporal,
                                         window=None if unwindowed else metric.window, stack=stack + (name,), cohort=cohort,
                                         intraday=intraday, unwindowed=unwindowed, compiler=compiler)
 
@@ -470,7 +475,7 @@ class DuckDBEngine(PopulationStages):
                 if isinstance(node, exp.Column):
                     if node.table:
                         raise ValueError("Derived metric references cannot be qualified")
-                    expression = self._ordered_metric(node.name, axis=axis, match=match, temporal=temporal,
+                    expression = self._ordered_metric(node.name, axis=axis, temporal=temporal,
                         window=window, stack=stack + (name,), cohort=cohort, intraday=intraday,
                         unwindowed=unwindowed, compiler=compiler)
                     return exp.Paren(this=sqlglot.parse_one(expression, read="duckdb"))
@@ -478,7 +483,7 @@ class DuckDBEngine(PopulationStages):
             return tree.transform(dependency).sql(dialect="duckdb")
         column = (window.column if window else None) or axis
         if window is not None:
-            referenced = {c.name.lower() for c in self._metric_ast(name).find_all(exp.Column)}
+            referenced = {c.name.lower() for c in self._metric_ast(name, allow_exclusions=True).find_all(exp.Column)}
             if referenced.intersection(self._post_names) or column.lower() in self._post_names:
                 raise ValueError('Post-filter columns cannot be rolling inputs (including indirect metric dependencies)')
         c = self._column(column)
@@ -492,10 +497,12 @@ class DuckDBEngine(PopulationStages):
             elif not self._numeric_column(column):
                 raise ValueError(f'Numeric windows require a numeric column: {column}')
             return compiler.value(name, window)
+        match = ' AND '.join(f'r.{g} IS NOT DISTINCT FROM grid.{g}'
+                             for g in compiler.groups_for(metric)) or 'TRUE'
         observed = f'epoch_ns(CAST(r.{c} AS TIMESTAMP_NS))' if temporal else f'r.{c}'
         condition = (f'{observed} BETWEEN grid.__de_low_ns AND grid.__de_endpoint_ns' if temporal
                      else f'{observed}=grid.__de_endpoint')
-        expression = f'(SELECT {self._metric(name)} FROM raw r WHERE {match} AND {condition})'
+        expression = f'(SELECT {self._metric(name, allow_exclusions=True)} FROM raw r WHERE {match} AND {condition})'
         if temporal:
             observed_rows = f'EXISTS (SELECT 1 FROM raw r WHERE {match} AND {condition})'
             expression = f'CASE WHEN {observed_rows} THEN {expression} END'
@@ -547,10 +554,9 @@ class DuckDBEngine(PopulationStages):
         display, display_params = self._where(bounds)
         params += display_params
         dimensions = ", ".join(groups)
-        match = " AND ".join(f"r.{g} IS NOT DISTINCT FROM grid.{g}" for g in groups) or "TRUE"
         from .rolling import RollingCompiler
         compiler = RollingCompiler(self, spec.x, groups, bounds, False)
-        values = [f"{self._fill_metric(n, self._ordered_metric(n, axis=spec.x, match=match, temporal=False, cohort=bounds, compiler=compiler))} AS {quote(n)}" for n in spec.metrics]
+        values = [f"{self._fill_metric(n, self._ordered_metric(n, axis=spec.x, temporal=False, cohort=bounds, compiler=compiler))} AS {quote(n)}" for n in spec.metrics]
         rolling_ctes = compiler.ctes()
         prefix = dimensions + ", " if groups else ""
         sql = f"""WITH raw AS (SELECT * FROM {self._report_source} WHERE {where}),
@@ -671,12 +677,11 @@ class DuckDBEngine(PopulationStages):
         dimension_source = (self._history_source if self._history_source and
                             all(g in self._upfront_columns for g in spec.group_by) else 'raw')
         dimension_cte = f', dimensions AS (SELECT DISTINCT {dimensions} FROM {dimension_source})' if groups else ''
-        match = ' AND '.join(f'r.{g} IS NOT DISTINCT FROM grid.{g}' for g in groups) or 'TRUE'
         from .rolling import RollingCompiler
         compiler = RollingCompiler(self, axis, groups, cohort, True)
         outputs = []
         for name in spec.metrics:
-            expression = self._ordered_metric(name, axis=axis, match=match, temporal=True, cohort=cohort,
+            expression = self._ordered_metric(name, axis=axis, temporal=True, cohort=cohort,
                 intraday=spec.grain in ('second', 'minute', 'hourly'), unwindowed=unwindowed, compiler=compiler)
             outputs.append(f'{self._fill_metric(name, expression, temporal=True, unwindowed=unwindowed)} AS {quote(name)}')
         rolling_ctes = compiler.ctes()
@@ -782,10 +787,17 @@ class DuckDBEngine(PopulationStages):
                     where += f' AND epoch_ns(CAST({quote(axis)} AS TIMESTAMP_NS)) BETWEEN ? AND ?'
                     params.extend((low, high))
                 groups = [self._column(g) for g in spec.group_by]
-                outputs = [f'{self._metric(name, fill=True, unwindowed=True)} AS {quote(name)}' for name in spec.metrics]
-                sql = f"SELECT {', '.join(groups + outputs)} FROM {self._report_source} WHERE {where}"
+                sql = self._grouped_select(
+                    f'WITH __de_input AS (SELECT * FROM {self._report_source} WHERE {where})',
+                    '__de_input', dict(zip(spec.group_by, ((group,) for group in groups))),
+                    spec.metrics, unwindowed=True)
+                if sql is None:
+                    outputs = [f'{self._metric(name, fill=True, unwindowed=True)} AS {quote(name)}' for name in spec.metrics]
+                    sql = f"SELECT {', '.join(groups + outputs)} FROM {self._report_source} WHERE {where}"
+                    if groups:
+                        sql += ' GROUP BY ' + ', '.join(groups)
                 if groups:
-                    sql += f" GROUP BY {', '.join(groups)} ORDER BY {', '.join(groups)}"
+                    sql += ' ORDER BY ' + ', '.join(groups)
                 sql, params = self._bind(sql, params)
                 return self._connection.sql(sql, params=params).pl()
             return self._cached(key, compute)
@@ -1202,13 +1214,23 @@ class DuckDBEngine(PopulationStages):
                 where, params = self._where(filters)
                 for mapping in mappings:
                     params.extend(mapping[1])
-                outputs = ', '.join(f'{self._metric(name, fill=True)} AS {quote(name)}' for name in names)
                 allowed = [f'__de_{axis} != {mapping[3]}' for axis, mapping in zip(('x', 'y'), mappings)
                            if mapping[3] == -1 or (not show_other and mapping[3] is not None)]
-                sql = f'''WITH raw AS (SELECT * FROM {self._report_source} WHERE {where}),
-                    mapped AS (SELECT *, {mappings[0][0]} AS __de_x, {mappings[1][0]} AS __de_y FROM raw)
-                    SELECT __de_x AS x_order, __de_y AS y_order, {outputs} FROM mapped
-                    WHERE {' AND '.join(allowed) or 'TRUE'} GROUP BY __de_x, __de_y ORDER BY __de_y, __de_x'''
+                in_bins = [f'__de_{axis} != -1' for axis, mapping in zip(('x', 'y'), mappings)
+                           if mapping[3] == -1]
+                prefix = f'''WITH raw AS (SELECT * FROM {self._report_source} WHERE {where}),
+                    mapped AS (SELECT *, {mappings[0][0]} AS __de_x, {mappings[1][0]} AS __de_y FROM raw)'''
+                mixed = self._grouped_select(
+                    prefix + f", cells AS (SELECT * FROM mapped WHERE {' AND '.join(in_bins) or 'TRUE'})",
+                    'cells', {x: ('__de_x',), y: ('__de_y',)}, names)
+                if mixed is None:
+                    outputs = ', '.join(f'{self._metric(name, fill=True)} AS {quote(name)}' for name in names)
+                    source, group = 'mapped', ' GROUP BY __de_x, __de_y'
+                else:
+                    outputs = ', '.join(quote(name) for name in names)
+                    prefix, source, group = '', f'({mixed})', ''
+                sql = f'''{prefix} SELECT __de_x AS x_order, __de_y AS y_order, {outputs} FROM {source}
+                    WHERE {' AND '.join(allowed) or 'TRUE'}{group} ORDER BY __de_y, __de_x'''
                 sql, params = self._bind(sql, params)
                 frame = self._connection.sql(sql, params=params).pl()
                 import polars as pl

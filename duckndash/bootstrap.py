@@ -143,12 +143,18 @@ class _Compiler:
         self.terms = []
         self.expressions = {}
         self._term_indices = {}
+        self.term_grains = []
+        self.grains = [spec.group_by]
+        self.coarse_groups = {}
+        self.grain = 0
 
     def term(self, sql):
-        if sql not in self._term_indices:
-            self._term_indices[sql] = len(self.terms)
+        key = (self.grain, sql)
+        if key not in self._term_indices:
+            self._term_indices[key] = len(self.terms)
             self.terms.append(sql)
-        return f'"__bb_t{self._term_indices[sql]}"'
+            self.term_grains.append(self.grain)
+        return f'"__bb_t{self._term_indices[key]}"'
 
     def aggregate(self, node):
         filtered = isinstance(node, exp.Filter)
@@ -174,27 +180,40 @@ class _Compiler:
         return f'(CASE WHEN {valid} > 0 THEN {total} ELSE NULL END)'
 
     def compile(self):
+        references = {}
+
+        def reference(name, metric):
+            if name in references:
+                return references[name].copy()
+            groups = tuple(group for group in self.spec.group_by
+                           if group not in metric.exclude_group_by)
+            if groups not in self.grains:
+                self.grains.append(groups)
+            self.grain = self.grains.index(groups)
+            tree = self.engine._metric_ast(name, allow_exclusions=True)
+            if tree.find(exp.Select, exp.Window):
+                raise ValueError('Subqueries and windows are unsupported')
+
+            def visit(node):
+                if isinstance(node, (exp.Filter, exp.AggFunc)):
+                    replacement = sqlglot.parse_one(self.aggregate(node), read='duckdb')
+                    for column in replacement.find_all(exp.Column):
+                        column.meta['bootstrap_term'] = True
+                    return replacement
+                return node
+
+            transformed = tree.transform(visit)
+            if any(not c.meta.get('bootstrap_term') for c in transformed.find_all(exp.Column)):
+                raise ValueError('Source columns must occur inside supported aggregates')
+            references[name] = transformed
+            return transformed
+
         for name in self.spec.metrics:
             if isinstance(self.engine.metrics.get(name), RollingMetric):
                 raise ValueError(f'Bootstrap metric {name}: rolling metrics are unsupported')
             try:
-                tree = self.engine._metric_ast(name)
-                if tree.find(exp.Select, exp.Window):
-                    raise ValueError('Subqueries and windows are unsupported')
-
-                def visit(node):
-                    if isinstance(node, (exp.Filter, exp.AggFunc)):
-                        replacement = sqlglot.parse_one(self.aggregate(node), read='duckdb')
-                        for column in replacement.find_all(exp.Column):
-                            column.meta['bootstrap_term'] = True
-                        return replacement
-                    return node
-
-                transformed = tree.transform(visit)
-                # Source columns outside aggregates have no per-draw interpretation.
-                if any(not c.meta.get('bootstrap_term') for c in transformed.find_all(exp.Column)):
-                    raise ValueError('Source columns must occur inside supported aggregates')
-                self.expressions[name] = transformed.sql(dialect='duckdb')
+                tree = self.engine._metric_ast(name, base_reference=reference)
+                self.expressions[name] = tree.sql(dialect='duckdb')
             except (ValueError, sqlglot.errors.ParseError) as error:
                 raise ValueError(f'Bootstrap metric {name}: {error}') from error
         return self
@@ -204,28 +223,47 @@ def _prepare(engine, spec, filters):
     engine._set_scopes(filters)
     compiler = _Compiler(engine, spec).compile()
     groups = [engine._column(c) for c in spec.group_by]
-    units = [engine._column(c) for c in spec.unit] if spec.unit else ['__de_bb_unit']
+    unit_values = [engine._column(c) for c in spec.unit] if spec.unit else ['row_number() OVER ()']
+    units = [f'__de_bb_unit_{index}' for index in range(len(unit_values))]
     where, params = engine._where(filters)
-    extra = '' if spec.unit else ', row_number() OVER () AS __de_bb_unit'
-    base = f'SELECT *{extra} FROM {engine._report_source} WHERE {where}'
+    unit_columns = ', '.join(f'{value} AS {alias}' for value, alias in zip(unit_values, units))
+    base = f'SELECT *, {unit_columns} FROM {engine._report_source} WHERE {where}'
     if spec.unit:
         invalid = ' OR '.join(f'{u} IS NULL' for u in units)
         sql, bound = engine._bind(f'SELECT count(*) FROM ({base}) WHERE {invalid}', params)
         if engine._connection.sql(sql, params=bound).fetchall()[0][0]:
             raise ValueError('Bootstrap sampling-unit identifiers cannot be null')
-    keys = list(dict.fromkeys(units + groups))
-    terms = [f'CAST(({term}) AS DOUBLE) AS __bb_t{i}' for i, term in enumerate(compiler.terms)]
-    order = ', '.join(groups) or '1'
-    ctes = (f'WITH base AS ({base}), units AS (SELECT {", ".join(keys + terms)} '
-            f'FROM base GROUP BY {", ".join(keys)}), identified AS '
+    grain_column = '__de_bb_grain'
+    populations = []
+    for index, retained in enumerate(compiler.grains):
+        keys = [engine._column(column) for column in retained]
+        dimensions = [group if group in keys else f'NULL AS {group}' for group in groups]
+        terms = [f'CAST(({term if grain == index else "0"}) AS DOUBLE) AS __bb_t{i}'
+                 for i, (term, grain) in enumerate(zip(compiler.terms, compiler.term_grains))]
+        columns = units + dimensions + [f'{index} AS {grain_column}'] + terms
+        populations.append(f'SELECT {", ".join(columns)} FROM base GROUP BY {", ".join(units + keys)}')
+    order = ', '.join([grain_column, *groups])
+    ctes = (f'WITH base AS ({base}), units AS ({" UNION ALL ".join(populations)}), identified AS '
             f'(SELECT *, dense_rank() OVER (ORDER BY {order}) - 1 AS __bb_group FROM units) ')
-    sql, bound = engine._bind(ctes + f'SELECT DISTINCT __bb_group{(", " + ", ".join(groups)) if groups else ""} '
+    columns = ', '.join(['__bb_group', grain_column, *groups])
+    sql, bound = engine._bind(ctes + f'SELECT DISTINCT {columns} '
                              'FROM identified ORDER BY __bb_group', params)
     group_frame = engine._connection.sql(sql, params=bound).pl()
     # Empty overall queries still expose the ordinary empty-population aggregates.
     if group_frame.is_empty() and not groups:
-        group_frame = pl.DataFrame({'__bb_group': [0]})
+        group_frame = pl.DataFrame({'__bb_group': [0], grain_column: [0]})
+    full = group_frame.filter(pl.col(grain_column) == 0) if compiler.grains[1:] else group_frame
+    for index, retained in enumerate(compiler.grains[1:], start=1):
+        coarse = group_frame.filter(pl.col(grain_column) == index)
+        if retained:
+            targets = full.join(coarse.select(*retained, pl.col('__bb_group').alias('__de_bb_target')),
+                                on=list(retained), nulls_equal=True, maintain_order='left')['__de_bb_target']
+            compiler.coarse_groups[index] = targets.to_list()
+        elif full.height:
+            compiler.coarse_groups[index] = [coarse['__bb_group'][0]] * full.height
     values = ', '.join(f'__bb_t{i}' for i in range(len(compiler.terms)))
+    # Keep contributions at every grain in the same unit signature so each
+    # bootstrap draw supplies the same unit weight to all of that unit's groups.
     signature = f'list(struct_pack(g := __bb_group, v := [{values}]::DOUBLE[]) ORDER BY __bb_group)'
     sql = ctes + f', signatures AS (SELECT {signature} AS signature FROM identified GROUP BY {", ".join(units)}) '
     if spec.compression == 'exact':
@@ -262,12 +300,27 @@ def _evaluate(engine, compiler, group_frame, counts, matrices, sizes, weights, s
     from .engine import quote
     frames = []
     batch = len(weights)
-    for group, (indices, matrix, dense) in enumerate(matrices):
+
+    def normalized_terms(group):
+        indices, matrix, dense = matrices[group]
         selected = weights[:, indices]
         denominator = selected.sum(axis=1)
         terms = weights @ matrix if dense else selected @ matrix
         scale = np.divide(sizes[group], denominator, out=np.zeros(batch), where=denominator != 0)
         terms *= scale[:, None]
+        return terms
+
+    coarse_terms = {}
+    full_count = group_frame.filter(pl.col('__de_bb_grain') == 0).height
+    for group in range(full_count):
+        terms = normalized_terms(group)
+        for grain, targets in compiler.coarse_groups.items():
+            target = targets[group]
+            if target not in coarse_terms:
+                coarse_terms[target] = normalized_terms(target)
+            for index, term_grain in enumerate(compiler.term_grains):
+                if term_grain == grain:
+                    terms[:, index] = coarse_terms[target][:, index]
         data = {f'__bb_t{i}': terms[:, i] for i in range(len(compiler.terms))}
         data['draw'] = np.arange(start, start+batch, dtype=np.int64)
         frame = pl.DataFrame(data)
@@ -318,7 +371,8 @@ def bootstrap(engine, spec, filters):
             weights = rng.gamma(shape=counts, scale=1., size=(size, len(counts)))
             frames.append(_evaluate(engine, compiler, groups, counts, matrices, sizes, weights, start))
         draws = pl.concat(frames).sort('draw', *spec.group_by)
-        diagnostics = dict(sampling_units=int(counts.sum()), group_count=groups.height,
+        diagnostics = dict(sampling_units=int(counts.sum()),
+                           group_count=groups.filter(pl.col('__de_bb_grain') == 0).height,
                            unique_contribution_vectors=len(counts),
                            compression_ratio=float(counts.sum()/len(counts)) if len(counts) else 1.,
                            batch_size=batch_size,
