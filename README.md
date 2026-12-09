@@ -4,6 +4,9 @@ Code-first analytical dashboards powered by DuckDB.
 
 A code-first dashboard library: Parquet → DuckDB → Polars results → Plotly graph_objects → Streamlit.
 
+**[Build a dashboard with DuckNDash](docs/authoring.md)** for runnable recipes,
+component selection, and guidance on filters and metrics.
+
 ## First dashboard
 
 In a new project, install DuckNDash from a GitHub Release. Use the wheel URL
@@ -15,47 +18,11 @@ uv python pin 3.12
 uv add "<GitHub Release wheel URL>"
 ```
 
-Save this as `dashboard.py`. It creates a demo Parquet file on first run.
+Copy the [bundled quickstart](duckndash/quickstart.py) to your new project. It
+creates a demo Parquet file next to the script on first run.
 
-```python
-from datetime import date
-from pathlib import Path
-
-import polars as pl
-
-import duckndash as dnd
-
-
-def build_dashboard():
-    path = Path(__file__).with_name("demo_quotes.parquet")
-    if not path.exists():
-        pl.DataFrame({
-            "day": [date(2026, 1, 1), date(2026, 1, 1), date(2026, 1, 2)],
-            "channel": ["Direct", "Partner", "Direct"],
-            "sold": [1, 1, 0],
-        }).write_parquet(path)
-
-    dataset = dnd.Dataset(str(path))
-    metrics = (
-        dnd.Metric("quotes", "COUNT(*)", "Quotes", ",.0f"),
-        dnd.Metric("sales", "SUM(sold)", "Sales", ",.0f"),
-    )
-    quote_count = dnd.KPICard("Quote count", "quotes")
-    sales_count = dnd.KPICard("Sales count", "sales")
-    trend = dnd.TimeSeriesPlot("Quotes by day", x="day", y="quotes", grain="daily")
-
-    return dnd.Dashboard(
-        "Trading", dataset, metrics,
-        filters=dnd.FilterGroup("channel", dnd.Filter("channel"), title="Channel"),
-        layout=(
-            dnd.Row(quote_count, sales_count),
-            dnd.Markdown("Each row in the source represents one quote."),
-            trend,
-        ),
-    )
-
-
-dnd.run(build_dashboard)
+```sh
+uv run python -c 'from importlib.resources import files; print(files("duckndash").joinpath("quickstart.py").read_text(encoding="utf-8"), end="")' > dashboard.py
 ```
 
 ```sh
@@ -80,9 +47,6 @@ The bundled demo contains synthetic daily pricing data. Regenerate it with `uv r
 See **[the v1 class and usage guide](docs/dashboard-engine.md)** for complete examples, filter behaviour, time semantics, bins and extension points. The example app in [main.py](main.py) uses XY, time-series, one-way, bar, histogram and box plots, independent filter groups and applied control groups.
 
 For current project status, accepted decisions and remaining work, read [the handoff](docs/HANDOFF.md).
-
-Start new dashboards with the [authoring manual](docs/authoring.md), including
-column stages, metric helpers and the four runnable battle-test starters.
 
 See the [future roadmap](docs/ROADMAP.md) for longer-term priorities. The initial
 authoring manual now helps coding agents turn an author's specification into a
@@ -127,6 +91,10 @@ Upload the resulting wheel and source distribution from `dist/` to the GitHub
 Release whose tag matches the package version. To install from source, use
 `uv add "git+<public repository URL>" --tag <release tag>`. A Git install fetches
 repository source, while the release wheel downloads only the built library.
+
+Before building a release, check that the `Documentation` URL in
+`pyproject.toml` and the package docstring point to the same published revision
+of the authoring guide. The wheel includes the quickstart for offline use.
 
 ## Current limits
 

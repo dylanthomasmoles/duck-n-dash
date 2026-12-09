@@ -24,16 +24,25 @@ jobs:
           require-checksums: true
       - run: uv python install "$UV_PYTHON"
       - run: uv run --locked --group dashboard --group generation python -m unittest discover -s tests
-      - name: Run the README quickstart from the installed wheel
+      - name: Discover the guide and run the quickstart from the installed wheel
         shell: bash
         run: |
           uv build --no-sources --wheel
           wheel=$(realpath dist/*.whl)
           scratch=$(mktemp -d)
-          awk '/^```python$/ { example=1; next } example && /^```$/ { exit } example' README.md > "$scratch/dashboard.py"
           cd "$scratch"
           uv run --no-project --with "$wheel" python - <<'PY'
+          from importlib.metadata import metadata
+          from importlib.resources import files
+          from pathlib import Path
+
+          import duckndash
           from streamlit.testing.v1 import AppTest
+
+          urls = dict(entry.split(", ", 1) for entry in metadata("duckndash").get_all("Project-URL"))
+          assert urls["Documentation"] in duckndash.__doc__
+          quickstart = files("duckndash").joinpath("quickstart.py").read_bytes()
+          Path("dashboard.py").write_bytes(quickstart)
 
           app = AppTest.from_file("dashboard.py", default_timeout=30).run()
           assert not app.exception and not app.error
