@@ -66,7 +66,11 @@ class RollingCompiler:
                     FROM {grid} LEFT JOIN {relation}_extent e ON {extent_match},
                     LATERAL generate_series(date_trunc('{unit}', {_time_sql(low)}),
                         date_trunc('{unit}', {_time_sql('grid.__de_endpoint_ns')}), INTERVAL '1 {unit}') buckets(k))''')
-                membership = f'{observed} BETWEEN p.__de_roll_lo AND p.__de_roll_hi'
+                # Match by the input bucket first so DuckDB can hash the join.
+                # The exact bounds still determine membership in clipped buckets.
+                bucket = f"CAST(date_trunc('{unit}', {_time_sql(observed)}) AS TIMESTAMP_NS)"
+                membership = (f'{bucket} = p.__de_roll_key '
+                              f'AND {observed} BETWEEN p.__de_roll_lo AND p.__de_roll_hi')
             else:
                 coord_match = ' AND '.join(f'r.{g} IS NOT DISTINCT FROM grid.{g}' for g in groups) or 'TRUE'
                 statements.append(f'''{relation}_periods AS (SELECT DISTINCT grid.*, r.{column} AS __de_roll_key,
