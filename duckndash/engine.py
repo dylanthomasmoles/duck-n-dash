@@ -453,7 +453,7 @@ class DuckDBEngine(PopulationStages):
         return condition
 
     def _ordered_metric(self, name, *, axis, temporal, window=None, stack=(), cohort=(), intraday=False,
-                        unwindowed=False, compiler=None):
+                        unwindowed=False, compiler=None, base_reference=None):
         if name not in self.metrics:
             raise ValueError(f"Unknown metric: {name}")
         if name in stack:
@@ -464,7 +464,8 @@ class DuckDBEngine(PopulationStages):
                 raise ValueError("Rolling a rolling metric is not supported")
             expression = self._ordered_metric(metric.metric, axis=axis, temporal=temporal,
                                         window=None if unwindowed else metric.window, stack=stack + (name,), cohort=cohort,
-                                        intraday=intraday, unwindowed=unwindowed, compiler=compiler)
+                                        intraday=intraday, unwindowed=unwindowed, compiler=compiler,
+                                        base_reference=base_reference)
 
             return expression
         if isinstance(metric, DerivedMetric):
@@ -477,7 +478,7 @@ class DuckDBEngine(PopulationStages):
                         raise ValueError("Derived metric references cannot be qualified")
                     expression = self._ordered_metric(node.name, axis=axis, temporal=temporal,
                         window=window, stack=stack + (name,), cohort=cohort, intraday=intraday,
-                        unwindowed=unwindowed, compiler=compiler)
+                        unwindowed=unwindowed, compiler=compiler, base_reference=base_reference)
                     return exp.Paren(this=sqlglot.parse_one(expression, read="duckdb"))
                 return node
             return tree.transform(dependency).sql(dialect="duckdb")
@@ -497,6 +498,10 @@ class DuckDBEngine(PopulationStages):
             elif not self._numeric_column(column):
                 raise ValueError(f'Numeric windows require a numeric column: {column}')
             return compiler.value(name, window)
+        if base_reference is not None:
+            reference = base_reference(name, metric)
+            if reference is not None:
+                return reference
         match = ' AND '.join(f'r.{g} IS NOT DISTINCT FROM grid.{g}'
                              for g in compiler.groups_for(metric)) or 'TRUE'
         observed = f'epoch_ns(CAST(r.{c} AS TIMESTAMP_NS))' if temporal else f'r.{c}'
@@ -654,6 +659,26 @@ class DuckDBEngine(PopulationStages):
             self._refresh()
             return self._effective_time_bounds(spec)
 
+    @staticmethod
+    def _calendar_aggregates(unit, grains):
+        if not grains:
+            return [], []
+        bucket = f"CAST(date_trunc('{unit}', {_time_sql('r.__de_ns')}) AS TIMESTAMP_NS)"
+        ctes = [f'''__de_reporting_rows AS (
+            SELECT r.* FROM raw r CROSS JOIN bounds b WHERE r.__de_ns BETWEEN b.lo AND b.hi
+        )''']
+        joins = []
+        for groups, (relation, aggregates) in grains.items():
+            keys = [f'{bucket} AS __de_bucket', *(f'r.{g}' for g in groups)]
+            values = [f'{expression} AS {alias}' for alias, expression in aggregates.items()]
+            positions = ', '.join(str(position) for position in range(1, len(keys) + 1))
+            ctes.append(f'{relation} AS (SELECT {", ".join(keys + values)} '
+                        f'FROM __de_reporting_rows r GROUP BY {positions})')
+            match = [f'{relation}.__de_bucket = grid.__de_period']
+            match.extend(f'{relation}.{g} IS NOT DISTINCT FROM grid.{g}' for g in groups)
+            joins.append(f'LEFT JOIN {relation} ON {" AND ".join(match)}')
+        return ctes, joins
+
     def _compile_time(self, spec, *, unwindowed=False):
         axis, remaining, cohort, low, high = self._time_reporting(spec)
         if axis in spec.group_by:
@@ -679,14 +704,35 @@ class DuckDBEngine(PopulationStages):
         dimension_cte = f', dimensions AS (SELECT DISTINCT {dimensions} FROM {dimension_source})' if groups else ''
         from .rolling import RollingCompiler
         compiler = RollingCompiler(self, axis, groups, cohort, True)
+        grains, references = {}, {}
+
+        def base_reference(name, metric):
+            if name not in references:
+                tree = self._metric_ast(name, allow_exclusions=True)
+                # Keep scalar subqueries for authored expressions that need
+                # the original binding context.
+                if not tree.find(exp.AggFunc) or tree.find(exp.Query, exp.Window):
+                    references[name] = None
+                else:
+                    keys = compiler.groups_for(metric)
+                    relation, aggregates = grains.setdefault(keys, (f'__de_calendar_{len(grains)}', {}))
+                    alias = f'__de_value_{len(aggregates)}'
+                    aggregates[alias] = tree.sql(dialect='duckdb')
+                    references[name] = f'{relation}.{alias}'
+            return references[name]
+
         outputs = []
         for name in spec.metrics:
             expression = self._ordered_metric(name, axis=axis, temporal=True, cohort=cohort,
-                intraday=spec.grain in ('second', 'minute', 'hourly'), unwindowed=unwindowed, compiler=compiler)
+                intraday=spec.grain in ('second', 'minute', 'hourly'), unwindowed=unwindowed,
+                compiler=compiler, base_reference=base_reference)
             outputs.append(f'{self._fill_metric(name, expression, temporal=True, unwindowed=unwindowed)} AS {quote(name)}')
-        rolling_ctes = compiler.ctes()
+        ctes, joins = self._calendar_aggregates(unit, grains)
+        if rolling_ctes := compiler.ctes():
+            ctes.append(rolling_ctes)
         activity_match = ' AND '.join(f'a.{g} IS NOT DISTINCT FROM d.{g}' for g in groups) or 'TRUE'
-        axis_expression = 'CAST(__de_period AS DATE)' if self._columns[axis] == 'DATE' else 'CAST(__de_period AS TIMESTAMP_NS)'
+        axis_type = 'DATE' if self._columns[axis] == 'DATE' else 'TIMESTAMP_NS'
+        selected = [f'CAST(grid.__de_period AS {axis_type}) AS {quote(axis)}', *(f'grid.{g}' for g in groups), *outputs]
         sql = f"""WITH raw AS (SELECT *, epoch_ns(CAST({quote(axis)} AS TIMESTAMP_NS)) AS __de_ns FROM {self._report_source} WHERE {where}),
             bounds AS (SELECT {low_sql} AS lo, {high_sql} AS hi FROM raw HAVING count(*) >= 0)
             {dimension_cte}, activity AS (
@@ -705,8 +751,9 @@ class DuckDBEngine(PopulationStages):
                     least(epoch_ns(CAST(__de_period + INTERVAL '1 {unit}' AS TIMESTAMP_NS))-1, hi) AS __de_endpoint_ns
                 FROM periods {'CROSS JOIN dimensions d' if groups else ''}
                 LEFT JOIN activity a ON {activity_match}
-            ) {',' + rolling_ctes if rolling_ctes else ''} SELECT {axis_expression} AS {quote(axis)}, {prefix}{', '.join(outputs)} FROM grid
-            ORDER BY {', '.join([quote(axis)] + groups)}"""
+            ) {', ' + ', '.join(ctes) if ctes else ''}
+            SELECT {', '.join(selected)} FROM grid {' '.join(joins)}
+            ORDER BY {', '.join(['grid.__de_period', *(f'grid.{g}' for g in groups)])}"""
         return sql, params
 
     @population_query

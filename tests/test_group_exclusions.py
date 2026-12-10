@@ -90,6 +90,37 @@ class GroupExclusionTests(unittest.TestCase):
             overall = engine.time_series_averages(spec)
             self.assertEqual(overall.select("share", "daily_share").rows(), [(.5, .5), (.75, .75)])
 
+    def test_calendar_reuses_scoped_dependencies_at_their_retained_grain(self):
+        first, gap, last = (date(2025, 1, day) for day in (1, 2, 3))
+        frame = pl.DataFrame({
+            "day": [first, first, last, last],
+            "insurer": [None, "A", None, "A"],
+            "region": ["North", "North", "North", "North"],
+            "screen": [1, 1, 2, 3],
+        })
+        metrics = (
+            dnd.metrics.CountDistinct("screens", "screen"),
+            dnd.metrics.CountDistinct("market", "screen", scope="selected",
+                                      exclude_group_by=("insurer",)),
+            dnd.DerivedMetric("share", "screens / NULLIF(market, 0)"),
+            dnd.DerivedMetric("percent", "100 * share"),
+        )
+        spec = dnd.QuerySpec(("screens", "market", "share", "percent"), x="day", grain="daily",
+                             group_by=("region", "insurer"),
+                             filters=(dnd.Predicate("insurer", "eq", "A", scope="selected"),))
+        with dnd.DuckDBEngine.from_frame(frame, metrics) as engine:
+            self.assertEqual(engine.query(spec).rows(), [
+                (first, "North", "A", 1, 1, 1., 100.),
+                (first, "North", None, 1, 1, 1., 100.),
+                (gap, "North", "A", None, None, None, None),
+                (gap, "North", None, None, None, None, None),
+                (last, "North", "A", 1, 1, 1., 100.),
+                (last, "North", None, 1, 1, 1., 100.),
+            ])
+            sql = engine.explain(spec)["sql"].upper()
+            self.assertEqual(sql.count('COUNT(DISTINCT'), 2)
+            self.assertEqual(sql.count('FILTER(WHERE'), 1)
+
     def test_bootstrap_reuses_weights_across_grains(self):
         a, b = dnd.Metric("sales", "SUM(sales)"), dnd.Metric(
             "market_sales", "SUM(sales)", exclude_group_by=("insurer",))
