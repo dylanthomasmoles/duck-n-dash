@@ -85,9 +85,28 @@ class RollingCompiler:
                     allowed = 'TRUE' if not self.temporal or metric.fill == 'all' else 'p.__de_roll_input_active'
                     raw = f'CASE WHEN {allowed} THEN coalesce(({raw}), {float(metric.null_value)!r}) ELSE ({raw}) END'
                 values.append(f'{raw} AS {quote(name)}')
-            statements.append(f'''{relation}_values AS (SELECT {prefix}p.{endpoint}, p.__de_roll_key,
-                {', '.join(values)} FROM {relation}_periods p LEFT JOIN {source} r
-                ON {match} AND {membership} GROUP BY {prefix}p.{endpoint}, p.__de_roll_key, p.__de_roll_input_active)''')
+            if self.temporal:
+                # Adjacent reporting endpoints share complete input buckets.
+                # Include the clipped bounds in the key for partial buckets.
+                keys = (*groups, '__de_roll_key', '__de_roll_lo', '__de_roll_hi', '__de_roll_input_active')
+                coordinates = ', '.join(keys)
+                qualified = ', '.join(f'p.{key}' for key in keys)
+                statements.append(f'''{relation}_buckets AS (
+                    SELECT {qualified}, {', '.join(values)}
+                    FROM (SELECT DISTINCT {coordinates} FROM {relation}_periods) p
+                    LEFT JOIN {source} r ON {match} AND {membership}
+                    GROUP BY {qualified}
+                )''')
+                bucket_match = ' AND '.join(f'p.{key} IS NOT DISTINCT FROM b.{key}' for key in keys)
+                bucket_values = ', '.join(f'b.{quote(name)}' for name in names)
+                statements.append(f'''{relation}_values AS (
+                    SELECT {prefix}p.{endpoint}, p.__de_roll_key, {bucket_values}
+                    FROM {relation}_periods p JOIN {relation}_buckets b ON {bucket_match}
+                )''')
+            else:
+                statements.append(f'''{relation}_values AS (SELECT {prefix}p.{endpoint}, p.__de_roll_key,
+                    {', '.join(values)} FROM {relation}_periods p LEFT JOIN {source} r
+                    ON {match} AND {membership} GROUP BY {prefix}p.{endpoint}, p.__de_roll_key, p.__de_roll_input_active)''')
             partition = ', '.join((*groups, endpoint))
             averages = ', '.join(f'AVG({quote(n)}) OVER (PARTITION BY {partition} ORDER BY __de_roll_key '
                 f'ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) AS {quote(n)}' for n in names)

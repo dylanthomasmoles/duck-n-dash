@@ -71,6 +71,10 @@ class RollingMeanTests(unittest.TestCase):
             self.assertEqual(f['roll'].to_list(),[5,6,14/3])
             f=e.query(d.QuerySpec(('roll',),grain='daily',start=date(2026,1,13),end=date(2026,1,13), x='day'))
             self.assertEqual(f['roll'][0],3.5)  # completed first week 5, current partial 2
+            # Reuse the completed first week across reporting endpoints while
+            # keeping three different partial values for the current week.
+            daily=e.query(d.QuerySpec(('roll',),grain='daily',start=date(2026,1,12),end=date(2026,1,14), x='day'))
+            self.assertEqual(daily['roll'].to_list(),[3.,3.5,4.])
             filtered=e.query(d.QuerySpec(('roll',),grain='daily',filters=(d.Predicate('day','range',(date(2026,1,13),date(2026,1,13))),), x='day'))
             self.assertEqual(filtered['roll'][0],3.5)
 
