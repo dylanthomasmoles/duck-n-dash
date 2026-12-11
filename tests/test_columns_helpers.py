@@ -76,9 +76,10 @@ class ColumnTests(unittest.TestCase):
             scoped=replace(q,metrics=('rank_mean',),filters=(d.Predicate('insurer','eq','A',scope='competitor'),))
             self.assertEqual(e.query(scoped)['rank_mean'][0],2.)
             self.assertEqual(e.time_series_averages(scoped)['rank_mean'][0],2.)
-            # A reporting-column predicate and explicit bounds have identical stages.
             predicate=replace(q,start=None,end=None,filters=(d.Predicate('day','range',(date(2026,1,2),date(2026,1,2))),))
-            assert_frame_equal(e.query(q),e.query(predicate))
+            row=e.query(predicate).row(0,named=True)
+            self.assertEqual(row['rolling'],70.)
+            self.assertEqual(row['relative_mean'],1.)
 
     def test_all_aggregate_and_distribution_paths_consume_stages(self):
         filters=(d.Predicate('tier','eq',2),)

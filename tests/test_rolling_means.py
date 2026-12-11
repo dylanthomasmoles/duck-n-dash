@@ -76,7 +76,17 @@ class RollingMeanTests(unittest.TestCase):
             daily=e.query(d.QuerySpec(('roll',),grain='daily',start=date(2026,1,12),end=date(2026,1,14), x='day'))
             self.assertEqual(daily['roll'].to_list(),[3.,3.5,4.])
             filtered=e.query(d.QuerySpec(('roll',),grain='daily',filters=(d.Predicate('day','range',(date(2026,1,13),date(2026,1,13))),), x='day'))
-            self.assertEqual(filtered['roll'][0],3.5)
+            self.assertEqual(filtered['roll'][0],1.)
+
+    def test_datetime_filter_clips_rolling_inputs_before_daily_aggregation(self):
+        origin=datetime(2026,1,1)
+        pl.DataFrame({'ts':[origin+timedelta(hours=h) for h in (8, 32, 38, 62, 68)],
+                      'v':[100, 100, 4, 8, 100]}).write_parquet(self.path)
+        metrics=(d.Metric('v','SUM(v)'),d.RollingMetric('v',d.CalendarWindow(periods=7),name='roll'))
+        filters=(d.Predicate('ts','range',(origin+timedelta(hours=36), origin+timedelta(hours=63))),)
+        with d.DuckDBEngine(d.Dataset(str(self.path)),metrics) as e:
+            frame=e.query(d.QuerySpec(('v','roll'),x='ts',grain='daily',filters=filters))
+            self.assertEqual(frame.select('v','roll').rows(),[(4,4.),(8,6.)])
 
     def test_numeric_coordinates_are_aggregated_before_averaging(self):
         pl.DataFrame({'x':[0,0,2,5], 'v':[2.,4.,10.,20.]}).write_parquet(self.path)

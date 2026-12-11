@@ -1,13 +1,13 @@
 """Code-first Streamlit dashboards, powered by DuckDB.
 
 Authoring guide:
-https://github.com/dylanthomasmoles/duck-n-dash-dev/blob/826b2af89b4ec90ed470b59478b94fea85169c48/docs/authoring.md
+https://github.com/dylanthomasmoles/duck-n-dash/blob/826b2af89b4ec90ed470b59478b94fea85169c48/docs/authoring.md
 
 Offline: the installed duckndash/quickstart.py is a complete dashboard.
 Copy it to your project and run it with Streamlit.
 """
 from .models import (
-    BinSpec, CalendarWindow, Column, Control, Dataset, DateAnnotation,
+    BinSpec, CalendarWindow, Column, Control, Dataset, DataView, DateAnnotation,
     DatetimeAnnotation, DerivedMetric, DoubleLiftResult, DurationWindow,
     Metric, NumericWindow, Predicate, QuerySpec, ROCResult, RollingMetric,
 )
@@ -28,7 +28,7 @@ __all__ = [
     "run", "ROCPlot", "ROCResult", "BaseDisplay", "BasePlot", "ScatterPlot",
     "LinePlot", "Column", "metrics", "DateAnnotation", "DatetimeAnnotation",
     "DurationWindow", "DoubleLiftResult", "HeatmapPlot", "DoubleLiftPlot",
-    "DataTable", "ScenarioTable", "KPICard", "Dataset", "Metric", "DerivedMetric",
+    "DataTable", "ScenarioTable", "KPICard", "Dataset", "DataView", "Metric", "DerivedMetric",
     "RollingMetric", "CalendarWindow", "NumericWindow", "Predicate", "QuerySpec",
     "BinSpec", "DuckDBEngine", "BarPlot", "HistogramPlot", "BoxPlot", "PlotGroup",
     "Control", "ControlGroup", "TimeSeriesPlot", "XYPlot", "OneWayPlot", "Filter",

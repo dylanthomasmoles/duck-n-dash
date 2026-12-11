@@ -319,6 +319,22 @@ class QuerySpec:
             raise ValueError("start must precede end")
 
 
+@dataclass(frozen=True)
+class DataView:
+    """A reusable query over the dashboard's master dataset."""
+
+    name: str
+    query: QuerySpec
+
+    def __post_init__(self):
+        if not isinstance(self.name, str) or not self.name.strip():
+            raise ValueError("DataView requires a nonempty name")
+        if not isinstance(self.query, QuerySpec):
+            raise TypeError("DataView requires a QuerySpec")
+        if not self.query.metrics or len(set(self.query.metrics)) != len(self.query.metrics):
+            raise ValueError("DataView requires at least one metric, without duplicates")
+
+
 def reference_modes(value, names):
     """Normalize the public average_lines/modes contract without guessing SQL semantics."""
     from collections.abc import Mapping

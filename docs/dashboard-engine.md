@@ -155,7 +155,7 @@ RollingMetric("quotes", CalendarWindow(column="quote_date"), name="quotes_7d")
 RollingMetric("sales", CalendarWindow(grain="months", column="inception_date"), name="inceptions_3m")
 ```
 
-All date columns may coexist in the dataset; each plot/query explicitly selects its axis. Alternate columns determine window membership, while the plot's x/reporting range determines evaluation dates. Null window dates do not contribute. Shared filters on other columns remain population filters. A shared range filter on the display date axis acts as reporting bounds for same-axis windows (preserving history), and as a quote-cohort constraint for windows on a different date column. Thus a shared quote-date filter still restricts inception-date metrics to those quotes. Explicit QuerySpec start/end are display bounds, not a cohort filter. To plot inception activity without a quote cohort, use inception_date as x or leave quote-date filters unrestricted.
+All date columns may coexist in the dataset; each plot/query explicitly selects its axis. Alternate columns determine window membership, while the plot's x/reporting range determines evaluation dates. Null window dates do not contribute. Shared date filters restrict input rows for all windows. A range filter on the display axis also sets reporting bounds. Explicit QuerySpec start/end set display bounds independently. Rows before the start can supply rolling history if they pass the filters.
 
 The axis is completed at its display grain. Missing periods start as NULL and follow explicit metric replacement policies; there are no daily coverage checks. Undefined ratios remain null unless configured otherwise.
 

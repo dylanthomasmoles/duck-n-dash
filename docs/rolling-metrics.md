@@ -58,9 +58,11 @@ use explicit date-column range predicates, never QuerySpec start/end.
 Display grain remains independent. Each point is evaluated at display-period end,
 capped by the exact reporting endpoint. Historical periods are complete; current
 and other boundary periods contain only observations through that endpoint.
-Partial periods count once without extrapolation. Pre-reporting history remains
-available; future observations cannot enter a point. Alternate window columns
-retain their reporting-axis cohort constraints.
+Partial periods count once without extrapolation. Explicit date filters restrict
+the input rows for all windows, including windows on the reporting axis and
+windows on an alternate date column. Plot or query start/end bounds set the
+display range. Earlier rows that pass the filters can enter the window. Future
+observations cannot enter a point.
 
 Duration windows retain exact `(endpoint-duration, endpoint]` membership. Values
 are aggregated into seconds/minutes/hours according to the DurationWindow unit.

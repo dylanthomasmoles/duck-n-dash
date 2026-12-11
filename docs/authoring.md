@@ -79,9 +79,52 @@ appearance; see the usage guide's separate-process launch commands.
 | Compare paired model predictions | DoubleLiftPlot |
 | Exact binary discrimination / weighted ROC | ROCPlot |
 | Tabular aggregates / plot data | DataTable / DataTable.from_plot |
+| Reuse one query across displays | DataView |
 | Alternatives versus a named base | ScenarioTable |
 | Joint metric uncertainty across groups | BootstrapSpec + BootstrapDisplay with existing plots |
 | Bespoke Plotly or native display | BasePlot / BaseDisplay dataclass subclass |
+
+## Share aggregated data across displays
+
+Pass a `DataView` object to several displays to share its query result.
+Dashboard filters select rows from the master dataset before the view's
+aggregation. Use the dashboard's metric definitions in every view.
+
+```python
+weekly = dnd.DataView(
+    "weekly",
+    dnd.QuerySpec(("quotes", "sales", "conversion"), x="quote_date",
+                  grain="weekly", group_by=("channel",)),
+)
+
+dashboard = dnd.Dashboard(
+    "Trading", dataset, metrics, filters=filters,
+    plots=(
+        dnd.BarPlot.from_view("Weekly sales", weekly, y="sales"),
+        dnd.TimeSeriesPlot.from_view("Weekly conversion", weekly, y="conversion"),
+        dnd.DataTable.from_view("Weekly results", weekly),
+    ),
+)
+```
+
+View-backed displays inherit the query's dimensions. A time series uses a
+calendar view, an XY plot uses a view with an explicit x axis, and a KPI uses
+an ungrouped view with no x axis. A table shows all output columns by default
+and can select metric columns with `metrics=(...)`.
+
+For categorical bars, use a query such as
+`QuerySpec(("quotes", "sales"), x="channel", group_by=("product",))`.
+`BarPlot.from_view("Quotes by channel", channels, y="quotes", max_categories=5, rank_by="sales")`
+keeps the five channels with the highest sum of sales across products. The
+sales column is used for ranking only. Omit `rank_by` to rank by the displayed
+metric, or omit `max_categories` to show every category. Selected categories
+keep their original order. Display constructors without a view use the
+master dataset.
+
+Date filters now restrict the input to existing rolling plots as well. The first
+rolling points after a selected start date can change. To crop the displayed
+range and keep earlier qualifying rolling history, set `start` and `end` on
+the plot or view query.
 
 ## Runnable recipes and source grains
 

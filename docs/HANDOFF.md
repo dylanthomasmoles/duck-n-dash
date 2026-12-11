@@ -1,5 +1,60 @@
 # DuckNDash — project handoff
 
+## DataViews phase 1
+
+Authors can define a `DataView(name, QuerySpec(...))` alongside the displays
+that use it and pass the object directly to `.from_view(...)`. Bar plots, time
+series, XY plots, KPI cards, and tables support this API. The dashboard still
+has one master dataset and one metric registry. A view accepts any valid
+`QuerySpec`, including categorical, calendar, and scalar aggregates. Each
+display validates the shape it needs. See the [authoring example](authoring.md#share-aggregated-data-across-displays).
+
+The dashboard creates one render-local `ViewResults` for the active filters.
+It runs a view only when a visible display needs it and shares the resulting
+frame by effective query, including during report export. Consumers project the
+columns they need. The engine's bounded session cache also reuses aggregates on
+later reruns and invalidates them when the master changes or is refreshed.
+Explicit date filters restrict input rows before daily and rolling aggregation.
+Display-only start and end bounds still allow rolling lookback over qualifying rows.
+
+View-backed bars select top N from the aggregated frame. A category's score is
+the sum across its plotted groups, using the displayed metric or the view's
+`rank_by` output. Selected categories keep the view's order. Alternate ranking
+metrics stay out of the chart and its plot-backed table. A table bound to the
+view still sees every row. Master-backed bars currently retain their existing
+ranking and `Other` semantics.
+
+### Next phase
+
+1. **Use views as the underlying representation for every display.** Have a
+   display with no explicit view declare the data it needs, then render from
+   the resolved result through the same path as an explicit binding. Start with
+   the existing `QuerySpec` displays. Define result shapes for raw rows,
+   distributions, and specialized analyses as their displays move over. Preserve
+   existing constructor calls while moving query planning out of render methods.
+2. **Plan the minimum set of implicit views for the visible displays.** Group
+   compatible requests after controls and filters resolve. For example, three
+   plots requesting quotes, sales, and conversion at the same grain, axis,
+   grouping, bounds, and filters should share one view requesting all three
+   metrics. Each plot reads its own columns. The current dashboard already
+   merges metric lists for compatible implicit `QuerySpec` requests and warms
+   the engine cache. Use that logic as the starting point for a single planner
+   that hands renderers the shared frame directly.
+
+Keep compatibility checks tied to the effective query and result shape. Include
+auxiliary requests such as reference lines in the plan when their semantics
+allow reuse. Preserve the current fallback to smaller implicit queries if a
+combined request exceeds memory. Validate the next phase with query counts and
+output parity for mixed explicit and implicit displays, filtered reruns, hidden
+displays, and report export.
+
+Phase 1 validation passed all 235 tests. On a synthetic 1.2-million-row dashboard
+with six weekly bars and 16 filters, one explicit view reduced aggregate
+materializations from six to one. Median server-side AppTest time went from
+212 ms to 142 ms on first load and from 279 ms to 57 ms on Apply with new filters.
+Returning to cached filters took about 47 ms. These measurements exclude browser
+rendering.
+
 ## Completed: remove Dataset.time_column
 
 Implemented [explicit-time-axes.md](explicit-time-axes.md). Dataset now describes

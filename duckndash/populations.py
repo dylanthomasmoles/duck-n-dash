@@ -57,7 +57,7 @@ class PopulationStages:
         history_filters = shared
         if spec is not None:
             axis = spec.x
-            if spec.grain != 'overall' or (spec.x and any(self._has_rolling(n) for n in spec.metrics)):
+            if spec.grain == 'overall' and spec.x and any(self._has_rolling(n) for n in spec.metrics):
                 history_filters = tuple(f for f in shared if not (f.column == axis and f.operator == 'range'))
             if spec.start is not None or spec.end is not None:
                 if axis is None:

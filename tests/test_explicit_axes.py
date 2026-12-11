@@ -83,7 +83,7 @@ class ExplicitAxisTests(unittest.TestCase):
             self.assertEqual(e.query(q).row(0),(date(2026,1,2),15,1))
             filtered=replace(q,start=None,end=None,filters=(d.Predicate('quote_date','range',
                 (date(2026,1,2),date(2026,1,2))),))
-            assert_frame_equal(e.query(q),e.query(filtered))
+            self.assertEqual(e.query(filtered).row(0),(date(2026,1,2),20,1))
             settlement=d.QuerySpec(('rolling',),x='settlement_date',grain='daily')
             self.assertEqual(e.query(settlement)['rolling'].to_list(),[30,30,30])
 

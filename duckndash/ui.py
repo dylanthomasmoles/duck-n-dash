@@ -3,6 +3,7 @@ from dataclasses import dataclass
 from .base import BaseDisplay
 
 from .models import Predicate, Control, resolve_controls, naive_datetime
+from .views import ViewResults
 from .plots import XYPlot, TimeSeriesPlot, OneWayPlot, BarPlot, HistogramPlot, BoxPlot, HeatmapPlot, DoubleLiftPlot
 from .displays import DataTable, ScenarioTable, KPICard
 
@@ -355,6 +356,7 @@ class Dashboard:
             applied = tuple(p for group in self.filters for p in group.render(engine, key=f"{self.name}:filter:{group.name}"))
             names = [p.name for p in plots]
             selected = st.multiselect("Displays", names, default=names, key=f"{self.name}:plots")
+        view_results = ViewResults(engine, applied)
         from dataclasses import replace
         visible = [p for p in plots if p.name in selected]
         from collections import OrderedDict
@@ -367,6 +369,8 @@ class Dashboard:
         failed_batches = failures[1]
         queries, batches, batch_members = {}, {}, {}
         for plot in visible:
+            if getattr(plot, '_data_view', None) is not None:
+                continue
             if isinstance(plot, (XYPlot, TimeSeriesPlot, KPICard)) or (isinstance(plot, DataTable) and plot.source_plot is None):
                 query = plot.query
                 queries[plot.name] = query
@@ -396,6 +400,9 @@ class Dashboard:
                 # errors to propagate. Avoid repeating this failed batch on rerun.
 
         def render_plot(plot):
+            if getattr(plot, '_data_view', None) is not None:
+                plot.render(view_results, key=f"{self.name}:plot:{plot.name}")
+                return
             kwargs = {"query": queries[plot.name]} if plot.name in queries else {}
             # Metric scopes select aggregation inputs, never row/distribution
             # populations. Explicit static scoped predicates still fail there.
@@ -427,7 +434,8 @@ class Dashboard:
         from .theme import current_report_theme
         export_theme = current_report_theme()
         report_key = f"{resource_key}:report"
-        report_signature = state_signature((signature, id(engine), engine._version, metrics, layout, applied, values, selected, export_theme))
+        report_signature = state_signature((signature, id(engine), engine._version, metrics, layout,
+                                            applied, values, selected, export_theme))
         previous = st.session_state.get(report_key)
         if refreshed or (previous and previous[0] != report_signature):
             st.session_state.pop(report_key, None)
@@ -442,7 +450,8 @@ class Dashboard:
                                   for group in self.filters for f in group.filters}
                         settings = {c.label or c.name: values[c.name] for group in self.controls
                                     for c in group.controls if c.name in values}
-                        report = snapshot(self.name, layout, selected, engine, applied, settings, labels, theme=export_theme)
+                        report = snapshot(self.name, layout, selected, engine, applied, settings, labels,
+                                          theme=export_theme, view_results=view_results)
                         html = to_html(report).encode('utf-8')
                         st.session_state[report_key] = (report_signature, html)
                 except Exception as error:

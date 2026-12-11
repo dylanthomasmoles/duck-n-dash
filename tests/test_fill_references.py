@@ -100,7 +100,7 @@ class FillReferenceTests(unittest.TestCase):
             self.assertEqual(reporting['average'][0],6)  # pre-reporting history still counts
             scoped=self.a(e.query(replace(q,filters=(d.Predicate('day','range',
                 (date(2026,1,6),date(2026,1,8))),))))
-            self.assertEqual(scoped['average'].to_list(),[6,None,None])
+            self.assertEqual(scoped['average'].to_list(),[8,None,None])
 
     def test_mean_final_source_periods_include_fills_exclude_nulls_and_ratios(self):
         with d.DuckDBEngine(self.ds,self.metrics) as e:

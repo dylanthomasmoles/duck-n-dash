@@ -623,10 +623,8 @@ class DuckDBEngine(PopulationStages):
         self._time_column(axis, timestamp=spec.grain in ('second', 'minute', 'hourly'))
         low = time_bound_ns(spec.start) if spec.start is not None else None
         high = time_bound_ns(spec.end, upper=True) if spec.end is not None else None
-        remaining, cohort = [], []
         for f in spec.filters:
             if f.scope is None and f.column == axis and f.operator == 'range' and f.value is not None:
-                cohort.append(f)
                 left, right = f.value
                 if left is not None:
                     left = time_bound_ns(left)
@@ -634,14 +632,12 @@ class DuckDBEngine(PopulationStages):
                 if right is not None:
                     right = time_bound_ns(right, upper=True)
                     high = min(high, right) if high is not None else right
-            else:
-                remaining.append(f)
-        return axis, tuple(remaining), tuple(cohort), low, high
+        return axis, low, high
 
     def _effective_time_bounds(self, spec):
-        axis, remaining, cohort, low, high = self._time_reporting(spec)
+        axis, low, high = self._time_reporting(spec)
         def compute():
-            where, params = self._where(remaining)
+            where, params = self._where(spec.filters)
             t = self._column(axis)
             high_default = f'max(epoch_ns(CAST({t} AS TIMESTAMP_NS)))'
             if self._columns[axis] == 'DATE':
@@ -650,7 +646,7 @@ class DuckDBEngine(PopulationStages):
             sql = f'SELECT min(epoch_ns(CAST({t} AS TIMESTAMP_NS))), {high_default} FROM {source} WHERE {where}'
             left, right = self._connection.sql(sql, params=params).fetchall()[0]
             return low if low is not None else left, high if high is not None else right
-        return self._cached(('time_bounds', axis, repr(remaining), low, high), compute)
+        return self._cached(('time_bounds', axis, repr(spec.filters), low, high), compute)
 
     @population_query
     def time_series_bounds(self, spec):
@@ -680,12 +676,12 @@ class DuckDBEngine(PopulationStages):
         return ctes, joins
 
     def _compile_time(self, spec, *, unwindowed=False):
-        axis, remaining, cohort, low, high = self._time_reporting(spec)
+        axis, low, high = self._time_reporting(spec)
         if axis in spec.group_by:
             raise ValueError('Time column cannot also be a grouping column')
         unit = {'second': 'second', 'minute': 'minute', 'hourly': 'hour', 'daily': 'day',
                 'weekly': 'week', 'monthly': 'month', 'annually': 'year'}[spec.grain]
-        where, params = self._where(remaining)
+        where, params = self._where(spec.filters)
         low_sql = 'min(__de_ns)'
         high_sql = 'max(__de_ns)' + (' + 86400000000000 - 1' if self._columns[axis] == 'DATE' else '')
         if low is not None:
@@ -703,7 +699,7 @@ class DuckDBEngine(PopulationStages):
                             all(g in self._upfront_columns for g in spec.group_by) else 'raw')
         dimension_cte = f', dimensions AS (SELECT DISTINCT {dimensions} FROM {dimension_source})' if groups else ''
         from .rolling import RollingCompiler
-        compiler = RollingCompiler(self, axis, groups, cohort, True)
+        compiler = RollingCompiler(self, axis, groups, (), True)
         grains, references = {}, {}
 
         def base_reference(name, metric):
@@ -723,7 +719,7 @@ class DuckDBEngine(PopulationStages):
 
         outputs = []
         for name in spec.metrics:
-            expression = self._ordered_metric(name, axis=axis, temporal=True, cohort=cohort,
+            expression = self._ordered_metric(name, axis=axis, temporal=True,
                 intraday=spec.grain in ('second', 'minute', 'hourly'), unwindowed=unwindowed,
                 compiler=compiler, base_reference=base_reference)
             outputs.append(f'{self._fill_metric(name, expression, temporal=True, unwindowed=unwindowed)} AS {quote(name)}')
@@ -822,12 +818,12 @@ class DuckDBEngine(PopulationStages):
         """Grain-independent unwindowed totals/ratios, without registry mutation."""
         with self._lock:
             self._refresh()
-            axis, remaining, _, _, _ = self._time_reporting(spec)
+            axis, _, _ = self._time_reporting(spec)
             low, high = self._effective_time_bounds(spec)
-            key = ('time_averages', axis, repr(remaining), low, high, spec.group_by, spec.metrics, repr(self.metrics))
+            key = ('time_averages', axis, repr(spec.filters), low, high, spec.group_by, spec.metrics, repr(self.metrics))
             def compute():
                 self._set_scopes(spec.filters)
-                where, params = self._where(remaining)
+                where, params = self._where(spec.filters)
                 if low is None or high is None:
                     where += ' AND FALSE'
                 else:
@@ -849,7 +845,6 @@ class DuckDBEngine(PopulationStages):
                 return self._connection.sql(sql, params=params).pl()
             return self._cached(key, compute)
 
-    @population_query
     def query(self, spec: QuerySpec):
         if not spec.metrics or len(set(spec.metrics)) != len(spec.metrics):
             raise ValueError("Request at least one metric, without duplicates")
@@ -862,9 +857,10 @@ class DuckDBEngine(PopulationStages):
                     dimensions = [c for c in frame.columns if c not in cached_key[3]]
                     return frame.select(dimensions + list(spec.metrics)).clone()
             def compute():
-                sql, params = self._compile(spec)
-                sql, params = self._bind(sql, params)
-                return self._connection.sql(sql, params=params).pl()
+                with self._population(spec.filters, spec):
+                    sql, params = self._compile(spec)
+                    sql, params = self._bind(sql, params)
+                    return self._connection.sql(sql, params=params).pl()
             return self._cached(key, compute)
 
     @population_query

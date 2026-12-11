@@ -1,11 +1,12 @@
 """Independent tables and KPI displays over concrete engine requests."""
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from .base import BaseDisplay
 import re
 
-from .models import Predicate, QuerySpec
+from .models import DataView, Predicate, QuerySpec
 from .plots.base import _group_columns, _metric_names
 from .bootstrap import BootstrapSpec
+from .views import check_view_binding, view_results
 
 
 @dataclass
@@ -87,14 +88,20 @@ class DataTable(BaseDisplay):
     query: QuerySpec | None = None
     source_plot: object = None
     title: str | None = None
+    _view: DataView | None = field(default=None, kw_only=True)
+    _view_metrics: tuple[str, ...] | None = field(default=None, kw_only=True)
+
+    @property
+    def _data_view(self):
+        return self._view if self._view is not None else getattr(self.source_plot, '_data_view', None)
 
     @property
     def supports_scopes(self):
         return getattr(self.source_plot, 'supports_scopes', True)
 
     def __post_init__(self):
-        if (self.query is None) == (self.source_plot is None):
-            raise ValueError('DataTable requires exactly one QuerySpec or source plot')
+        if sum(source is not None for source in (self.query, self.source_plot, self._view)) != 1:
+            raise ValueError('DataTable requires exactly one QuerySpec, source plot, or DataView')
         if self.query is not None and not isinstance(self.query, QuerySpec):
             raise TypeError('DataTable.query must be a concrete QuerySpec')
         if self.source_plot is not None and not callable(getattr(self.source_plot, 'data', None)):
@@ -104,7 +111,16 @@ class DataTable(BaseDisplay):
     def from_plot(cls, name, plot, *, title=None):
         return cls(name, source_plot=plot, title=title)
 
+    @classmethod
+    def from_view(cls, name, view, *, metrics=None, title=None):
+        """Show the DataView's dimensions and selected metrics."""
+        check_view_binding(view)
+        names = _metric_names(metrics, required=True) if metrics is not None else None
+        return cls(name, title=title, _view=view, _view_metrics=names)
+
     def data(self, engine, filters=(), *, query=None):
+        if self._view is not None:
+            return view_results(engine, filters).frame(self._view, self._view_metrics)
         if self.source_plot is not None:
             return self.source_plot.data(engine, filters)
         query = query or self.query
@@ -157,12 +173,23 @@ class KPICard(BaseDisplay):
     metric: str
     filters: tuple[Predicate, ...] = ()
     title: str | None = None
+    _data_view: DataView | None = field(default=None, kw_only=True)
+
+    @classmethod
+    def from_view(cls, name, view, *, metric, title=None):
+        """Display a metric from a single aggregate row."""
+        check_view_binding(view)
+        if view.query.x is not None or view.query.group_by:
+            raise ValueError("KPICard requires a DataView without an x axis or grouping")
+        return cls(name, metric, title=title, _data_view=view)
 
     @property
     def query(self):
         return QuerySpec((self.metric,), filters=tuple(self.filters))
 
     def data(self, engine, filters=(), *, query=None):
+        if self._data_view is not None:
+            return view_results(engine, filters).frame(self._data_view, (self.metric,))
         query = query or self.query
         return engine.query(replace(query, filters=tuple(filters) + query.filters))
 

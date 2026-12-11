@@ -8,9 +8,10 @@ from .style import PlotStyle, AxisStyle, HeatmapStyle, finish
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 
-from ..models import (BinSpec, Control, DateAnnotation, DatetimeAnnotation,
+from ..models import (BinSpec, Control, DataView, DateAnnotation, DatetimeAnnotation,
                       Predicate, QuerySpec, time_bound_ns, ns_iso, reference_modes, RollingMetric, CalendarWindow, DurationWindow)
 from ..theme import series_color, trace_meta, neutral_color
+from ..views import check_view_binding, view_results
 from .base import (BasePlot, _metric_names, _layout, _group_columns, _group_label,
                    _grouped_frames, _ordered_groups)
 
@@ -46,7 +47,7 @@ def _xy_figure_from_data(plot, frame, metrics, *, query=None, x=None, apply_cust
 @dataclass
 class TimeSeriesPlot(BasePlot):
     name: str
-    x: str
+    x: str | None
     y: tuple[str, ...] | str = ()
     grain: str | Control = "daily"
     group_by: tuple[str, ...] | str = ()
@@ -63,6 +64,7 @@ class TimeSeriesPlot(BasePlot):
     point_labels: bool = field(default=False, kw_only=True)
     annotations: tuple[DateAnnotation | DatetimeAnnotation, ...] = ()
     average_lines: bool | str | dict[str, str] | Control = False
+    _data_view: DataView | None = field(default=None, kw_only=True)
 
     def __post_init__(self):
         if not isinstance(self.x, str) or not self.x.strip():
@@ -82,6 +84,15 @@ class TimeSeriesPlot(BasePlot):
                 raise ValueError("TimeSeriesPlot requires a calendar grain; use XYPlot for overall aggregation")
             self.query  # validate concrete settings
 
+    @classmethod
+    def from_view(cls, name, view, *, y, **options):
+        """Plot selected metrics from a calendar DataView."""
+        check_view_binding(view, options, {'x', 'grain', 'group_by', 'filters', 'start', 'end'})
+        spec = view.query
+        if spec.grain == 'overall':
+            raise ValueError("TimeSeriesPlot requires a calendar DataView")
+        return cls(name, x=spec.x, y=y, grain=spec.grain, group_by=spec.group_by, _data_view=view, **options)
+
     @property
     def query(self):
         """Internal data request; callers configure x/y and aggregation settings directly."""
@@ -89,16 +100,25 @@ class TimeSeriesPlot(BasePlot):
                          filters=tuple(self.filters), start=self.start, end=self.end)
 
     def data(self, engine, filters=(), *, query=None):
+        if self._data_view is not None:
+            return view_results(engine, filters).frame(self._data_view, self.y)
         query = query or self.query
         return engine.query(replace(query, filters=tuple(filters) + query.filters))
 
     def figure(self, engine, filters=(), *, query=None):
-        query = query or self.query
-        effective = replace(query, filters=tuple(filters) + query.filters)
+        if self._data_view is not None:
+            views = view_results(engine, filters)
+            query = effective = views.spec(self._data_view, self.y)
+            reference_engine = views.engine
+            engine = views
+        else:
+            query = query or self.query
+            effective = replace(query, filters=tuple(filters) + query.filters)
+            reference_engine = engine
         frame = self.data(engine, filters, query=query)
         modes = reference_modes(self.average_lines, query.metrics)
-        average = engine.time_series_averages(effective, modes=modes) if modes else None
-        bounds = engine.time_series_bounds(effective) if self.annotations else None
+        average = reference_engine.time_series_averages(effective, modes=modes) if modes else None
+        bounds = reference_engine.time_series_bounds(effective) if self.annotations else None
         return self.figure_from_data(frame, engine.metrics, query=query,
                                      x=query.x,
                                      average_frame=average, reporting_bounds=bounds)
@@ -194,7 +214,6 @@ class TimeSeriesPlot(BasePlot):
 
     def render(self, engine, filters=(), *, key=None, query=None):
         import streamlit as st
-        query = query or self.query
         st.plotly_chart(self.figure(engine, filters, query=query), key=key or self.name)
 
 
@@ -215,6 +234,7 @@ class XYPlot(BasePlot):
     secondary_y_axis: AxisStyle | None = field(default=None, kw_only=True)
     height: int | None = field(default=None, kw_only=True)
     point_labels: bool = field(default=False, kw_only=True)
+    _data_view: DataView | None = field(default=None, kw_only=True)
 
     def __post_init__(self):
         if not self.x:
@@ -222,12 +242,22 @@ class XYPlot(BasePlot):
         self.y = _metric_names(self.y, required=True)
         self.query
 
+    @classmethod
+    def from_view(cls, name, view, *, y, **options):
+        """Plot selected metrics along the DataView's x axis."""
+        check_view_binding(view, options, {'x', 'group_by', 'filters'})
+        if not view.query.x:
+            raise ValueError("XYPlot requires a DataView with an explicit x axis")
+        return cls(name, x=view.query.x, y=y, group_by=view.query.group_by, _data_view=view, **options)
+
     @property
     def query(self):
         return QuerySpec(metrics=self.y, x=self.x, group_by=tuple(self.group_by),
                          filters=tuple(self.filters))
 
     def data(self, engine, filters=(), *, query=None):
+        if self._data_view is not None:
+            return view_results(engine, filters).frame(self._data_view, self.y)
         query = query or self.query
         return engine.query(replace(query, filters=tuple(filters) + query.filters))
 
@@ -388,7 +418,7 @@ class OneWayPlot(BasePlot):
 @dataclass
 class BarPlot(BasePlot):
     name: str
-    x: str
+    x: str | None
     y: str
     bins: BinSpec | None = None
     group_by: tuple[str, ...] | str = ()
@@ -412,13 +442,61 @@ class BarPlot(BasePlot):
     category_weight: str | None = field(default=None, kw_only=True)
     min_category_share: float | None = field(default=None, kw_only=True)
     category_coverage: float | None = field(default=None, kw_only=True)
+    _data_view: DataView | None = field(default=None, kw_only=True)
+    _rank_by: str | None = field(default=None, kw_only=True)
 
     def __post_init__(self):
         if not isinstance(self.y, str) or not self.y:
             raise ValueError("BarPlot requires one metric name as y")
         self.group_by = _group_columns(self.group_by)
 
+    @classmethod
+    def from_view(cls, name, view, *, y, x=None, max_categories=None, rank_by=None, **options):
+        """Display categories from a DataView, optionally keeping only the top N."""
+        check_view_binding(view, options, {'group_by', 'filters', 'bins', 'levels', 'show_other',
+                                           'category_weight', 'min_category_share',
+                                           'category_coverage', 'order_by', 'ascending'})
+        spec = view.query
+        if spec.x is not None:
+            if x is not None and x != spec.x:
+                raise ValueError("BarPlot x must match the DataView's x axis")
+            x = spec.x
+        elif x is None and len(spec.group_by) == 1:
+            x = spec.group_by[0]
+        elif x is None or x not in spec.group_by:
+            raise ValueError("BarPlot requires a DataView x axis or a selected grouping column")
+        if max_categories is not None and (type(max_categories) is not int or max_categories < 1):
+            raise ValueError("max_categories must be a positive integer")
+        if rank_by is not None and (not isinstance(rank_by, str) or rank_by not in spec.metrics):
+            raise ValueError(f"rank_by must name an output metric of DataView {view.name!r}")
+        groups = tuple(column for column in spec.group_by if column != x)
+        return cls(name, x=x, y=y, group_by=groups, max_categories=max_categories,
+                   _data_view=view, _rank_by=rank_by, **options)
+
     def data(self, engine, filters=()):
+        if self._data_view is not None:
+            import polars as pl
+
+            rank_by = self._rank_by or self.y
+            names = (self.y,) if rank_by == self.y else (self.y, rank_by)
+            frame = view_results(engine, filters).frame(self._data_view, names)
+            if self.max_categories is not None:
+                value = pl.col(rank_by)
+                dtype = frame.schema[rank_by]
+                if dtype.is_float():
+                    value = value.fill_nan(None)
+                if dtype == pl.Null:
+                    value = value.cast(pl.Float64)
+                if dtype != pl.Null and not (dtype.is_numeric() or dtype == pl.Boolean):
+                    raise ValueError(f"BarPlot ranking requires a numeric metric: {rank_by!r}")
+                scores = frame.group_by(self.x, maintain_order=True).agg(
+                    pl.when(value.count() > 0).then(value.sum()).alias('__de_rank')
+                )
+                selected = scores.sort('__de_rank', descending=True, nulls_last=True,
+                                       maintain_order=True).head(self.max_categories)
+                frame = frame.join(selected.select(self.x), on=self.x, how='semi',
+                                   nulls_equal=True, maintain_order='left')
+            return frame.select(self.x, *self.group_by, self.y)
         frame = engine.one_way(self.x, self.y, filters=tuple(filters) + tuple(self.filters),
                               bins=self.bins, group_by=self.group_by, levels=self.levels,
                               max_categories=self.max_categories, category_weight=self.category_weight,
@@ -430,8 +508,13 @@ class BarPlot(BasePlot):
         return self.figure_from_data(self.data(engine, filters), engine.metrics)
 
     def figure_from_data(self, frame, metrics):
-        frame = order_frame(self, frame)
-        categories = list(dict.fromkeys((r['category'], r['is_other']) for r in frame.to_dicts()))
+        if self._data_view is None:
+            frame = order_frame(self, frame)
+
+        def category(row):
+            return (row[self.x], False) if self._data_view is not None else (row['category'], row['is_other'])
+
+        categories = list(dict.fromkeys(category(row) for row in frame.iter_rows(named=True)))
         labels = ['Other' if other else ('Missing' if value is None else str(value))
                   for value, other in categories]
         keys = [f'category:{i}' for i in range(len(categories))]
@@ -439,7 +522,7 @@ class BarPlot(BasePlot):
         figure = go.Figure()
         partitions = _grouped_frames(frame, self.group_by)
         for index, group in enumerate(_ordered_groups(partitions)):
-            rows = {(r['category'], r['is_other']): r[self.y] for r in partitions[group].to_dicts()}
+            rows = {category(row): row[self.y] for row in partitions[group].iter_rows(named=True)}
             figure.add_bar(x=keys, y=[rows.get(category) for category in categories],
                            name=_group_label(group, self.group_by, metric.label),
                            marker_color=series_color(index),

@@ -55,9 +55,9 @@ class WindowTests(unittest.TestCase):
     def test_calendar_windows_grouped_dependency_averages(self):
         roll = RollingMetric(self.conversion, CalendarWindow(periods=2))
         with self.engine(roll, RollingMetric('conversion', CalendarWindow(periods=3))) as engine:
-            filters = (Predicate('quote_date', 'range', (date(2024, 3, 1), date(2024, 3, 1))),)
             frame = engine.query(QuerySpec(('conversion', roll.name, 'conversion_3d'), grain='daily',
-                                          group_by=('group',), filters=filters, x='quote_date'))
+                                          group_by=('group',), start=date(2024, 3, 1), end=date(2024, 3, 1),
+                                          x='quote_date'))
             a = frame.filter(pl.col('group') == 'A').row(0, named=True)
             self.assertEqual(a['conversion'], 1)
             self.assertEqual(a[roll.name], .8)  # (1+3)/(2+3), not average(.5,1)

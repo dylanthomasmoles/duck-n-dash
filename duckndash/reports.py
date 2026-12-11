@@ -80,7 +80,8 @@ def display_sections(display, engine, filters=()):
     raise TypeError(f'Display {display.name!r} does not support report export. Implement report_sections().')
 
 
-def snapshot(title, layout, selected, engine, filters=(), settings=None, filter_labels=None, *, theme=None):
+def snapshot(title, layout, selected, engine, filters=(), settings=None, filter_labels=None, *,
+             theme=None, view_results=None):
     from dataclasses import replace
     from .ui import Markdown, PlotGroup, _layout_items
     from .theme import report_theme
@@ -94,8 +95,12 @@ def snapshot(title, layout, selected, engine, filters=(), settings=None, filter_
                     continue
                 if display.name not in selected:
                     continue
-                effective = filters if display.supports_scopes else tuple(p for p in filters if p.scope is None)
-                sections.extend(replace(s, group=group) for s in display.report_sections(engine, effective))
+                if getattr(display, '_data_view', None) is not None and view_results is not None:
+                    results = display.report_sections(view_results)
+                else:
+                    effective = filters if display.supports_scopes else tuple(p for p in filters if p.scope is None)
+                    results = display.report_sections(engine, effective)
+                sections.extend(replace(s, group=group) for s in results)
     if not any(section.kind != 'text' for section in sections):
         raise ValueError('Select at least one display to export.')
     labels = filter_labels or {}
