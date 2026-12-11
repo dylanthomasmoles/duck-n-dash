@@ -3,7 +3,7 @@ from dataclasses import dataclass, field
 from math import isfinite, log10
 from typing import Mapping
 
-from ..theme import ThemeColour, resolve_colour
+from ..theme import ThemeColour, group_legend, resolve_colour
 from ..models import RollingMetric
 
 import plotly.graph_objects as go
@@ -90,15 +90,29 @@ class AxisStyle:
     bounds: tuple | None = None
     log: bool = False
     tick_angle: float | None = None
+    show_tick_labels: bool | None = None
 
     def __post_init__(self):
         _bounds(self.bounds)
         if not isinstance(self.log, bool):
             raise TypeError('log must be boolean')
+        if self.show_tick_labels is not None and not isinstance(self.show_tick_labels, bool):
+            raise TypeError('show_tick_labels must be boolean')
         if self.tick_angle is not None:
             go.layout.XAxis(tickangle=self.tick_angle)
         if self.log and self.bounds is not None and self.bounds[0] <= 0:
             raise ValueError('log axis bounds must be positive')
+
+
+@dataclass
+class LegendStyle:
+    position: str | bool | None = None
+    max_height: int | float | None = None
+
+    def __post_init__(self):
+        if self.position is not None and self.position is not False and self.position not in ('top', 'bottom', 'left', 'right'):
+            raise ValueError('legend must be None, False, top, bottom, left or right')
+        _positive(self.max_height, 'legend max_height')
 
 
 @dataclass
@@ -107,14 +121,12 @@ class PlotStyle:
     series: tuple[SeriesStyle, ...] = ()
     line: LineStyle = field(default_factory=LineStyle)
     marker: MarkerStyle = field(default_factory=MarkerStyle)
-    legend: str | bool | None = None
+    legend: LegendStyle | str | bool | None = None
 
     def __post_init__(self):
         _palette(self.palette)
-        if self.legend is not None and self.legend is not False and self.legend not in ('top', 'bottom', 'left', 'right'):
-            raise ValueError('legend must be None, False, top, bottom, left or right')
-        if self.legend is not None and not isinstance(self.legend, (str, bool)):
-            raise TypeError('legend must be a position or False')
+        if not isinstance(self.legend, LegendStyle):
+            LegendStyle(self.legend)
         for value, cls in ((self.line, LineStyle), (self.marker, MarkerStyle)):
             if not isinstance(value, cls):
                 raise TypeError(f'Expected {cls.__name__}')
@@ -197,6 +209,8 @@ def _axis(axis, style):
         axis.autorange = False
     if style.tick_angle is not None:
         axis.tickangle = style.tick_angle
+    if style.show_tick_labels is not None:
+        axis.showticklabels = style.show_tick_labels
 
 
 def _format(trace, metrics):
@@ -210,6 +224,27 @@ def _template(coordinate, spec):
 
 def _valid(value):
     return value is not None and isfinite(value)
+
+
+def _apply_legend(figure, settings):
+    defaults = group_legend() or LegendStyle()
+    style = settings if isinstance(settings, LegendStyle) else LegendStyle(settings)
+    position = style.position if style.position is not None else defaults.position
+    maximum = style.max_height or defaults.max_height or 64
+    figure.update_layout(legend_maxheight=maximum)
+    if position is False:
+        figure.layout.showlegend = False
+        return
+    positions = {
+        'top': dict(orientation='h', x=0, y=1.04, xanchor='left', yanchor='bottom'),
+        'bottom': dict(orientation='h', x=0, y=-.18, xanchor='left', yanchor='top'),
+        'left': dict(orientation='v', x=-.05, y=1, xanchor='right', yanchor='top'),
+        'right': dict(orientation='v', x=1.02, y=1, xanchor='left', yanchor='top'),
+    }
+    if position is not None:
+        figure.update_layout(showlegend=True, legend=positions[position])
+        if position == 'top':
+            figure.layout.margin.t = max(figure.layout.margin.t or 0, 105)
 
 
 def finish(plot, figure, metrics=None):
@@ -306,14 +341,7 @@ def finish(plot, figure, metrics=None):
                                 colour = rule.colour or (rule.line.colour if rule.line else None)
                                 if colour:
                                     _colour(peer, colour)
-        if style.legend is False:
-            figure.layout.showlegend = False
-        positions = dict(top=dict(orientation='h', x=0, y=1.12, xanchor='left', yanchor='bottom'),
-                         bottom=dict(orientation='h', x=0, y=-.3, xanchor='left', yanchor='top'),
-                         left=dict(orientation='v', x=-.15, y=1, xanchor='right', yanchor='top'),
-                         right=dict(orientation='v', x=1.02, y=1, xanchor='left', yanchor='top'))
-        if isinstance(style.legend, str):
-            figure.update_layout(showlegend=True, legend=positions[style.legend])
+    _apply_legend(figure, style.legend if style else None)
     bars = getattr(plot, 'bar_labels', None)
     points = getattr(plot, 'point_labels', None)
     stacked = getattr(plot, 'stacked', False)
@@ -328,7 +356,8 @@ def finish(plot, figure, metrics=None):
             trace.texttemplate = _template('text', _format(trace, metrics))
             trace.textposition = 'outside' if bars == 'outside' else 'inside'
             trace.insidetextanchor = dict(inside_top='end', inside_bottom='start', inside_center='middle').get(bars, 'end')
-            trace.textangle = 0
+            # An unset angle lets Plotly rotate inside labels to fit.
+            trace.textangle = 0 if bars == "outside" else None
             trace.textfont.size = 12
             trace.constraintext = 'both'
             if bars == 'outside':

@@ -24,7 +24,7 @@ class PlotStyleTests(unittest.TestCase):
         figure = plot.figure_from_data(self.frame(), self.metrics)
         self.assertEqual(calls, [figure])
         self.assertIsNone(figure.data[0].texttemplate)
-        self.assertEqual(figure.layout.height, 550)
+        self.assertEqual(figure.layout.height, 500)
 
     def test_series_identity_survives_filtering_and_callback_wins(self):
         style = d.PlotStyle(series=(d.SeriesStyle(group={'group': 'second'}, colour='red', label='Second'),))
@@ -136,7 +136,7 @@ class PlotStyleTests(unittest.TestCase):
         for name in ('point_labels', 'stack_totals', 'show_values'):
             with self.assertRaises(TypeError):
                 finish(SimpleNamespace(**{name: 1}, customise=None), go.Figure())
-        for name in ('SeriesSelector', 'LegendStyle', 'BarLabels', 'StackTotals', 'PointLabels'):
+        for name in ('SeriesSelector', 'BarLabels', 'StackTotals', 'PointLabels'):
             self.assertFalse(hasattr(d, name))
         with self.assertRaises(TypeError):
             d.PlotStyle(height=400)

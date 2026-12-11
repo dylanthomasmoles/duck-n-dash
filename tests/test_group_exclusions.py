@@ -112,8 +112,6 @@ class GroupExclusionTests(unittest.TestCase):
             self.assertEqual(engine.query(spec).rows(), [
                 (first, "North", "A", 1, 1, 1., 100.),
                 (first, "North", None, 1, 1, 1., 100.),
-                (gap, "North", "A", None, None, None, None),
-                (gap, "North", None, None, None, None, None),
                 (last, "North", "A", 1, 1, 1., 100.),
                 (last, "North", None, 1, 1, 1., 100.),
             ])

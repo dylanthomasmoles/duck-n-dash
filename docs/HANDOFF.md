@@ -1,5 +1,97 @@
 # DuckNDash — project handoff
 
+## Next-release build
+
+Implemented the [build plan](next-release-build-plan.md) against `14348d3`.
+The [feedback log](next-release-feedback.md) records the original reports.
+
+- **Reset filters** restores the selected group's configured defaults or normal
+  initial values in both the widgets and applied predicates. Required
+  selectboxes retain a valid applied choice through incomplete edits. If
+  source-derived choices supply neither a valid default nor a valid selection,
+  the sidebar explains the issue and the dashboard stops before display
+  queries. The authoring guide covers required choices and the Reset change.
+- Compatible mean references reuse resolved period values. A rolling mean
+  reference uses the unwindowed source metric at its required reference grain.
+  The source path handles missing compatible inputs, derived formulas containing
+  rolling dependencies, retained-grain group exclusions, and groups absent
+  from the observed frame when the reference needs their filled calendar.
+  Compatible fallback references share a source operation. Overall references
+  retain totals or ratios of totals, including `average_lines=True`.
+- Temporal queries, DataViews, plot-backed tables, and exports return observed
+  period/group combinations, including observed nulls and zeroes. The
+  cached rolling path checks calendar distance. For rolling fills it inserts
+  only the days required by observed endpoints. Mean calculation accounts for
+  missing slots in the reference population. Charts add presentation-only gap
+  points and can show configured base fills inside gaps. Derived and rolling
+  chart traces break across periods without observations.
+- PlotGroup uses tighter spacing and accepts a `LegendStyle` default. Plots
+  can override placement and the overflow height cap. Single-metric grouped
+  series show group names and metric-aware hover text. References use dotted
+  lines and theme-aware text on the same legend toggle. Date and datetime
+  annotations support top/bottom placement, vertical text and a translucent
+  backdrop. Inside bar labels use Plotly's fit/rotation behavior and retain
+  the 12 px hide threshold.
+
+### Source scans and timings
+
+The mean-reference baseline was captured **before changing the result shape**.
+Seven sessions used the million-row, eight-group daily fixture described below.
+The three charts request quotes, sales and conversion. Times are server-side
+AppTest medians in milliseconds and exclude browser rendering. The resolver
+callback measure excludes chart construction and includes nested preparation.
+
+| Measurement | Checked-out baseline | Reference reuse with original frame shape | Final observed shape |
+| --- | ---: | ---: | ---: |
+| First dashboard load | 99.16 | 99.23 | 98.25 |
+| First mean-toggle rerun | 117.34 | 42.70 | 48.49 |
+| First mean-toggle resolver callbacks | 76.43 | 2.52 | 4.15 |
+| First mean-toggle Parquet scans | 3 | 0 | 0 |
+| Cold render with means, Parquet scans | 4 | 1 | 1 |
+
+The warm mean toggle uses one Arrow scan and adds zero source scans. The cold
+render with means uses one shared series Parquet scan and one Arrow scan. Export
+adds zero scans over either source on the same rerun.
+
+A separate seven-session run exercised the whole flow with a configured cohort
+filter and three compatible daily plots. The rolling toggle adds seven-day
+conversion, and the mean toggle enables references on the same series.
+Counts are inputs to materialized analytical DuckDB relations.
+
+| Rerun | Parquet scans | Arrow scans | Server ms | Resolver ms |
+| --- | ---: | ---: | ---: | ---: |
+| First load | 1 | 0 | 98.81 | 20.38 |
+| Apply cohort | 1 | 0 | 25.68 | 8.52 |
+| Return to cached selection | 0 | 0 | 36.90 | 0.39 |
+| First rolling toggle | 0 | 1 | 46.13 | 5.31 |
+| First mean toggle | 0 | 1 | 54.72 | 4.20 |
+| Export | 0 | 0 | 222.24 | 0.90 |
+
+On a second million-row fixture with 64 groups and 12 observed days per group,
+the daily result shrank from **23,360 to 768 rows**. The cache's Polars frame
+estimate fell from **1,509,640 to 49,248 bytes**. Median cold query time over nine
+sessions fell from **27.54 to 18.13 ms**. Every surviving value matched the
+baseline at the same period/group key. Frame estimates exclude Python metadata.
+
+### Verification and unresolved presentation checks
+
+The focused acceptance tests cover form and immediate Reset, scoped required
+choices, all-null and zero observations, gap markers, cached and source-backed
+reference parity, cached rolling across a long gap, and exported styling.
+The main aggregate **1 / 1 / 0** sequence, report reuse and OOM fallback remain
+covered. The final run passed **262 tests** with
+`python -m unittest discover -s tests`. The million-row benchmark passed with
+`PYTHONPATH=. python scripts/benchmark.py --rows 1000000`.
+
+The localhost Streamlit server started successfully. Desktop and narrow-browser
+visual checks remain open because Safari automation timed out and the in-app
+browser was unavailable. Figure specifications cover light/dark labels, layout,
+viewport placement, and negative/stacked inside labels. The reported missing
+annotation remains unconfirmed. Both reference modes and annotations coexist
+in the tested viewport. Reference backdrops remain open because Plotly's
+scatter text has no background setting, and a separate layout annotation
+does not participate in the trace's legend toggle.
+
 ## Compute newly requested metrics from cached views
 
 The engine tries to augment an aggregate cache miss before compiling a source

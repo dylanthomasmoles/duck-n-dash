@@ -112,7 +112,7 @@ class ThemeTests(unittest.TestCase):
             plot = d.TimeSeriesPlot('Events', 'day', 'mean',
                 annotations=(d.DateAnnotation('2026-01-01', 'Event'),))
             figure = plot.figure(self.engine)
-            self.assertIsNone(figure.layout.annotations[0].font.color)
+            self.assertEqual(figure.layout.annotations[0].font.color, "#31333f")
             self.assertEqual(figure.layout.shapes[0].line.color, '#737373')
             figure = d.OneWayPlot('One', 'x', 'rows', y='mean', group_by='g', shared_bars=True).figure(self.engine)
             bars = [trace for trace in figure.data if trace.type == 'bar']

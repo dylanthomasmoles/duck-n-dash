@@ -274,7 +274,7 @@ d.Dashboard('Mixed', d.Dataset({str(path)!r}), metrics,
                                               start=date(2026, 1, 1), end=date(2026, 1, 31),
                                               average_lines=original.average_lines)
             self.assertTrue(chart.data(engine).equals(engine.query(bounded)))
-            self.assertEqual(chart.data(engine)["rolling"].to_list(), [None, 1.5])
+            self.assertEqual(chart.data(engine)["rolling"].to_list(), [1.5])
             bounded_figure = chart.figure(engine)
             self.assertEqual(bounded_figure.layout.xaxis.range[1][:10], "2026-01-31")
             self.assertEqual(list(bounded_figure.data[2].y), [1])

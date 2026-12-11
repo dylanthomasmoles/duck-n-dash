@@ -43,9 +43,9 @@ def _metric_names(value, *, required=False):
 
 def _layout(figure, title):
     """Shared Plotly defaults; each wrapper owns its own figure and data preparation."""
-    figure.update_layout(template=template(), title=title, legend=dict(orientation="h", y=-.3, yanchor="top"),
-                         margin=dict(b=160), height=550)
-    figure.update_xaxes(automargin=True, title_standoff=20)
+    figure.update_layout(template=template(), title=title, legend=dict(orientation="h", y=-.18, yanchor="top"),
+                         margin=dict(t=56, b=96, l=55, r=36), height=500)
+    figure.update_xaxes(automargin=True, title_standoff=12)
     figure.update_yaxes(automargin=True)
 
 

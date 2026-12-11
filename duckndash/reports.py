@@ -45,7 +45,7 @@ def snapshot(title, layout, selected, engine, filters=(), settings=None, filter_
              theme=None, view_results=None):
     from dataclasses import replace
     from .ui import Markdown, PlotGroup, _layout_items
-    from .theme import report_theme
+    from .theme import legend_defaults, report_theme
     from .views import ViewResults, display_filters
     filters = tuple(filters)
     layout = tuple(layout)
@@ -58,16 +58,17 @@ def snapshot(title, layout, selected, engine, filters=(), settings=None, filter_
     with report_theme(theme):
         for item in layout:
             group = item.title or item.name if isinstance(item, PlotGroup) else None
-            for display in _layout_items(item):
-                if isinstance(display, Markdown):
-                    sections.append(ReportSection('', 'text', display.text))
-                    continue
-                if display.name not in selected:
-                    continue
-                prepared = view_results.prepare(display, display_filters(display, filters))
-                display_sections = tuple(display.report_from_results(*prepared))
-                has_display_sections |= bool(display_sections)
-                sections.extend(replace(section, group=group) for section in display_sections)
+            with legend_defaults(item.legend if isinstance(item, PlotGroup) else None):
+                for display in _layout_items(item):
+                    if isinstance(display, Markdown):
+                        sections.append(ReportSection('', 'text', display.text))
+                        continue
+                    if display.name not in selected:
+                        continue
+                    prepared = view_results.prepare(display, display_filters(display, filters))
+                    display_sections = tuple(display.report_from_results(*prepared))
+                    has_display_sections |= bool(display_sections)
+                    sections.extend(replace(section, group=group) for section in display_sections)
     if not has_display_sections:
         raise ValueError('Select at least one display to export.')
     labels = filter_labels or {}

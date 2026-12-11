@@ -11,7 +11,11 @@ import sqlglot
 from sqlglot import exp
 from sqlglot.tokens import TokenType
 from .populations import PopulationStages, population_query
-from .cached_metrics import ACTIVE, CachedQuery, augment, input_name
+from .cached_metrics import ACTIVE, GROUP_COUNT, CachedQuery, augment, input_name
+
+
+_CALENDAR_UNITS = {'second': 'second', 'minute': 'minute', 'hourly': 'hour', 'daily': 'day',
+                   'weekly': 'week', 'monthly': 'month', 'annually': 'year'}
 
 
 class _FrameDataset:
@@ -743,8 +747,6 @@ class DuckDBEngine(PopulationStages):
 
     @staticmethod
     def _calendar_aggregates(unit, grains):
-        if not grains:
-            return [], []
         bucket = f"CAST(date_trunc('{unit}', {_time_sql('r.__de_ns')}) AS TIMESTAMP_NS)"
         ctes = [f'''__de_reporting_rows AS (
             SELECT r.* FROM raw r CROSS JOIN bounds b WHERE r.__de_ns BETWEEN b.lo AND b.hi
@@ -765,8 +767,7 @@ class DuckDBEngine(PopulationStages):
         axis, low, high = self._time_reporting(spec)
         if axis in spec.group_by:
             raise ValueError('Time column cannot also be a grouping column')
-        unit = {'second': 'second', 'minute': 'minute', 'hourly': 'hour', 'daily': 'day',
-                'weekly': 'week', 'monthly': 'month', 'annually': 'year'}[spec.grain]
+        unit = _CALENDAR_UNITS[spec.grain]
         where, params = self._where(spec.filters)
         low_sql = 'min(__de_ns)'
         high_sql = 'max(__de_ns)' + (' + 86400000000000 - 1' if self._columns[axis] == 'DATE' else '')
@@ -810,38 +811,60 @@ class DuckDBEngine(PopulationStages):
                 compiler=compiler, base_reference=base_reference)
             outputs.append(f'{self._fill_metric(name, expression, temporal=True, unwindowed=unwindowed)} AS {quote(name)}')
         ctes, joins = self._calendar_aggregates(unit, grains)
-        if rolling_ctes := compiler.ctes():
-            ctes.append(rolling_ctes)
-        activity_match = ' AND '.join(f'a.{g} IS NOT DISTINCT FROM d.{g}' for g in groups) or 'TRUE'
         axis_type = 'DATE' if self._columns[axis] == 'DATE' else 'TIMESTAMP_NS'
         selected = [f'CAST(grid.__de_period AS {axis_type}) AS {quote(axis)}', *(f'grid.{g}' for g in groups), *outputs]
         if cache_inputs:
             selected.append(f'grid.{ACTIVE}')
+            if groups:
+                selected.append(f'(SELECT count(*) FROM dimensions) AS {GROUP_COUNT}')
             for name in spec.metrics:
                 metric = self.metrics[name]
                 if (isinstance(metric, Metric) and not isinstance(metric, DerivedMetric)
                         and metric.null_value is not None and not metric.exclude_group_by
                         and references.get(name) is not None):
                     selected.append(f'{references[name]} AS {quote(input_name(name))}')
-        sql = f"""WITH raw AS (SELECT *, epoch_ns(CAST({quote(axis)} AS TIMESTAMP_NS)) AS __de_ns FROM {self._report_source} WHERE {where}),
-            bounds AS (SELECT {low_sql} AS lo, {high_sql} AS hi FROM raw HAVING count(*) >= 0)
-            {dimension_cte}, activity AS (
+
+        ctes.insert(0, f'bounds AS (SELECT {low_sql} AS lo, {high_sql} AS hi FROM raw HAVING count(*) >= 0)')
+        if dimension_cte and (unwindowed or cache_inputs):
+            ctes.insert(2, dimension_cte[2:])
+        if unwindowed:
+            # Legacy reference means include the filled slots of the reporting
+            # calendar. Only source-backed reference calculation needs this grid.
+            activity_match = ' AND '.join(f'a.{g} IS NOT DISTINCT FROM d.{g}' for g in groups) or 'TRUE'
+            ctes.extend((f"""activity AS (
                 SELECT {prefix}min(date_trunc('{unit}', {_time_sql('r.__de_ns')})) AS __de_first_bucket,
                     max(date_trunc('{unit}', {_time_sql('r.__de_ns')})) AS __de_last_bucket
-                FROM raw r CROSS JOIN bounds b WHERE r.__de_ns BETWEEN b.lo AND b.hi
-                {'GROUP BY ' + dimensions if groups else ''}
-            ), periods AS (
+                FROM __de_reporting_rows r {'GROUP BY ' + dimensions if groups else ''}
+            )""", f"""periods AS (
                 SELECT CAST(p AS TIMESTAMP_NS) AS __de_period, lo, hi FROM bounds,
                 LATERAL generate_series(date_trunc('{unit}', {_time_sql('lo')}),
                     date_trunc('{unit}', {_time_sql('hi')}), INTERVAL '1 {unit}') s(p) WHERE lo <= hi
-            ), grid AS (
+            )""", f"""grid AS (
                 SELECT {''.join(f'd.{g}, ' for g in groups)}__de_period,
                     coalesce(__de_period BETWEEN a.__de_first_bucket AND a.__de_last_bucket, FALSE) AS __de_active,
                     greatest(epoch_ns(__de_period), lo) AS __de_low_ns,
                     least(epoch_ns(CAST(__de_period + INTERVAL '1 {unit}' AS TIMESTAMP_NS))-1, hi) AS __de_endpoint_ns
                 FROM periods {'CROSS JOIN dimensions d' if groups else ''}
                 LEFT JOIN activity a ON {activity_match}
-            ) {', ' + ', '.join(ctes) if ctes else ''}
+            )"""))
+        else:
+            grouped = grains.get(tuple(groups))
+            if grouped:
+                observed = f'SELECT {prefix}__de_bucket AS __de_period FROM {grouped[0]}'
+            else:
+                observed = (f"SELECT DISTINCT {prefix}CAST(date_trunc('{unit}', {_time_sql('__de_ns')}) "
+                            "AS TIMESTAMP_NS) AS __de_period FROM __de_reporting_rows")
+            ctes.append(f"""grid AS (
+                SELECT observed.*, TRUE AS __de_active,
+                    greatest(epoch_ns(__de_period), bounds.lo) AS __de_low_ns,
+                    least(epoch_ns(CAST(__de_period + INTERVAL '1 {unit}' AS TIMESTAMP_NS))-1, bounds.hi) AS __de_endpoint_ns
+                FROM ({observed}) observed CROSS JOIN bounds
+            )""")
+        if rolling_ctes := compiler.ctes():
+            ctes.append(rolling_ctes)
+        sql = f"""WITH raw AS (SELECT *, epoch_ns(CAST({quote(axis)} AS TIMESTAMP_NS)) AS __de_ns
+            FROM {self._report_source} WHERE {where}),
+            {', '.join(ctes)}
             SELECT {', '.join(selected)} FROM grid {' '.join(joins)}
             ORDER BY {', '.join(['grid.__de_period', *(f'grid.{g}' for g in groups)])}"""
         return sql, params
@@ -871,6 +894,148 @@ class DuckDBEngine(PopulationStages):
             frame = reduce(lambda a,b: a.hstack(b), frames)
         return frame.select(list(spec.group_by) + list(selected))
 
+    def _cached_reference_periods(self, spec):
+        """Match finished, unwindowed values to references with the same query shape."""
+        columns = {}
+        groups = set(spec.group_by)
+        check_exclusions = groups and any(groups.intersection(getattr(m, 'exclude_group_by', ()))
+                                          for m in self.metrics.values())
+        for name in spec.metrics:
+            metric = self.metrics[name]
+            source = metric.metric if isinstance(metric, RollingMetric) else name
+            if self._has_rolling(source):
+                continue
+            if check_exclusions:
+                excluded = set()
+
+                def base(_, definition):
+                    excluded.update(definition.exclude_group_by)
+                    return exp.Null()
+
+                self._metric_ast(source, base_reference=base)
+                # A missing display group can still have non-null values
+                # in its retained-grain population on that day.
+                if groups.intersection(excluded):
+                    continue
+            columns[name] = source
+        shape = ("query", self._query_shape(spec), self._metric_registry_key())
+        dimensions = (spec.x, *spec.group_by)
+        anchor = None
+        inputs = {}
+        compatible = []
+        for key, entry in reversed(self._cache.items()):
+            if key[:3] != shape:
+                continue
+            available = [name for name, source in columns.items() if name not in inputs and source in key[3]]
+            if not entry.frame.height:
+                continue
+            keys = entry.frame.select(dimensions)
+            if spec.group_by and keys.select(spec.group_by).unique().height != entry.group_count:
+                continue
+            if anchor is not None and not anchor.equals(keys):
+                continue
+            anchor = keys
+            inputs.update((name, entry.frame[columns[name]].alias(name)) for name in available)
+            compatible.append((key[3], entry))
+        periods = anchor.hstack(list(inputs.values())) if inputs else None
+        return periods, tuple(inputs), compatible
+
+    def _reference_aggregate_types(self, compatible):
+        aggregate_types = {}
+        for names, entry in compatible:
+            for name in names:
+                metric = self.metrics[name]
+                if isinstance(metric, (DerivedMetric, RollingMetric)):
+                    continue
+                column = input_name(name) if metric.null_value is not None else name
+                if column in entry.types:
+                    aggregate_types.setdefault(name, entry.types[column])
+        return aggregate_types
+
+    def _reference_gaps(self, spec, periods):
+        """Check group activity spans and the full reporting calendar separately."""
+        import polars as pl
+
+        unit = _CALENDAR_UNITS[spec.grain]
+
+        def ordinal(axis):
+            if unit == 'year':
+                return axis.dt.year()
+            if unit == 'month':
+                return axis.dt.year() * 12 + axis.dt.month()
+            day_ns = 86_400_000_000_000
+            ns = axis.cast(pl.Datetime('ns')).cast(pl.Int64)
+            if unit == 'week':
+                return (ns + 3 * day_ns) // (7 * day_ns)  # Monday-based weeks.
+            return ns // {'day': day_ns, 'hour': day_ns // 24, 'minute': 60_000_000_000,
+                          'second': 1_000_000_000}[unit]
+
+        buckets = periods.select(*spec.group_by, ordinal(pl.col(spec.x)).alias('__de_slot'))
+        slot = pl.col('__de_slot')
+        stats = (slot.min().alias('__de_first'), slot.max().alias('__de_last'), pl.len().alias('__de_count'))
+        spans = buckets.group_by(spec.group_by).agg(*stats) if spec.group_by else buckets.select(*stats)
+        interior = spans.select((pl.col('__de_last') - pl.col('__de_first') + 1 != pl.col('__de_count')).any()).item()
+        if interior:
+            return True, True
+        _, low, high = self._time_reporting(spec)
+        first = spans['__de_first'].min() if low is None else ordinal(pl.Series([low], dtype=pl.Datetime('ns')))[0]
+        last = spans['__de_last'].max() if high is None else ordinal(pl.Series([high], dtype=pl.Datetime('ns')))[0]
+        full = spans.select((pl.col('__de_count') != last - first + 1).any()).item()
+        return False, full
+
+    def _empty_reference_value(self, name, aggregate_types):
+        """Value at a generated reporting slot with no source rows."""
+        from math import isfinite
+        metric = self.metrics[name]
+        source = metric.metric if isinstance(metric, RollingMetric) else name
+        metric = self.metrics[source]
+        if isinstance(metric, DerivedMetric):
+            def typed_null(dependency, _):
+                # Cached display replacements may promote the original aggregate
+                # type. Use the raw type so DuckDB binds the same operators.
+                kind = aggregate_types[dependency]
+                return exp.Var(this=f'CAST(NULL AS {kind})')
+
+            expression = self._metric_ast(source, base_reference=typed_null).sql(dialect='duckdb')
+            if metric.null_value is not None:
+                expression = f'coalesce(({expression}), {float(metric.null_value)!r})'
+            value = self._connection.sql(f'SELECT {expression}').fetchall()[0][0]
+        else:
+            value = metric.null_value
+        if value is None:
+            return None
+        value = float(value)
+        if not isfinite(value):
+            raise ValueError('Nonfinite empty bucket requires source-backed reference')
+        return value, metric.fill == 'all'
+
+    def _period_averages(self, spec, source, params=(), *, empty=None):
+        groups = [quote(g) for g in spec.group_by]
+        values = []
+        if empty:
+            unit = _CALENDAR_UNITS[spec.grain]
+            axis = quote(spec.x)
+            _, low, high = self._time_reporting(spec)
+            dates = [f"{op}({axis}) OVER ()" if bound is None else f"date_trunc('{unit}', {_time_sql(str(bound))})"
+                     for bound, op in ((low, 'min'), (high, 'max'))]
+            source = f"(SELECT *, date_diff('{unit}', {dates[0]}, {dates[1]}) + 1 AS __de_slots FROM {source}) periods"
+        for name in spec.metrics:
+            column = quote(name)
+            expression = f'AVG({column})'
+            if empty and name in empty:
+                replacement, full = empty[name]
+                slots = ('max(__de_slots)' if full else
+                         f"date_diff('{unit}', min({axis}), max({axis})) + 1")
+                missing = f'(({slots}) - count(*))'
+                expression = (f'CASE WHEN {missing} > 0 THEN '
+                              f'(coalesce(sum(CAST({column} AS DOUBLE)), 0) + {replacement!r} * {missing}) '
+                              f'/ (count({column}) + {missing}) ELSE {expression} END')
+            values.append(f'{expression} AS {column}')
+        sql = f'SELECT {", ".join(groups + values)} FROM {source}'
+        if groups:
+            sql += ' GROUP BY ' + ', '.join(groups) + ' ORDER BY ' + ', '.join(groups)
+        return self._connection.sql(sql, params=params).pl()
+
     def _mean_references(self, spec):
         if spec.grain == 'overall':
             raise ValueError('Mean references require a temporal display grain')
@@ -896,17 +1061,60 @@ class DuckDBEngine(PopulationStages):
                 frame = reduce(lambda a,b: a.hstack(b),frames)
             return frame.select(list(spec.group_by)+list(spec.metrics))
         key = ('time_means', repr(spec), self._metric_registry_key())
+
         def compute():
-            self._set_scopes(spec.filters)
-            sql, params = self._compile_time(spec, unwindowed=True)
-            groups = [self._column(g) for g in spec.group_by]
-            values = [f'AVG({quote(n)}) AS {quote(n)}' for n in spec.metrics]
-            sql = f'SELECT {", ".join(groups + values)} FROM ({sql}) AS __de_period_values'
-            if groups:
-                sql += ' GROUP BY ' + ', '.join(groups) + ' ORDER BY ' + ', '.join(groups)
-            sql, params = self._bind(sql, params)
-            return self._connection.sql(sql, params=params).pl()
+            periods, candidates, compatible = self._cached_reference_periods(spec)
+            reused = []
+            empty = {}
+            activity_gaps, full_gaps = self._reference_gaps(spec, periods) if candidates else (False, False)
+            aggregate_types = None
+            for name in candidates:
+                metric = self.metrics[name]
+                source = self.metrics[metric.metric] if isinstance(metric, RollingMetric) else metric
+                if not (full_gaps if source.fill == 'all' else activity_gaps):
+                    reused.append(name)
+                    continue
+                if isinstance(source, DerivedMetric) and aggregate_types is None:
+                    aggregate_types = self._reference_aggregate_types(compatible)
+                try:
+                    value = self._empty_reference_value(name, aggregate_types)
+                except (KeyError, duckdb.Error, TypeError, ValueError, OverflowError):
+                    continue
+                reused.append(name)
+                if value is not None:
+                    empty[name] = value
+            reused = tuple(reused)
+            frames = []
+            if reused:
+                relation = '__de_reference_periods'
+                self._connection.register(relation, periods.select(spec.x, *spec.group_by, *reused).to_arrow())
+                try:
+                    frames.append(self._period_averages(replace(spec, metrics=reused), relation, empty=empty))
+                except (duckdb.Error, TypeError, ValueError, OverflowError):
+                    reused = ()
+                finally:
+                    self._connection.unregister(relation)
+            missing = tuple(name for name in spec.metrics if name not in reused)
+            if missing:
+                self._set_scopes(spec.filters)
+                subset = replace(spec, metrics=missing)
+                sql, params = self._compile_time(subset, unwindowed=True)
+                sql, params = self._bind(sql, params)
+                frames.append(self._period_averages(subset, f'({sql}) AS __de_period_values', params))
+            return self._merge_references(spec, frames)
+
         return self._cached(key, compute)
+
+    @staticmethod
+    def _merge_references(spec, frames):
+        from functools import reduce
+        groups = list(spec.group_by)
+        if groups:
+            frame = reduce(lambda a, b: a.join(b, on=groups, how='full', coalesce=True, nulls_equal=True), frames)
+            frame = frame.sort(groups, nulls_last=True)
+        else:
+            frame = reduce(lambda a, b: a.hstack(b), frames)
+        return frame.select(groups + list(spec.metrics))
 
     def _overall_references(self, spec):
         """Grain-independent unwindowed totals/ratios, without registry mutation."""

@@ -48,8 +48,8 @@ class ExplicitAxisTests(unittest.TestCase):
             q=d.QuerySpec(('premium',),x='quote_date',grain='daily')
             other=replace(q,x='settlement_date')
             a=e.query(q);b=e.query(other)
-            self.assertEqual(a['premium'].to_list(),[10,20,None,30])
-            self.assertEqual(b['premium'].to_list(),[30,None,30])
+            self.assertEqual(a['premium'].to_list(),[10,20,30])
+            self.assertEqual(b['premium'].to_list(),[30,30])
             self.assertEqual(e.time_series_averages(q,modes='mean')['premium'][0],20)
             self.assertEqual(e.time_series_averages(other,modes='mean')['premium'][0],30)
             for spec in (q,other):
@@ -85,7 +85,7 @@ class ExplicitAxisTests(unittest.TestCase):
                 (date(2026,1,2),date(2026,1,2))),))
             self.assertEqual(e.query(filtered).row(0),(date(2026,1,2),20,1))
             settlement=d.QuerySpec(('rolling',),x='settlement_date',grain='daily')
-            self.assertEqual(e.query(settlement)['rolling'].to_list(),[30,30,30])
+            self.assertEqual(e.query(settlement)['rolling'].to_list(),[30,30])
 
     def test_date_filter_does_not_select_or_replace_the_axis(self):
         with d.DuckDBEngine(self.dataset,self.metrics) as e:

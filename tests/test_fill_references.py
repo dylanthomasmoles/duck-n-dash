@@ -35,56 +35,54 @@ class FillReferenceTests(unittest.TestCase):
 
     def a(self, frame): return frame.filter(pl.col('g')=='A')
 
-    def test_activity_default_real_zeros_interior_gaps_count_and_explicit_all(self):
+    def test_observed_values_include_real_zero_and_respect_replacements(self):
         with d.DuckDBEngine(self.ds,self.metrics) as e:
             f=self.a(e.query(replace(self.spec,metrics=self.spec.metrics+('raw_count',))))
-            self.assertEqual(f['q'].to_list(),[None,0,0,4,0,8,None,None])
-            self.assertEqual(f['rows'].to_list(),[None,1,0,1,0,1,None,None])
+            self.assertEqual(f['day'].to_list(),[date(2026,1,n) for n in (2,4,6)])
+            self.assertEqual(f['q'].to_list(),[0,4,8])
+            self.assertEqual(f['rows'].to_list(),[1,1,1])
             self.assertEqual(f['raw_count'].to_list(),f['rows'].to_list())
-            self.assertEqual(f['all'].to_list(),[0,0,0,4,0,8,0,0])
-            self.assertEqual(f['unfilled'].to_list(),[None,0,None,4,None,8,None,None])
-            self.assertEqual(f['override'].to_list(),[None,7,7,.5,7,.25,None,None])
-            self.assertEqual(f['override_all'].to_list(),[7,7,7,.5,7,.25,7,7])
+            self.assertEqual(f['all'].to_list(),[0,4,8])
+            self.assertEqual(f['unfilled'].to_list(),[0,4,8])
+            self.assertEqual(f['override'].to_list(),[7,.5,.25])
+            self.assertEqual(f['override_all'].to_list(),[7,.5,.25])
 
     def test_explicit_metric_nulls_nonzero_replacements_and_non_temporal_values(self):
         with d.DuckDBEngine(self.ds,tuple(replace(m,null_value=None) if m.name in ('q','rows') else m for m in self.metrics)) as e:
             f=self.a(e.query(replace(self.spec,metrics=self.spec.metrics+('zero_override',))))
-            self.assertEqual(f['q'].to_list(),[None,0,None,4,None,8,None,None])
-            self.assertEqual(f['rows'].to_list(),[None,1,None,1,None,1,None,None])
-            self.assertEqual(f['zero_override'].to_list(),[None,0,0,4,0,8,None,None])
-            self.assertEqual(f['override'][2],7)
-            self.assertIsNone(f['override'][6])
+            self.assertEqual(f['q'].to_list(),[0,4,8])
+            self.assertEqual(f['rows'].to_list(),[1,1,1])
+            self.assertEqual(f['zero_override'].to_list(),[0,4,8])
+            self.assertEqual(f['override'][0],7)
             total=e.query(d.QuerySpec(('override','rows'),filters=(d.Predicate('g','eq','absent'),)))
             self.assertEqual(total['override'][0],7);self.assertEqual(total['rows'][0],0)
 
-    def test_shared_activity_ignores_scopes_and_no_reporting_activity(self):
+    def test_row_presence_ignores_metric_scopes(self):
         with d.DuckDBEngine(self.ds,self.metrics) as e:
             q=replace(self.spec,metrics=('q','rows','all','picked'),start=date(2026,1,2),end=date(2026,1,7),
                       filters=(d.Predicate('g','eq','absent',scope='picked'),))
-            frame=e.query(q);a=self.a(frame);b=frame.filter(pl.col('g')=='B')
-            self.assertEqual(a['picked'].to_list(),[-2]*5+[None])
-            self.assertEqual(b['q'].null_count(),6);self.assertEqual(b['rows'].null_count(),6)
-            self.assertEqual(b['all'].to_list(),[0]*6)
+            frame=e.query(q)
+            self.assertEqual(self.a(frame)['picked'].to_list(),[-2]*3)
+            self.assertNotIn('B',frame['g'].to_list())
             empty=e.query(replace(q,group_by=(),filters=(d.Predicate('g','in',()),)))
-            self.assertEqual(empty['rows'].null_count(),6)
-            self.assertEqual(empty['all'].to_list(),[0]*6)
+            self.assertTrue(empty.is_empty())
 
-    def test_rolling_tail_history_inheritance_and_override(self):
+    def test_rolling_history_inheritance_and_override(self):
         metrics=self.metrics+(d.RollingMetric('all',d.CalendarWindow(periods=2),name='inherit'),
             d.RollingMetric('all',d.CalendarWindow(periods=2),name='restricted',fill='activity'),)
         with d.DuckDBEngine(self.ds,metrics) as e:
             q=replace(self.spec,metrics=('roll','roll_count','inherit','restricted'))
             a=self.a(e.query(q))
-            self.assertEqual(a['roll'].to_list(),[None,0,0,2,2,4,None,None])
-            self.assertEqual(a['roll_count'].to_list(),[None,1,.5,.5,.5,.5,None,None])
-            self.assertEqual(a['inherit'][-1],0);self.assertIsNone(a['restricted'][-1])
+            self.assertEqual(a['roll'].to_list(),[0,2,4])
+            self.assertEqual(a['roll_count'].to_list(),[1,.5,.5])
+            self.assertEqual(a['inherit'].to_list(),[0,2,4])
+            self.assertEqual(a['restricted'].to_list(),[0,2,4])
             history=e.query(replace(q,start=date(2026,1,7),end=date(2026,1,7)))
-            self.assertIsNone(self.a(history)['roll'][0])  # no reporting activity
-            self.assertEqual(self.a(history)['inherit'][0],4)  # all retains rolling history
+            self.assertTrue(history.is_empty())
             self.assertEqual(e.metrics['inherit'].fill,'all')
             self.assertEqual(e.metrics['restricted'].fill,'activity')
 
-    def test_rolling_average_activity_masks_ends_without_losing_history(self):
+    def test_rolling_observed_points_keep_history(self):
         metrics=(d.metrics.Mean('price','quotes'),
             d.RollingMetric('price',d.CalendarWindow(periods=3),name='average'),
             d.RollingMetric('price',d.CalendarWindow(periods=3),name='average_all',fill='all'),
@@ -92,15 +90,14 @@ class FillReferenceTests(unittest.TestCase):
         with d.DuckDBEngine(self.ds,metrics) as e:
             q=replace(self.spec,metrics=('average','average_all','adjusted'))
             a=self.a(e.query(q))
-            # Jan 6 includes Jan 4 history; Jan 7 still has window data but no activity.
-            self.assertEqual(a['average'].to_list(),[None,0,0,2,4,6,None,None])
-            self.assertEqual(a['average_all'].to_list(),[None,0,0,2,4,6,8,8])
-            self.assertIsNone(a['adjusted'][0]);self.assertIsNone(a['adjusted'][-2])
+            self.assertEqual(a['average'].to_list(),[0,2,6])
+            self.assertEqual(a['average_all'].to_list(),[0,2,6])
+            self.assertEqual(a['adjusted'].to_list(),[1,3,7])
             reporting=self.a(e.query(replace(q,start=date(2026,1,6))))
-            self.assertEqual(reporting['average'][0],6)  # pre-reporting history still counts
+            self.assertEqual(reporting['average'][0],6)
             scoped=self.a(e.query(replace(q,filters=(d.Predicate('day','range',
                 (date(2026,1,6),date(2026,1,8))),))))
-            self.assertEqual(scoped['average'].to_list(),[8,None,None])
+            self.assertEqual(scoped['average'].to_list(),[8])
 
     def test_mean_final_source_periods_include_fills_exclude_nulls_and_ratios(self):
         with d.DuckDBEngine(self.ds,self.metrics) as e:
@@ -150,12 +147,10 @@ class FillReferenceTests(unittest.TestCase):
         with d.DuckDBEngine(ds,metrics) as e:
             q=replace(self.spec,metrics=('plus','roll','rel'),filters=(d.Predicate('g','eq','A'),))
             f=e.query(q)
-            self.assertEqual(f['plus'].to_list(),[None,1,9,5,9,9,None,None])
-            self.assertIsNone(f['roll'][-2])
+            self.assertEqual(f['plus'].to_list(),[1,5,9])
+            self.assertEqual(f['roll'].to_list(),[0,2,4])
             tail=e.query(replace(q,start=date(2026,1,7),end=date(2026,1,7)))
-            self.assertEqual(tail.height,1)
-            self.assertIsNone(tail['roll'][0])  # group remains, but activity masks its output
-            self.assertIsNone(tail['rel'][0])
+            self.assertTrue(tail.is_empty())
             self.assertAlmostEqual(e.time_series_averages(q,modes={'rel':'overall'})['rel'][0],1/3)
 
     def test_null_group_alignment_empty_mapping_and_invalid_modes(self):
@@ -198,10 +193,10 @@ class FillReferenceTests(unittest.TestCase):
         with d.DuckDBEngine(d.Dataset(str(self.path)),
                 (d.metrics.Sum('q','q'),d.RollingMetric('q',d.DurationWindow(seconds=2),name='duration'))) as e:
             q=d.QuerySpec(('q',),grain='second',group_by=('g',),start=origin,end=origin+timedelta(seconds=4), x='ts')
-            self.assertEqual(self.a(e.query(q))['q'].to_list(),[None,0,None,4,None])
+            self.assertEqual(self.a(e.query(q))['q'].to_list(),[0,4])
             self.assertAlmostEqual(self.a(e.time_series_averages(q,modes='mean'))['q'][0],2)
             rolling=replace(q,metrics=('duration',))
-            self.assertIsNone(self.a(e.query(rolling))['duration'][-1])
+            self.assertEqual(self.a(e.query(rolling))['duration'].to_list(), [0, 4])
             self.assertAlmostEqual(self.a(e.time_series_averages(rolling,modes='mean'))['duration'][0],2)
 
     def test_controls_helpers_and_session_isolation(self):

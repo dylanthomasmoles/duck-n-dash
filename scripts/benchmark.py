@@ -232,8 +232,12 @@ def main():
             extended=replace(traffic_query,start=origin-timedelta(seconds=1),end=traffic_query.end+timedelta(seconds=1))
             start=perf_counter()
             extended_frame=engine.query(extended)
-            assert extended_frame['requests'][0] is None and extended_frame['requests'][-1] is None
-            assert extended_frame['failures_5s'][-1] is None
+            assert_frame_equal(extended_frame.drop('failures_5s'), traffic.drop('failures_5s'))
+            assert_frame_equal(extended_frame.select('failures_5s').head(119), traffic.select('failures_5s').head(119))
+            # Extending the exact upper instant restores the last bucket's full endpoint.
+            full_last = time_bound_ns(origin + timedelta(seconds=120)) - 1
+            assert_optional_mean(extended_frame['failures_5s'][-1], failure_window_mean(full_last))
+            axis_buckets = int((extended.end - extended.start).total_seconds()) + 1
             active=engine._connection.sql("SELECT date_diff('second',min(ts),max(ts))+1 FROM prepared").fetchall()[0][0]
             source_failures=engine._connection.sql('SELECT SUM(failures) FROM prepared').fetchall()[0][0]
             means=engine.time_series_averages(extended,modes={'requests':'mean','failures_5s':'mean','failure_rate':'overall'})
@@ -241,14 +245,13 @@ def main():
             assert isclose(means['failures_5s'][0],source_failures/active,rel_tol=1e-10)
             engine.set_metrics(tuple(replace(m,fill='all') if m.name in ('requests','failures_5s') else m for m in traffic_metrics))
             all_frame=engine.query(extended)
-            assert all_frame['requests'][0]==0 and all_frame['requests'][-1]==0
-            all_last=time_bound_ns(extended.end,upper=True)
-            expected_tail=failure_window_mean(all_last)
+            assert_frame_equal(all_frame.select('ts', 'requests'), traffic.select('ts', 'requests'))
+            expected_tail=failure_window_mean(full_last)
             assert_optional_mean(all_frame['failures_5s'][-1], expected_tail)
             all_mean=engine.time_series_averages(extended,modes={'requests':'mean'})['requests'][0]
-            assert isclose(all_mean,args.rows/extended_frame.height,rel_tol=1e-10)
+            assert isclose(all_mean,args.rows/axis_buckets,rel_tol=1e-10)
             fill_references=dict(seconds=round(perf_counter()-start,6),activity_buckets=active,
-                axis_buckets=extended_frame.height,activity_mean=means['requests'][0],all_axis_mean=all_mean)
+                axis_buckets=axis_buckets, observed_buckets=extended_frame.height,activity_mean=means['requests'][0],all_axis_mean=all_mean)
 
         filtered_dataset = replace(dataset, post_filter_columns=(Column('relative_income',
             'income / NULLIF(AVG(income) OVER (), 0)'),))

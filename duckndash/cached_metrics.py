@@ -12,6 +12,7 @@ from .models import CalendarWindow, DerivedMetric, Metric
 
 
 ACTIVE = '__de_active'
+GROUP_COUNT = '__de_reference_groups'
 
 
 def input_name(name):
@@ -23,11 +24,18 @@ class CachedQuery:
     frame: pl.DataFrame
     types: dict
     registry: dict
+    group_count: int | None = None
 
     @classmethod
     def from_relation(cls, relation, registry):
         types = dict(zip(relation.columns, map(str, relation.types)))
-        return cls(relation.pl(), types, dict(registry))
+        frame = relation.pl()
+        count = None
+        if GROUP_COUNT in types:
+            count = frame[GROUP_COUNT][0] if frame.height else None
+            frame = frame.drop(GROUP_COUNT)
+            del types[GROUP_COUNT]
+        return cls(frame, types, dict(registry), count)
 
 
 class _Unavailable(Exception):
@@ -47,7 +55,7 @@ class _CachedCompiler:
         self.candidates, self.dimensions = candidates, dimensions
         self.temporal = spec.grain != 'overall'
         self.inputs = {}
-        self.pad = False
+        self.fill_calendar = False
 
     def displayed(self, name):
         # An existing output can be carried across registries only when it is
@@ -103,15 +111,15 @@ class _CachedCompiler:
         metric = self.engine.metrics[name]
         value = self.base(name, metric)
         if metric.null_value is not None:
+            self.fill_calendar = True
             filled = f'coalesce({value}, {float(metric.null_value)!r})'
             if metric.fill == 'all':
-                self.pad = True
                 value = filled
             else:
                 value = f'CASE WHEN grid.{ACTIVE} THEN {filled} ELSE {value} END'
         partition = 'PARTITION BY ' + ', '.join(map(quote, spec.group_by)) + ' ' if spec.group_by else ''
         return (f'AVG({value}) OVER ({partition}ORDER BY grid.{quote(spec.x)} '
-                'ROWS BETWEEN 6 PRECEDING AND CURRENT ROW)')
+                "RANGE BETWEEN INTERVAL '6 days' PRECEDING AND CURRENT ROW)")
 
     def expression(self, name):
         engine = self.engine
@@ -152,19 +160,23 @@ class _CachedCompiler:
         frame = frame.with_columns(series.rename(input_name(name)) for name, (series, _) in self.inputs.items())
         source = '__de_cached_buckets'
         prefix = ''
-        if self.pad:
-            # fill='all' can supply explicit values for periods before the
-            # entire filtered population. Pad those six empty calendar days.
-            groups = ''.join(f'{quote(g)}, ' for g in self.spec.group_by)
-            grouping = 'GROUP BY ' + ', '.join(map(quote, self.spec.group_by)) if groups else 'HAVING count(*) > 0'
+        if self.fill_calendar:
+            # Generate only days within a requested endpoint's lookback.
+            # Real observations set each group's activity span.
+            groups = tuple(map(quote, self.spec.group_by))
+            keys = ''.join(f'{g}, ' for g in groups)
+            match = ''.join(f'b.{g} IS NOT DISTINCT FROM p.{g} AND ' for g in groups)
+            partition = 'PARTITION BY ' + ', '.join(f'p.{g}' for g in groups) if groups else ''
             axis = quote(self.spec.x)
-            prefix = f'''WITH __de_starts AS (
-                SELECT {groups}min({axis}) AS __de_first FROM {source} {grouping}
+            inputs = ''.join(f', b.{quote(input_name(n))}' for n in self.inputs)
+            prefix = f"""WITH __de_inputs AS MATERIALIZED (SELECT * FROM {source}), __de_days AS (
+                SELECT DISTINCT {keys}CAST({axis} AS TIMESTAMP) - i * INTERVAL '1 day' AS {axis}
+                FROM __de_inputs CROSS JOIN range(7) t(i)
             ), __de_padded AS (
-                SELECT * FROM {source} UNION ALL BY NAME
-                SELECT {groups}__de_first - i * INTERVAL '1 day' AS {axis},
-                    FALSE AS {ACTIVE}, -1 AS __de_row FROM __de_starts CROSS JOIN range(1, 7) t(i)
-            ) '''
+                SELECT p.*, coalesce(b.__de_row, -1::BIGINT) AS __de_row,
+                    p.{axis} >= min(b.{axis}) OVER ({partition}) AS {ACTIVE}{inputs}
+                FROM __de_days p LEFT JOIN __de_inputs b ON {match} p.{axis}=b.{axis}
+            ) """
             source = '__de_padded'
         cast_inputs = ''.join(f', CAST({quote(input_name(n))} AS {kind}) AS {quote(input_name(n))}'
                               for n, (_, kind) in self.inputs.items())
@@ -236,4 +248,4 @@ def augment(engine, spec, shape, dimensions):
     outputs = [carried[name] for name in spec.metrics] + list(sidecars.values())
     # A zero-dimension aggregate has a row but no identity columns.
     frame = frame.hstack(outputs) if dimensions else pl.DataFrame(outputs)
-    return CachedQuery(frame, types, dict(engine.metrics))
+    return CachedQuery(frame, types, dict(engine.metrics), anchor.group_count)

@@ -84,12 +84,22 @@ def ns_iso(value):
     return (datetime(1970, 1, 1) + timedelta(seconds=seconds)).isoformat() + f'.{fraction:09d}'
 
 
+def _validate_annotation_style(position, vertical):
+    if position not in ('top', 'bottom'):
+        raise ValueError("Annotation position must be 'top' or 'bottom'")
+    if not isinstance(vertical, bool):
+        raise TypeError("Annotation vertical must be boolean")
+
+
 @dataclass(frozen=True)
 class DateAnnotation:
     at: date | str
     text: str
+    position: Literal["top", "bottom"] = field(default="top", kw_only=True)
+    vertical: bool = field(default=False, kw_only=True)
 
     def __post_init__(self):
+        _validate_annotation_style(self.position, self.vertical)
         import re
         value = self.at
         if isinstance(value, str):
@@ -105,8 +115,11 @@ class DateAnnotation:
 class DatetimeAnnotation:
     at: datetime | str
     text: str
+    position: Literal["top", "bottom"] = field(default="top", kw_only=True)
+    vertical: bool = field(default=False, kw_only=True)
 
     def __post_init__(self):
+        _validate_annotation_style(self.position, self.vertical)
         object.__setattr__(self, 'at', naive_datetime(self.at))
 
 

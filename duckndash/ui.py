@@ -1,9 +1,11 @@
 """Streamlit orchestration; analytics live in engine.py."""
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from .base import BaseDisplay
 
 from .models import Predicate, Control, resolve_controls, naive_datetime
 from .views import ViewResults, display_filters
+from .plots.style import LegendStyle
+from .theme import legend_defaults
 
 
 Display = BaseDisplay
@@ -29,35 +31,80 @@ class Filter:
     label: str | None = None
     options: tuple | None = None
     scope: str | None = None
+    required: bool = False
 
-    def render(self, engine, key):
-        import streamlit as st
-        label = self.label or self.column.replace("_", " ").title()
+    def __post_init__(self):
+        if not isinstance(self.required, bool):
+            raise TypeError("required must be boolean")
+        if self.required and self.widget != "selectbox":
+            raise ValueError("required=True is supported only for selectbox filters")
+        if self.required and self.options is not None and (
+                self.default is None or self.default not in self.options):
+            raise ValueError(f"Required filter {self.column!r} needs a default from its configured options")
+
+    @staticmethod
+    def _endpoint(value):
+        from datetime import datetime
+        return value.isoformat(sep=' ') if isinstance(value, datetime) else (str(value) if value is not None else '')
+
+    def _initial(self, engine, applied=None):
         if self.widget in {"selectbox", "multiselect"}:
             options = list(self.options if self.options is not None else engine.filter_options(self.column))
             if self.widget == "multiselect":
-                value = st.multiselect(label, options, default=self.default, key=key)
+                return options, list(self.default or ())
+            default = self.default if self.default in options else None
+            if self.required and default is None and applied is not None and applied.value in options:
+                default = applied.value
+            return options, default
+        if self.widget == "boolean":
+            return [None, True, False], self.default
+        kind = 'datetime_range' if self.widget == 'datetime_range' else 'range'
+        low, high = engine.filter_options(self.column, kind)
+        default = self.default if self.default is not None else (low, high)
+        if self.widget == 'date_range':
+            from datetime import datetime
+            low, high = (v.date() if isinstance(v, datetime) else v for v in (low, high))
+            default = tuple(v.date() if isinstance(v, datetime) else v for v in default)
+        if self.widget in {'date_range', 'slider'}:
+            default = tuple(bound if endpoint is None else endpoint
+                            for bound, endpoint in zip((low, high), default))
+        return (low, high), default
+
+    def reset(self, state, key, initial):
+        choices, default = initial
+        if self.widget in {"numeric_range", "datetime_range"}:
+            for suffix, value in zip(("min", "max"), default):
+                state[f"{key}:{suffix}"] = self._endpoint(value)
+        elif self.widget in {"selectbox", "multiselect", "boolean"} or choices[0] is not None:
+            state[key] = default if self.widget in {"selectbox", "multiselect", "boolean"} else tuple(default)
+
+    def render(self, engine, key, *, initial=None):
+        import streamlit as st
+        label = self.label or self.column.replace("_", " ").title()
+        options, default = initial if initial is not None else self._initial(engine)
+        if self.widget in {"selectbox", "multiselect"}:
+            if self.widget == "multiselect":
+                value = st.multiselect(label, options, default=None if key in st.session_state else default, key=key)
                 return Predicate(self.column, "in", tuple(value) if value else None, scope=self.scope)
-            index = options.index(self.default) if self.default in options else None
+            index = options.index(default) if key not in st.session_state and default in options else None
             value = st.selectbox(label, options, index=index, key=key)
+            if self.required and (value is None or value not in options):
+                return None
             return Predicate(self.column, "eq", value, scope=self.scope)
         if self.widget == "boolean":
-            options = [None, True, False]
-            value = st.selectbox(label, options, index=options.index(self.default),
+            value = st.selectbox(label, options, index=None if key in st.session_state else options.index(default),
                                  format_func=lambda v: "All" if v is None else str(v), key=key)
             return Predicate(self.column, "eq", value, scope=self.scope)
         if self.widget == 'datetime_range':
-            from datetime import datetime
-            low, high = engine.filter_options(self.column, 'datetime_range')
+            low, high = options
             if low is None:
                 st.caption(f'{label}: no values')
                 return Predicate(self.column, 'range', None, scope=self.scope)
-            default = self.default if self.default is not None else (low, high)
             st.caption(f'Available range: {low.isoformat(sep=" ")} to {high.isoformat(sep=" ")}')
             left, right = st.columns(2)
             values = []
             for container, suffix, endpoint in ((left, 'min', default[0]), (right, 'max', default[1])):
-                initial = endpoint.isoformat(sep=' ') if isinstance(endpoint, datetime) else (str(endpoint) if endpoint is not None else '')
+                initial = self._endpoint(endpoint)
                 values.append(container.text_input(f'{label} {"minimum" if suffix == "min" else "maximum"}',
                               value=None if f'{key}:{suffix}' in st.session_state else initial,
                               key=f'{key}:{suffix}'))
@@ -70,13 +117,12 @@ class Filter:
                 return None
             return Predicate(self.column, 'range', parsed, scope=self.scope)
         if self.widget in {"slider", "numeric_range", "date_range"}:
-            low, high = engine.filter_options(self.column, "range")
+            low, high = options
             if low is None:
                 st.caption(f"{label}: no values")
                 return Predicate(self.column, "range", None, scope=self.scope)
             if self.widget == "numeric_range":
                 from decimal import Decimal, InvalidOperation
-                default = self.default if self.default is not None else (low, high)
                 st.caption(f"Available range: {low:,} to {high:,}")
                 left, right = st.columns(2)
                 raw_low = left.text_input(f"{label} minimum", value=None if f"{key}:min" in st.session_state else ("" if default[0] is None else str(default[0])), placeholder=str(low), key=f"{key}:min")
@@ -91,12 +137,7 @@ class Filter:
                     st.warning(f"{label}: enter valid numbers with minimum no greater than maximum.")
                     return None
                 return Predicate(self.column, "range", values, scope=self.scope)
-            default = self.default if self.default is not None else (low, high)
             if self.widget == "date_range":
-                from datetime import datetime
-                low = low.date() if isinstance(low, datetime) else low
-                high = high.date() if isinstance(high, datetime) else high
-                default = tuple(v.date() if isinstance(v, datetime) else v for v in default)
                 value = st.date_input(label, value=default, min_value=low, max_value=high, key=key)
                 if len(value) != 2:
                     st.warning("Select both range endpoints.")
@@ -124,44 +165,51 @@ class FilterGroup:
     def render(self, engine, *, key):
         import streamlit as st
         state_key = f"{key}:applied"
-        was_cleared = st.session_state.pop(f"{key}:cleared", False)
+        previous = st.session_state.get(state_key, (None,) * len(self.filters))
+        if len(previous) != len(self.filters):
+            previous = (None,) * len(self.filters)
+        initial = tuple(f._initial(engine, old) for f, old in zip(self.filters, previous))
 
-        def clear():
-            for i, f in enumerate(self.filters):
-                widget_key = f"{key}:{i}"
-                if f.widget == "multiselect":
-                    st.session_state[widget_key] = []
-                elif f.widget in {"selectbox", "boolean"}:
-                    st.session_state[widget_key] = None
-                elif f.widget in {"numeric_range", "datetime_range"}:
-                    st.session_state[f"{widget_key}:min"] = ""
-                    st.session_state[f"{widget_key}:max"] = ""
-                else:
-                    bounds = engine.filter_options(f.column, "range")
-                    if bounds[0] is not None:
-                        st.session_state[widget_key] = bounds
-            st.session_state[state_key] = ()
-            st.session_state[f"{key}:cleared"] = True
+        def reset():
+            for i, (f, settings) in enumerate(zip(self.filters, initial)):
+                f.reset(st.session_state, f"{key}:{i}", settings)
+            st.session_state[f"{key}:reset_pending"] = True
 
+        resetting = st.session_state.pop(f"{key}:reset_pending", False)
 
         def widgets():
-            return tuple(f.render(engine, f"{key}:{i}") for i, f in enumerate(self.filters))
+            return tuple(f.render(engine, f"{key}:{i}", initial=settings)
+                         for i, (f, settings) in enumerate(zip(self.filters, initial)))
 
         with st.expander(self.title or self.name, expanded=self.expanded):
             if self.apply_button:
                 with st.form(f"{key}:form"):
                     draft = widgets()
-                    apply_column, clear_column = st.columns(2)
+                    apply_column, reset_column = st.columns(2)
                     with apply_column:
                         submitted = st.form_submit_button("Apply filters")
-                    with clear_column:
-                        st.form_submit_button("Clear filters", on_click=clear)
+                    with reset_column:
+                        st.form_submit_button("Reset filters", on_click=reset)
             else:
                 draft, submitted = widgets(), True
-                st.button("Clear filters", key=f"{key}:clear", on_click=clear)
-        if not was_cleared and all(p is not None for p in draft) and (submitted or state_key not in st.session_state):
+                st.button("Reset filters", key=f"{key}:reset", on_click=reset)
+        if all(p is not None for p in draft) and (resetting or submitted or state_key not in st.session_state):
             st.session_state[state_key] = draft
-        return st.session_state.get(state_key, ())
+        applied = list(st.session_state.get(state_key, previous))
+        for i, (f, (choices, default), p) in enumerate(zip(self.filters, initial, applied)):
+            if f.required and (p is None or p.value is None or p.value not in choices
+                               or p != Predicate(f.column, "eq", p.value, scope=f.scope)):
+                if default is not None and default in choices:
+                    applied[i] = Predicate(f.column, "eq", default, scope=f.scope)
+                    st.session_state[state_key] = tuple(applied)
+                    continue
+                label = f.label or f.column
+                if choices:
+                    st.error(f"Select a value for required filter {label!r} and apply it, or configure a valid default.")
+                else:
+                    st.error(f"Required filter {label!r} has no available choices. Check the source data or configure options.")
+                st.stop()
+        return tuple(p for p in applied if p is not None)
 
 
 @dataclass
@@ -210,12 +258,15 @@ class PlotGroup:
     plots: Display | list[Display] | tuple[Display, ...]
     max_columns: int = 2
     title: str | None = None
+    legend: LegendStyle | None = field(default=None, kw_only=True)
 
     def __post_init__(self):
         self.plots = (self.plots,) if isinstance(self.plots, BaseDisplay) else tuple(self.plots)
         self.validate()
 
     def validate(self):
+        if self.legend is not None and not isinstance(self.legend, LegendStyle):
+            raise TypeError("PlotGroup.legend must be a LegendStyle")
         if isinstance(self.max_columns, bool) or not isinstance(self.max_columns, int) or self.max_columns < 1:
             raise ValueError("PlotGroup.max_columns must be a positive integer")
         if any(not isinstance(p, BaseDisplay) for p in self.plots):
@@ -227,11 +278,12 @@ class PlotGroup:
         if not visible:
             return
         st.subheader(self.title or self.name)
-        for start in range(0, len(visible), self.max_columns):
-            row = visible[start:start + self.max_columns]
-            for column, plot in zip(st.columns(len(row)), row):
-                with column:
-                    render_plot(plot)
+        with st.container(gap="xsmall"), legend_defaults(self.legend):
+            for start in range(0, len(visible), self.max_columns):
+                row = visible[start:start + self.max_columns]
+                for column, plot in zip(st.columns(len(row), gap="small", wrap=True), row):
+                    with column:
+                        render_plot(plot)
 
 
 @dataclass(frozen=True)

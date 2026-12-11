@@ -41,7 +41,7 @@ class WindowTests(unittest.TestCase):
             self.assertEqual(engine.metrics[roll.name].format, '.1%')
             self.assertIn('Conversion', engine.metrics[roll.name].label)
             frame = engine.query(QuerySpec(('conversion', roll.name), grain='daily', x='quote_date'))
-            self.assertEqual(frame.height, 31)
+            self.assertEqual(frame.height, 3)
         for kwargs in ({'periods': 0}, {'periods': 2.5}, {'grain': 'hours'}):
             with self.assertRaises(ValueError):
                 CalendarWindow(**kwargs)
@@ -117,7 +117,7 @@ class WindowTests(unittest.TestCase):
             self.assertAlmostEqual(frame['quotes_3d'][0],10/3)  # explicit zeros participate
         with self.engine(RollingMetric('quotes', CalendarWindow(periods=3),  fill='all')) as engine:
             empty = engine.query(QuerySpec(('quotes_3d',), grain='daily', start=date(2024, 3, 10), end=date(2024, 3, 10), x='quote_date'))
-            self.assertEqual(empty['quotes_3d'][0], None)  # no inherited post-average replacement
+            self.assertTrue(empty.is_empty())
 
     def test_invalid_contexts_cycles_and_cache_reuse(self):
         roll = RollingMetric('quotes')

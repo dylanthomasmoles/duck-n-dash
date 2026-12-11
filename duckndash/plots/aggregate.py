@@ -9,11 +9,36 @@ import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 
 from ..models import (BinSpec, Control, DataView, DateAnnotation, DatetimeAnnotation,
-                      Predicate, QuerySpec, time_bound_ns, ns_iso, reference_modes, RollingMetric, CalendarWindow, DurationWindow)
-from ..theme import series_color, trace_meta, neutral_color
+                      Predicate, QuerySpec, time_bound_ns, ns_iso, reference_modes, DerivedMetric, RollingMetric, CalendarWindow, DurationWindow)
+from ..theme import annotation_colours, series_color, trace_meta, neutral_color
 from ..views import aggregate, check_view_binding, operation
 from .base import (BasePlot, _metric_names, _layout, _group_columns, _group_label,
                    _grouped_frames, _ordered_groups)
+
+
+_PERIOD_OFFSETS = {'second': '1s', 'minute': '1m', 'hourly': '1h', 'daily': '1d',
+                   'weekly': '1w', 'monthly': '1mo', 'annually': '1y'}
+
+
+def _with_period_gaps(axis, series, grain, metric):
+    offset = _PERIOD_OFFSETS[grain]
+    next_period = axis.dt.offset_by(offset)
+    gaps = (next_period < axis.shift(-1)).fill_null(False)
+    if not gaps.any():
+        return axis, series
+    previous_period = axis.dt.offset_by('-' + offset)
+    points_x, points_y = [], []
+    fill = None if isinstance(metric, (DerivedMetric, RollingMetric)) else getattr(metric, 'null_value', None)
+    for i, (x, y) in enumerate(zip(axis, series)):
+        points_x.append(x)
+        points_y.append(y)
+        if gaps[i]:
+            points_x.append(next_period[i])
+            points_y.append(fill)
+            if fill is not None and previous_period[i + 1] > next_period[i]:
+                points_x.append(previous_period[i + 1])
+                points_y.append(fill)
+    return points_x, points_y
 
 
 def _xy_figure_from_data(plot, frame, metrics, *, query=None, x=None, apply_customise=True):
@@ -29,11 +54,16 @@ def _xy_figure_from_data(plot, frame, metrics, *, query=None, x=None, apply_cust
         for name in query.metrics:
             metric = metrics[name]
             index = len(fig.data)
+            points_x, points_y = data[x], data[name]
+            if query.grain in _PERIOD_OFFSETS:
+                points_x, points_y = _with_period_gaps(points_x, points_y, query.grain, metric)
             fig.add_scatter(line=dict(color=series_color(index)),
                             meta=trace_meta('metric',metric=name,source=x,group=zip(query.group_by,group)),
-                            legendgroup=f'series:{index}', x=data[x], y=data[name], mode="lines+markers", connectgaps=False,
-                            name=metric.label + (f" · {suffix}" if suffix else ""),
-                            hovertemplate=("%{x}<br>%{y:" + metric.format + "}<extra>%{fullData.name}</extra>") if metric.format else None)
+                            legendgroup=f'series:{index}', x=points_x, y=points_y, mode="lines+markers", connectgaps=False,
+                            name=suffix if suffix and len(query.metrics) == 1 else metric.label + (f" · {suffix}" if suffix else ""),
+                            hovertemplate=("%{x}<br>" + metric.label + ": %{y"
+                                           + (":" + metric.format if metric.format else "")
+                                           + "}<extra>%{fullData.name}</extra>"))
     fig.update_xaxes(title=x)
     if len(query.metrics) == 1 and metrics[query.metrics[0]].format:
         fig.update_yaxes(tickformat=metrics[query.metrics[0]].format)
@@ -137,6 +167,7 @@ class TimeSeriesPlot(BasePlot):
         if modes and average_frame is None:
             raise ValueError('average_frame is required when average_lines is enabled')
         figure = _xy_figure_from_data(self, frame, metrics, query=query, x=x, apply_customise=False)
+        label_colour, label_background = annotation_colours() if modes or self.annotations else (None, None)
         if modes:
             groups = frame.partition_by(list(query.group_by), as_dict=True) if query.group_by else {(): frame}
             references = average_frame.partition_by(list(query.group_by), as_dict=True) if query.group_by else {(): average_frame}
@@ -187,8 +218,8 @@ class TimeSeriesPlot(BasePlot):
                                        text=['', label] if len(coordinates)>1 else [label],
                                        texttemplate=(['', '%{y' + (':' + metrics[name].format if metrics[name].format else '') + '}']
                                                      if len(coordinates)>1 else ['%{y' + (':' + metrics[name].format if metrics[name].format else '') + '}']),
-                                       textposition=text_position, line=dict(color=primary.line.color, dash='solid'),
-                                       textfont=dict(color=primary.line.color),
+                                       textposition=text_position, line=dict(color=primary.line.color, dash='dot'),
+                                       textfont=dict(color=label_colour),
                                        legendgroup=primary.legendgroup, showlegend=False,
                                        meta={**primary.meta, 'role':'reference', 'reference_mode':modes[name],
                                              'source_grain':source_grain if modes[name] == 'mean' else None},
@@ -217,18 +248,28 @@ class TimeSeriesPlot(BasePlot):
             combined = {}
             for annotation in self.annotations:
                 coordinate = time_bound_ns(annotation.at)
-                if bounds[0] <= coordinate <= bounds[1]:
-                    combined.setdefault(coordinate, []).append(annotation.text)
-            for coordinate, labels in combined.items():
+                if (bounds[0] <= coordinate <= bounds[1]
+                        and (viewport[0] is None or viewport[0] <= coordinate)
+                        and (viewport[1] is None or coordinate <= viewport[1])):
+                    key = (coordinate, annotation.position, annotation.vertical)
+                    combined.setdefault(key, []).append(annotation.text)
+            for coordinate in dict.fromkeys(key[0] for key in combined):
                 at = ns_iso(coordinate)
                 figure.add_shape(type='line', x0=at, x1=at, y0=0, y1=1,
                                  xref='x', yref='paper', line=dict(color=neutral_color(), dash='dash'))
-                figure.add_annotation(x=at, y=1.04, xref='x', yref='paper', text='<br>'.join(labels),
-                                      showarrow=False)
+            for (coordinate, position, vertical), labels in combined.items():
+                top = position == 'top'
+                figure.add_annotation(x=ns_iso(coordinate), y=1 if top else 0, xref='x', yref='paper',
+                                      yanchor='bottom' if top else 'top',
+                                      yshift=3 if top else -3, textangle=-90 if vertical else 0,
+                                      text='<br>'.join(labels), showarrow=False, borderpad=3,
+                                      font=dict(color=label_colour), bgcolor=label_background)
             figure.update_xaxes(range=[ns_iso(min(bounds[0], time_bound_ns(frame[x].min()))),
                                        ns_iso(max(bounds[1], time_bound_ns(frame[x].max())))])
-        if self.annotations or self.average_lines:
-            figure.update_layout(margin=dict(t=110, r=120))
+        if self.annotations:
+            vertical_top = any(a.vertical and a.position == 'top' for a in self.annotations)
+            vertical_bottom = any(a.vertical and a.position == 'bottom' for a in self.annotations)
+            figure.update_layout(margin=dict(t=110 if vertical_top else 76, b=124 if vertical_bottom else 96))
         if zoomed:
             axis_range = [ns_iso(value) if value is not None else None for value in viewport]
             figure.update_xaxes(range=axis_range, autorange='min' if self.start is None

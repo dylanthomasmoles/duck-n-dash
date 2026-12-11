@@ -44,10 +44,10 @@ class RollingMeanTests(unittest.TestCase):
                  d.RollingMetric('count',d.CalendarWindow('weeks',3),name='tail',fill='all'))
         with d.DuckDBEngine(ds,metrics) as e:
             f=e.query(d.QuerySpec(('count','skip','filled','tail'),grain='weekly',start=self.start,end=self.start+timedelta(weeks=6), x='day'))
-            self.assertEqual(f['count'].to_list(),[1,None,None,1,1,None,None])
-            self.assertEqual(f['skip'].to_list(),[1,1,1,1,1,None,None])
-            self.assertEqual(f['filled'].to_list(),[1,.5,1/3,1/3,2/3,None,None])
-            self.assertEqual(f['tail'].to_list(),[1]*7)
+            self.assertEqual(f['count'].to_list(),[1,1,1])
+            self.assertEqual(f['skip'].to_list(),[1,1,1])
+            self.assertEqual(f['filled'].to_list(),[1,1/3,2/3])
+            self.assertEqual(f['tail'].to_list(),[1]*3)
 
     def test_nested_derived_independent_missing_dependencies_and_pure_ratio(self):
         ds=self.write([1.,1.,1.])
@@ -168,8 +168,8 @@ class RollingMeanTests(unittest.TestCase):
                            start=datetime(2025, 1, 8), end=datetime(2025, 1, 22))
         with d.DuckDBEngine.from_frame(facts, metrics) as engine:
             result = engine.query(spec)
-            self.assertEqual(result.select("short", "long").rows(), [(12., 12.), (6., 6.), (3., 6.)])
-            self.assertEqual(result["group"].to_list(), [None, None, None])
+            self.assertEqual(result.select("short", "long").rows(), [(12., 12.), (3., 6.)])
+            self.assertEqual(result["group"].to_list(), [None, None])
             self.assertEqual(engine.explain(spec)["sql"].count("_aligned_buckets AS ("), 1)
 
 

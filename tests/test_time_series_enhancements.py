@@ -66,14 +66,14 @@ class TimeEnhancementTests(unittest.TestCase):
     def test_second_boundaries_subseconds_and_missing_bucket(self):
         with self.engine() as engine:
             frame=engine.query(QuerySpec(('quotes','ratio'),grain='second', x='ts'))
-            self.assertEqual(frame['quotes'].to_list(),[4,2,14,0,5])
+            self.assertEqual(frame['quotes'].to_list(),[4,2,14,5])
             self.assertEqual(frame['ratio'][0],.5)
-            self.assertIsNone(frame['ratio'][3])
+            self.assertNotIn(datetime(2026,11,14,0,0,1), frame['ts'].to_list())
             self.assertEqual(frame['ts'][2],datetime(2026,11,14))
             self.assertEqual(frame['ts'].dtype,pl.Datetime('ns'))
         with DuckDBEngine(self.dataset, (Metric('quotes','SUM(quotes)'),)) as engine:
             frame=engine.query(QuerySpec(('quotes',),grain='second', x='ts'))
-            self.assertIsNone(frame['quotes'][3])
+            self.assertEqual(frame['quotes'][3],5)
             self.assertEqual(frame['quotes'][0],4)
 
     def test_minute_hour_day_bounds_and_exact_endpoint(self):
@@ -84,7 +84,7 @@ class TimeEnhancementTests(unittest.TestCase):
             exact=engine.query(QuerySpec(('quotes',),grain='daily',start=datetime(2026,11,14),end=datetime(2026,11,14,0,0,0,500000), x='ts'))
             self.assertEqual(exact['quotes'][0],14)
             day=engine.query(QuerySpec(('quotes',),grain='second',start=date(2026,11,14),end=datetime(2026,11,14,0,0,2), x='ts'))
-            self.assertEqual(day['quotes'].to_list(),[14,0,5])
+            self.assertEqual(day['quotes'].to_list(),[14,5])
             combined=engine.query(QuerySpec(('quotes',),grain='second',start=date(2026,11,13),
                 filters=(Predicate('ts','range',(datetime(2026,11,14),datetime(2026,11,14,0,0,0,500000))),), x='ts'))
             self.assertEqual(combined['quotes'].to_list(),[14])
@@ -105,7 +105,7 @@ class TimeEnhancementTests(unittest.TestCase):
             self.assertIn('2-second',engine.metrics['smooth'].label)
             frame=engine.query(QuerySpec(('smooth',),grain='second', x='ts'))
             # First endpoint is 23:59:58.999999999: includes both observations.
-            self.assertEqual(frame['smooth'].to_list(),[4,3,8,7,5])
+            self.assertEqual(frame['smooth'].to_list(),[4,3,8,5])
             exact=engine.query(QuerySpec(('smooth',),grain='second',start=datetime(2026,11,14),end=datetime(2026,11,14), x='ts'))
             self.assertEqual(exact['smooth'][0],3) # (23:59:58, midnight], lower endpoint excluded
             coarse=engine.query(QuerySpec(('smooth',),grain='daily',start=datetime(2026,11,14),end=datetime(2026,11,14), x='ts'))
@@ -133,9 +133,9 @@ class TimeEnhancementTests(unittest.TestCase):
                          RollingMetric('quotes',CalendarWindow(periods=1),name='calendar')) as engine:
             frame=engine.query(QuerySpec(('seconds','minutes','minutes2','calendar'),grain='second', x='ts'))
             self.assertEqual(frame['seconds'][1],3)
-            self.assertEqual(frame['seconds'][3],7)
-            self.assertEqual(frame['minutes'][3],10)
-            self.assertEqual(frame['minutes2'][3],10)  # two observed minute totals averaged independently
+            self.assertEqual(frame['seconds'][3],5)
+            self.assertEqual(frame['minutes'][3],12.5)
+            self.assertEqual(frame['minutes2'][3],12.5)  # two observed minute totals averaged independently
             self.assertEqual(frame['calendar'][2],14)
             # The exact instant includes three intersected second buckets, all observed here.
             self.assertEqual(engine.query(QuerySpec(('seconds',),grain='second',start=datetime(2026,11,14),end=datetime(2026,11,14), x='ts'))['seconds'][0],3)
@@ -194,7 +194,7 @@ class TimeEnhancementTests(unittest.TestCase):
             self.assertEqual(len(nulls.data),3)
             self.assertTrue(all(t.name != 'undefined · reference' for t in nulls.data))
 
-    def test_datetime_widgets_validation_clear_and_day_range(self):
+    def test_datetime_widgets_validation_reset_and_day_range(self):
         script=f'''
 from duckndash import *
 Dashboard('Datetime UI',Dataset({str(self.path)!r}),(Metric('quotes','SUM(quotes)'),),
@@ -203,7 +203,8 @@ Dashboard('Datetime UI',Dataset({str(self.path)!r}),(Metric('quotes','SUM(quotes
 '''
         app=AppTest.from_string(script).run()
         self.assertFalse(app.exception)
-        high=app.text_input[1].value
+        defaults = [v.value for v in app.text_input]
+        high=defaults[1]
         self.assertTrue(high.startswith('2026-11-14 00:00:02'))
         app.text_input[0].set_value('2026-11-14 00:00:00')
         app.text_input[1].set_value('2026-11-14T00:00:00.500000')
@@ -218,15 +219,15 @@ Dashboard('Datetime UI',Dataset({str(self.path)!r}),(Metric('quotes','SUM(quotes
         self.assertTrue(app.warning)
         app.multiselect[0].set_value(['A'])
         app.button(key='FormSubmitter:Datetime UI:filter:group:form-Apply filters').click().run()
-        app.button(key='FormSubmitter:Datetime UI:filter:time:form-Clear filters').click().run()
-        self.assertEqual([v.value for v in app.text_input],['',''])
-        self.assertEqual(app.session_state['Datetime UI:filter:time:applied'],())
+        app.button(key='FormSubmitter:Datetime UI:filter:time:form-Reset filters').click().run()
+        self.assertEqual([v.value for v in app.text_input], defaults)
+        self.assertEqual(tuple(str(value) for value in app.session_state['Datetime UI:filter:time:applied'][0].value), tuple(defaults))
         self.assertEqual(app.session_state['Datetime UI:filter:group:applied'][0].value,('A',))
         self.assertFalse(app.exception)
         day_script=script.replace("'datetime_range'", "'date_range'")
         day_app=AppTest.from_string(day_script).run()
         self.assertFalse(day_app.exception)
-        day_app.button(key='FormSubmitter:Datetime UI:filter:time:form-Clear filters').click().run()
+        day_app.button(key='FormSubmitter:Datetime UI:filter:time:form-Reset filters').click().run()
         self.assertFalse(day_app.exception)
 
     def test_native_ns_midnight_and_filter_defaults_cover_maximum(self):
@@ -271,7 +272,7 @@ Dashboard('Intraday controls',Dataset({str(self.path)!r}),
                                       annotations=DateAnnotation('2026-11-14','Midnight'), x='ts').figure(engine)
             self.assertEqual(len(figure.layout.shapes),1)
             self.assertEqual(len(figure.data),2)
-            self.assertEqual(frame.height,5)
+            self.assertEqual(frame.height,4)
 
     def test_intraday_requires_timestamp_and_timezone_free_values(self):
         with self.assertRaises(ValueError):

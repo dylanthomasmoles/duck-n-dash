@@ -84,6 +84,52 @@ appearance; see the usage guide's separate-process launch commands.
 | Joint metric uncertainty across groups | BootstrapSpec + BootstrapDisplay with existing plots |
 | Bespoke Plotly or native display | BasePlot / BaseDisplay dataclass subclass |
 
+## Axis labels, references, and PlotGroup styling
+
+```python
+quotes = dnd.TimeSeriesPlot(
+    "Daily quotes", x="quote_date", y="quotes",
+    x_axis=dnd.AxisStyle(label="Quote date"),
+    y_axis=dnd.AxisStyle(label="", show_tick_labels=False),
+    average_lines="mean",
+    annotations=dnd.DateAnnotation("2026-04-15", "New prices",
+                                   position="bottom", vertical=True),
+)
+conversion = dnd.TimeSeriesPlot(
+    "Conversion", x="quote_date", y="conversion", average_lines="overall",
+    style=dnd.PlotStyle(legend=dnd.LegendStyle("right", max_height=72)),
+)
+trends = dnd.PlotGroup("Trends", (quotes, conversion),
+                       legend=dnd.LegendStyle("bottom", max_height=56))
+```
+
+An empty axis label removes the title. Set `show_tick_labels=False` to hide
+the tick labels independently. The group legend provides defaults for its
+plots, and the explicit legend on Conversion takes precedence. Overflow uses
+Plotly's legend scrolling. A single-metric grouped time series or XY chart
+uses group names in the legend and identifies the metric in hover text.
+
+Use `"mean"` for the average of period values and `"overall"` for the aggregate
+over the reporting population. A mean conversion reference averages period
+ratios. An overall conversion reference divides total sales by total quotes.
+`average_lines=True` retains overall behavior. A metric-to-mode mapping can
+mix the two modes in one plot. Reference traces share the series legend
+toggle. Annotations support top or bottom placement and vertical text.
+
+```python
+accounts = dnd.FilterGroup("Portfolio", dnd.Filter(
+    "portfolio", "selectbox", options=("Retail", "Commercial"),
+    default="Retail", required=True,
+))
+```
+
+**Reset filters** restores this group's draft and applied values together.
+This example returns to Retail. A required selectbox with configured choices
+needs a valid default. With source-derived choices, the dashboard requires a
+valid default or a valid selected choice before running display queries.
+Other groups keep their selections. Optional filters without a default keep
+their usual initial values, including source bounds for range widgets.
+
 ## Share aggregated data across displays
 
 Visible displays with compatible queries share an aggregate automatically. Use
@@ -176,6 +222,12 @@ class ScaledQuotes(dnd.TimeSeriesPlot):
 plot = ScaledQuotes("Scaled quotes", x="quote_date", y="quotes", grain="weekly")
 table = dnd.DataTable.from_plot("Scaled values", plot)
 ```
+
+Time-series queries and exported tables contain observed period/group rows.
+A row with qualifying source observations remains present when its metric
+outputs are null or zero. Charts can add presentation-only gap points, and
+rolling and reference calculations still account for calendar positions where
+their definitions need them.
 
 The plot, table and export use the prepared values. A selected table can resolve
 the source plot's primary data while the chart is hidden. Chart-only references
@@ -272,8 +324,9 @@ Do not compare different populations as though their discrimination were identic
 ## Customisation, errors and migration
 
 For temporal metrics, fill defaults to activity: final replacements apply only
-between a group's first/last observed reporting buckets. Select fill="all" for
-the old complete-axis behaviour. Scopes do not redefine activity; zero observations
+between a group's first/last observed reporting buckets. Select fill="all" to
+extend fill to the calculation's full calendar where applicable. Scopes do not
+redefine activity; zero observations
 count and absent groups have no span. Rolling outputs are null outside the span,
 even if their windows contain earlier observations; select fill="all" to retain
 those tails. Pre-reporting history still contributes within the span.

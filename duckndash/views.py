@@ -5,7 +5,7 @@ from typing import Callable
 
 from duckdb import OutOfMemoryException
 
-from .models import DataView, QuerySpec
+from .models import DataView, QuerySpec, reference_modes
 
 
 @dataclass(frozen=True)
@@ -66,6 +66,7 @@ class ViewResults:
         self.frames = {}
         self.prepared = {}
         self.planned = {}
+        self.reference_plans = {}
         self.failures = failures if failures is not None else OrderedDict()
 
     @property
@@ -84,7 +85,16 @@ class ViewResults:
                 yield from self._aggregates(request.display.data_requests(chart=False))
 
     def plan(self, displays, filters):
-        self._plan((display.data_requests(), display_filters(display, filters)) for display in displays)
+        declarations = [(display.data_requests(), display_filters(display, filters)) for display in displays]
+        self._plan(declarations)
+        for requests, applied in declarations:
+            for request in requests.values():
+                if not isinstance(request, Operation) or request.method != 'time_series_averages':
+                    continue
+                spec = self.effective(request.args[0], applied)
+                for name, mode in reference_modes(request.options.get('modes', 'overall'), spec.metrics).items():
+                    key = (repr(replace(spec, metrics=())), mode)
+                    self.reference_plans.setdefault(key, {})[name] = None
 
     def _plan(self, declarations):
         batches = {}
@@ -123,9 +133,7 @@ class ViewResults:
                         if request.view_name is not None and combined_key == key:
                             self._view_memory_error(request, error)
                         raise
-                    self.failures[failure] = None
-                    while len(self.failures) > self.engine.cache_entries:
-                        self.failures.popitem(last=False)
+                    self._remember_failure(failure)
         if combined_key in self.frames:
             frame = self.frames[combined_key]
         else:
@@ -140,12 +148,46 @@ class ViewResults:
         dimensions = (projection.x,) if projection.x is not None else ()
         return frame.select(*dimensions, *projection.group_by, *projection.metrics)
 
+    def _remember_failure(self, key):
+        self.failures[key] = None
+        while len(self.failures) > self.engine.cache_entries:
+            self.failures.popitem(last=False)
+
     @staticmethod
     def _view_memory_error(request, error):
         raise OutOfMemoryException(
             f"DataView {request.view_name!r} exceeded the memory limit. "
             f"Narrow its metrics, date range, or grouping. {error}"
         ) from error
+
+    def _references(self, spec, modes):
+        selected = reference_modes(modes, spec.metrics)
+        frames = []
+        for mode in ('mean', 'overall'):
+            names = tuple(name for name in selected if selected[name] == mode)
+            if not names:
+                continue
+            plan = self.reference_plans.get((repr(replace(spec, metrics=())), mode), {})
+            combined = tuple(dict.fromkeys((*plan, *names)))
+            request = replace(spec, metrics=combined)
+            key = ('references', repr(request), mode)
+            optional = set(combined) != set(names)
+            failure = (key, repr(self.metrics), getattr(self.engine, '_version', None))
+            if key not in self.frames and failure not in self.failures:
+                try:
+                    self.frames[key] = self.engine.time_series_averages(request, modes=mode)
+                except OutOfMemoryException:
+                    if not optional:
+                        raise
+                    self._remember_failure(failure)
+            if key not in self.frames:
+                self.failures.move_to_end(failure)
+                request = replace(spec, metrics=names)
+                key = ('references', repr(request), mode)
+                if key not in self.frames:
+                    self.frames[key] = self.engine.time_series_averages(request, modes=mode)
+            frames.append(self.frames[key].select(*spec.group_by, *names))
+        return self.engine._merge_references(replace(spec, metrics=tuple(selected)), frames)
 
     def _execute(self, request, filters):
         options = request.options.copy()
@@ -154,6 +196,10 @@ class ViewResults:
             args = (self.effective(args[0], filters), *args[1:])
         else:
             options['filters'] = tuple(filters) + tuple(options.get('filters', ()))
+        if request.method == 'time_series_averages':
+            modes = options.get('modes', 'overall')
+            if reference_modes(modes, args[0].metrics):
+                return self._references(args[0], modes)
         key = (request.method, repr(args), repr(sorted(options.items())))
         if key not in self.frames:
             self.frames[key] = getattr(self.engine, request.method)(*args, **options)

@@ -37,10 +37,10 @@ __all__ = [
 ]
 
 from .plots.style import (
-    PlotStyle, LineStyle, MarkerStyle, SeriesStyle, AxisStyle, HeatmapStyle
+    PlotStyle, LineStyle, MarkerStyle, SeriesStyle, AxisStyle, LegendStyle, HeatmapStyle
 )
 
-__all__ += ['PlotStyle', 'LineStyle', 'MarkerStyle', 'SeriesStyle', 'AxisStyle', 'HeatmapStyle']
+__all__ += ['PlotStyle', 'LineStyle', 'MarkerStyle', 'SeriesStyle', 'AxisStyle', 'LegendStyle', 'HeatmapStyle']
 
 from .theme import ThemeColour
 

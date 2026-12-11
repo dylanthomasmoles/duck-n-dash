@@ -8,6 +8,35 @@ from contextvars import ContextVar
 _report = ContextVar('report_theme', default=False)
 
 
+_group_legend = ContextVar('group_legend', default=None)
+
+
+@contextmanager
+def legend_defaults(style):
+    token = _group_legend.set(style)
+    try:
+        yield
+    finally:
+        _group_legend.reset(token)
+
+
+def group_legend():
+    return _group_legend.get()
+
+
+def annotation_colours():
+    active = _report.get()
+    theme = active if isinstance(active, ReportTheme) else current_report_theme()
+    background = theme.background
+    if background.startswith('#') and len(background) == 7:
+        try:
+            r, g, b = (int(background[i:i+2], 16) for i in (1, 3, 5))
+            background = f'rgba({r},{g},{b},0.85)'
+        except ValueError:
+            pass
+    return theme.text, background
+
+
 @contextmanager
 def report_theme(theme=None):
     token = _report.set(theme or True)

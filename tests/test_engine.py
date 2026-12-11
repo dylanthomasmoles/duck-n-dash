@@ -37,13 +37,10 @@ class EngineTests(unittest.TestCase):
 
     def test_metric_missing_values_and_replacements(self):
         frame = self.engine.query(QuerySpec(('quotes', 'nipq', 'filled'), grain='daily', x='day'))
-        missing = frame.filter(pl.col('day') == date(2026, 1, 2)).row(0, named=True)
-        self.assertEqual(missing['quotes'], 0)
-        self.assertIsNone(missing['nipq'])
-        self.assertEqual(missing['filled'], 0)
+        self.assertTrue(frame.filter(pl.col('day') == date(2026, 1, 2)).is_empty())
         with DuckDBEngine(Dataset(str(self.path)), self.metrics + (RollingMetric('quotes', CalendarWindow(periods=3)),)) as engine:
             unknown = engine.query(QuerySpec(('quotes_3d',), grain='daily', x='day'))
-            self.assertAlmostEqual(unknown['quotes_3d'][2],16/3)
+            self.assertAlmostEqual(unknown.filter(pl.col('day') == date(2026, 1, 3))['quotes_3d'][0],16/3)
 
     def test_grains_and_overall(self):
         for grain in ('weekly', 'monthly', 'annually'):
@@ -139,7 +136,7 @@ class EngineTests(unittest.TestCase):
         plot = XYPlot('Prepared', x=query.x, y=query.metrics, group_by=query.group_by)
         fig = plot.figure_from_data(frame, self.engine.metrics)
         self.assertEqual(len(fig.data), 1)
-        self.assertLess(fig.layout.legend.y, -.2)
+        self.assertEqual(fig.layout.legend.maxheight, 64)
 
     def test_direct_xy_configuration_and_unique_plot_names(self):
         from duckndash import Dashboard

@@ -73,7 +73,7 @@ class StreamlitTests(unittest.TestCase):
         self.assertEqual(app.session_state["DuckNDash:filter:products:applied"][0].value, None)
         self.assertFalse(app.exception)
 
-    def test_clear_group_resets_widgets_and_applied_state(self):
+    def test_reset_group_restores_widgets_and_applied_state(self):
         app = AppTest.from_file(str(APP_PATH)).run()
         self.assertEqual(app.multiselect[0].label, 'Product line')
         self.assertEqual(app.multiselect[0].value, [])
@@ -81,9 +81,9 @@ class StreamlitTests(unittest.TestCase):
         app.multiselect[0].set_value(['Home'])
         app.button(key="FormSubmitter:DuckNDash:filter:products:form-Apply filters").click().run()
         self.assertNotEqual(self.chart_values(app), before)
-        app.button(key="FormSubmitter:DuckNDash:filter:products:form-Clear filters").click().run()
+        app.button(key="FormSubmitter:DuckNDash:filter:products:form-Reset filters").click().run()
         self.assertEqual(app.multiselect[0].value, [])
-        self.assertEqual(app.session_state['DuckNDash:filter:products:applied'], ())
+        self.assertTrue(all(p.value is None for p in app.session_state['DuckNDash:filter:products:applied']))
         self.assertEqual(self.chart_values(app), before)
         self.assertFalse(app.exception)
 
@@ -129,8 +129,8 @@ Dashboard('Ranges', Dataset('data/quotes.parquet'), (Metric('quotes','SUM(quotes
         self.assertTrue(app.warning)
         self.assertEqual(app.session_state['Ranges:filter:age:applied'][0].value, (30, 60))
         app.button[2].click().run()
-        self.assertEqual([t.value for t in app.text_input], ['', ''])
-        self.assertEqual(app.session_state['Ranges:filter:age:applied'], ())
+        self.assertEqual([t.value for t in app.text_input], ['21', '75'])
+        self.assertTrue(all(p.value == (21, 75) for p in app.session_state['Ranges:filter:age:applied']))
         self.assertFalse(app.exception)
 
     def test_single_filter_and_single_group_inputs(self):

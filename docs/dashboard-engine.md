@@ -157,7 +157,7 @@ RollingMetric("sales", CalendarWindow(grain="months", column="inception_date"), 
 
 All date columns may coexist in the dataset; each plot/query explicitly selects its axis. Alternate columns determine window membership, while the plot's x/reporting range determines evaluation dates. Null window dates do not contribute. Shared date filters restrict input rows for all windows. A range filter on the display axis also sets reporting bounds. Explicit QuerySpec start/end set calculation bounds independently. TimeSeriesPlot start/end set the x-axis viewport. Rows before the start can supply rolling history if they pass the filters.
 
-The axis is completed at its display grain. Missing periods start as NULL and follow explicit metric replacement policies; there are no daily coverage checks. Undefined ratios remain null unless configured otherwise.
+Temporal query results contain observed period/group combinations. Rolling and reference calculations account for missing periods and explicit metric replacements where required. Undefined ratios remain null unless configured otherwise.
 
 ### NumericWindow
 
@@ -222,7 +222,7 @@ filters = (
 
 Widgets are `multiselect`, `selectbox`, `slider`, `numeric_range`, `date_range`, `datetime_range`, and `boolean`. `slider` is the draggable range control. `numeric_range` is paired minimum/maximum text inputs; blank endpoints are unrestricted and invalid input prevents the group from committing. Supply `label` to rename a widget and `options` to override categorical choices. Multiselect starts empty; an empty selection is unrestricted. Explicit defaults are supported. A selectbox with no default starts unrestricted; boolean offers All/True/False. Slider and date-range widgets default to source min/max; numeric text ranges also default to source min/max unless author defaults are supplied, and show an available-range hint. An incomplete date selection does not commit its group.
 
-`FilterGroup.render(engine, key=...)` returns applied predicates. Each group has its own Streamlit form and Apply button. Draft changes do not affect queries; submitting one group preserves all others. Set `apply_button=False` for immediate application. Clear filters immediately clears both draft and applied values for that group, without changing other groups. It clears categorical/boolean selections and restores ranges to their full source bounds, rather than restoring author defaults. Names and keys must be stable and unique. Changing source data refreshes cached metadata; existing applied selections are retained until changed by the viewer.
+`FilterGroup.render(engine, key=...)` returns applied predicates. Each group has its own Streamlit form and Apply button. Draft changes do not affect queries; submitting one group preserves all others. Set `apply_button=False` for immediate application. Reset filters restores both draft and applied values to the group’s configured defaults or normal initial values. Other groups preserve their selections. Selectbox filters with `required=True` need a valid default for configured options. If source-derived choices provide neither a valid default nor a valid applied selection, dashboard display queries wait for a valid choice. Names and keys must be stable and unique. Changing source data refreshes cached metadata; existing applied selections are retained until changed by the viewer.
 
 ## XYPlot and TimeSeriesPlot: shared-x multi-series templates
 
@@ -1229,9 +1229,9 @@ that the inclusive reporting endpoint is honoured exactly. A date bound covers
 the entire corresponding day; a datetime bound is an inclusive exact instant.
 Bounds are normalised before intersections, so mixed date/datetime filters work.
 Exact instants also apply at daily/coarser grains. Empty intraday buckets are
-completed as NULL, or replaced by the metric's explicit null_value where its
-fill policy permits. Partial periods are actual observed values, not incomplete
-coverage failures.
+omitted from query results. Rolling and reference calculations can still account
+for those periods using the metric’s fill policy. Partial periods use the
+observations admitted by the reporting bounds.
 
 The engine compares integer nanosecond timestamps, evaluates rolling metrics at
 one nanosecond before the next bucket boundary (capped by reporting end), and
@@ -1241,7 +1241,7 @@ not lost or double counted. Python datetime inputs/annotations support microseco
 precision; source timestamps can retain nanosecond precision inside the engine.
 Plotly's browser timestamp rendering may have lower precision than the engine.
 
-Second-level completion produces **86,400 points per day per group**. Use a
+Second-level calculations can span **86,400 buckets per day per group**. Use a
 date predicate or an explicit QuerySpec calculation range to limit that work.
 A TimeSeriesPlot viewport limits what is visible. There is no automatic
 point-count limit.

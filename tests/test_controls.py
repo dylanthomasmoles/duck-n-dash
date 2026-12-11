@@ -160,7 +160,7 @@ Dashboard('Controls', Dataset({str(self.path)!r}),
         # Filter Apply and Clear do not change analysis settings.
         app.multiselect[0].set_value(['A'])
         app.button(key='FormSubmitter:Controls:filter:products:form-Apply filters').click().run()
-        app.button(key='FormSubmitter:Controls:filter:products:form-Clear filters').click().run()
+        app.button(key='FormSubmitter:Controls:filter:products:form-Reset filters').click().run()
         self.assertEqual(app.session_state['Controls:control:window:applied']['period'], 2)
         other = AppTest.from_string(self.script()).run()
         self.assertFalse(other.exception)
