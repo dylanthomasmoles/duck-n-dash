@@ -7,6 +7,7 @@ import polars as pl
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 
+from ..views import ViewResults, operation
 from ..models import BinSpec, Predicate
 from ..theme import series_color, trace_meta, neutral_color
 from .base import BasePlot, _layout, _metric_names
@@ -45,14 +46,14 @@ class HeatmapPlot(BasePlot):
                                      (self.y_bins is None and self.y_levels is None)):
             raise ValueError('Automatic heatmap categories require an explicit rank_by metric')
 
-    def data(self, engine, filters=()):
-        return engine.heatmap(self.x, self.y, self.z, hover_metrics=self.hover_metrics,
-                             x_bins=self.x_bins, y_bins=self.y_bins, x_levels=self.x_levels, y_levels=self.y_levels,
-                             rank_by=self.rank_by, max_categories=self.max_categories, show_other=self.show_other,
-                             filters=tuple(filters) + tuple(self.filters))
+    def data_requests(self, *, chart=True):
+        return {'cells': operation('heatmap', self.x, self.y, self.z, hover_metrics=self.hover_metrics,
+                                   x_bins=self.x_bins, y_bins=self.y_bins, x_levels=self.x_levels, y_levels=self.y_levels,
+                                   rank_by=self.rank_by, max_categories=self.max_categories,
+                                   show_other=self.show_other, filters=self.filters)}
 
-    def figure(self, engine, filters=()):
-        return self.figure_from_data(self.data(engine, filters), engine.metrics)
+    def prepare_data(self, results, metrics):
+        return results['cells']
 
     def figure_from_data(self, frame, metrics):
         axes = []
@@ -90,10 +91,6 @@ class HeatmapPlot(BasePlot):
         _layout(figure, self.title or self.name)
         return finish(self, figure, metrics)
 
-    def render(self, engine, filters=(), *, key=None):
-        import streamlit as st
-        st.plotly_chart(self.figure(engine, filters), key=key or self.name)
-
 
 
 @dataclass
@@ -123,20 +120,20 @@ class DoubleLiftPlot(BasePlot):
         if isinstance(self.buckets, bool) or not isinstance(self.buckets, int) or self.buckets < 1:
             raise ValueError('Double lift buckets must be a positive integer')
 
-    def _result(self, engine, filters):
-        return engine.double_lift(self.actual, self.base_prediction, self.candidate_prediction,
+    def data_requests(self, *, chart=True):
+        return {'lift': operation('double_lift', self.actual, self.base_prediction, self.candidate_prediction,
                                   exposure=self.exposure, ranking=self.ranking, buckets=self.buckets,
-                                  filters=tuple(filters) + tuple(self.filters))
+                                  filters=self.filters)}
 
-    def data(self, engine, filters=()):
-        return self._result(engine, filters).buckets
+    def prepare_data(self, results, metrics):
+        return results['lift'].buckets
 
     def diagnostics(self, engine, filters=()):
-        return self._result(engine, filters).diagnostics
+        _, results, _ = ViewResults(engine).prepare(self, filters, chart=False)
+        return results['lift'].diagnostics
 
-    def figure(self, engine, filters=()):
-        result = self._result(engine, filters)
-        return self.figure_from_data(result.buckets, diagnostics=result.diagnostics)
+    def figure_from_results(self, frame, results, metrics):
+        return self.figure_from_data(frame, diagnostics=results['lift'].diagnostics)
 
     def figure_from_data(self, frame, metrics=None, *, diagnostics=None):
         figure = make_subplots(specs=[[{"secondary_y": True}]])
@@ -166,12 +163,10 @@ class DoubleLiftPlot(BasePlot):
         _layout(figure, self.title or self.name)
         return finish(self, figure, metrics)
 
-    def render(self, engine, filters=(), *, key=None):
+    def render_from_results(self, frame, results, metrics, *, key=None):
         import streamlit as st
-        result = self._result(engine, filters)
-        figure = self.figure_from_data(result.buckets, diagnostics=result.diagnostics)
-        st.plotly_chart(figure, key=key or self.name)
-        d = result.diagnostics
+        super().render_from_results(frame, results, metrics, key=key)
+        d = results['lift'].diagnostics
         st.caption(f"Eligible rows: {d['eligible_rows']:,} · Excluded rows: {d['excluded_rows']:,} · "
                    f"Eligible exposure: {d['eligible_exposure']:g} · "
                    f"Excluded known exposure: {d['excluded_known_exposure']:g} · "
@@ -199,21 +194,23 @@ class ROCPlot(BasePlot):
     def __post_init__(self):
         self.prediction = _metric_names(self.prediction,required=True)
 
-    def _result(self, engine, filters):
-        return engine.roc(self.actual,self.prediction,weight=self.weight,filters=tuple(filters)+tuple(self.filters))
+    def data_requests(self, *, chart=True):
+        return {'roc': operation('roc', self.actual, self.prediction, weight=self.weight, filters=self.filters)}
 
-    def data(self, engine, filters=()):
-        return self._result(engine,filters).curves
+    def prepare_data(self, results, metrics):
+        return results['roc'].curves
 
     def auc(self, engine, filters=()):
-        return self._result(engine,filters).auc
+        _, results, _ = ViewResults(engine).prepare(self, filters, chart=False)
+        return results['roc'].auc
 
     def diagnostics(self, engine, filters=()):
-        return self._result(engine,filters).diagnostics
+        _, results, _ = ViewResults(engine).prepare(self, filters, chart=False)
+        return results['roc'].diagnostics
 
-    def figure(self, engine, filters=()):
-        result = self._result(engine,filters)
-        return self.figure_from_data(result.curves,auc=result.auc,diagnostics=result.diagnostics)
+    def figure_from_results(self, frame, results, metrics):
+        result = results['roc']
+        return self.figure_from_data(frame, auc=result.auc, diagnostics=result.diagnostics)
 
     def figure_from_data(self, frame, metrics=None, *, auc=None, diagnostics=None):
         figure = go.Figure()
@@ -234,10 +231,10 @@ class ROCPlot(BasePlot):
         _layout(figure,self.title or self.name)
         return finish(self, figure, metrics)
 
-    def render(self, engine, filters=(), *, key=None):
-        super().render(engine,filters,key=key)
+    def render_from_results(self, frame, results, metrics, *, key=None):
+        super().render_from_results(frame, results, metrics, key=key)
         import streamlit as st
-        for model, diagnostics in self.diagnostics(engine,filters).items():
+        for model, diagnostics in results['roc'].diagnostics.items():
             st.caption(f'{model}: {diagnostics["eligible_rows"]:,} eligible / '
                        f'{diagnostics["excluded_rows"]:,} excluded; eligible weight {diagnostics["eligible_weight"]:,.2f}. '
                        +(diagnostics['reason'] or ''))

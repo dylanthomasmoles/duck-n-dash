@@ -6,6 +6,7 @@ from .style import PlotStyle, AxisStyle, HeatmapStyle, finish
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 
+from ..views import operation
 from ..models import BinSpec, Predicate
 from ..theme import series_color, trace_meta
 from .base import (BasePlot, _layout, _group_columns, _group_label,
@@ -70,13 +71,18 @@ class HistogramPlot(BasePlot):
         if self.marginal not in (None, 'box'):
             raise ValueError("Histogram marginal must be None or box")
 
-    def data(self, engine, filters=()):
-        return engine.histogram(self.x, filters=tuple(filters) + tuple(self.filters), bins=self.bins, group_by=self.group_by)
+    def data_requests(self, *, chart=True):
+        requests = {'histogram': operation('histogram', self.x, bins=self.bins,
+                                           group_by=self.group_by, filters=self.filters)}
+        if chart and self.marginal:
+            requests['boxes'] = operation('box_summary', self.x, group_by=self.group_by, filters=self.filters)
+        return requests
 
-    def figure(self, engine, filters=()):
-        frame = self.data(engine, filters)
-        boxes = engine.box_summary(self.x, filters=tuple(filters) + tuple(self.filters), group_by=self.group_by) if self.marginal else None
-        return self.figure_from_data(frame, box_frame=boxes)
+    def prepare_data(self, results, metrics):
+        return results['histogram']
+
+    def figure_from_results(self, frame, results, metrics):
+        return self.figure_from_data(frame, box_frame=results.get('boxes'))
 
     def figure_from_data(self, frame, metrics=None, *, box_frame=None):
         if self.marginal and box_frame is None:
@@ -133,9 +139,6 @@ class HistogramPlot(BasePlot):
         _layout(figure, self.title or self.name)
         return finish(self, figure, metrics)
 
-    def render(self, engine, filters=(), *, key=None):
-        import streamlit as st
-        st.plotly_chart(self.figure(engine, filters), key=key or self.name)
 
 
 
@@ -157,11 +160,11 @@ class BoxPlot(BasePlot):
     def __post_init__(self):
         self.group_by = _group_columns(self.group_by)
 
-    def data(self, engine, filters=()):
-        return engine.box_summary(self.x, filters=tuple(filters) + tuple(self.filters), group_by=self.group_by)
+    def data_requests(self, *, chart=True):
+        return {'boxes': operation('box_summary', self.x, group_by=self.group_by, filters=self.filters)}
 
-    def figure(self, engine, filters=()):
-        return self.figure_from_data(self.data(engine, filters))
+    def prepare_data(self, results, metrics):
+        return results['boxes']
 
     def figure_from_data(self, frame, metrics=None):
         partitions = _grouped_frames(frame, self.group_by)
@@ -171,8 +174,3 @@ class BoxPlot(BasePlot):
         figure.update_xaxes(title=self.x, type='linear')
         _layout(figure, self.title or self.name)
         return finish(self, figure, metrics)
-
-    def render(self, engine, filters=(), *, key=None):
-        import streamlit as st
-        st.plotly_chart(self.figure(engine, filters), key=key or self.name)
-

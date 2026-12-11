@@ -18,20 +18,29 @@ class Control:
 
 
 def resolve_controls(value, values):
-    """Copy definitions, substituting applied values without mutating authors' objects."""
+    """Copy definitions and preserve shared display dependencies."""
     from dataclasses import fields, is_dataclass, replace
-    if isinstance(value, Control):
-        if value.name not in values:
-            raise ValueError(f"Unregistered control: {value.name}")
-        return values[value.name]
-    if is_dataclass(value) and not isinstance(value, type):
-        return replace(value, **{f.name: resolve_controls(getattr(value, f.name), values)
-                                 for f in fields(value) if f.init})
-    if isinstance(value, tuple):
-        return tuple(resolve_controls(v, values) for v in value)
-    if isinstance(value, list):
-        return [resolve_controls(v, values) for v in value]
-    return value
+
+    copies = {}
+
+    def resolve(item):
+        if isinstance(item, Control):
+            if item.name not in values:
+                raise ValueError(f"Unregistered control: {item.name}")
+            return values[item.name]
+        if is_dataclass(item) and not isinstance(item, type):
+            key = id(item)
+            if key not in copies:
+                copies[key] = replace(item, **{f.name: resolve(getattr(item, f.name))
+                                               for f in fields(item) if f.init})
+            return copies[key]
+        if isinstance(item, tuple):
+            return tuple(resolve(v) for v in item)
+        if isinstance(item, list):
+            return [resolve(v) for v in item]
+        return item
+
+    return resolve(value)
 
 
 def has_control(value):

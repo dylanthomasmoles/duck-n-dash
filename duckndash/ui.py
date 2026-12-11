@@ -3,9 +3,7 @@ from dataclasses import dataclass
 from .base import BaseDisplay
 
 from .models import Predicate, Control, resolve_controls, naive_datetime
-from .views import ViewResults
-from .plots import XYPlot, TimeSeriesPlot, OneWayPlot, BarPlot, HistogramPlot, BoxPlot, HeatmapPlot, DoubleLiftPlot
-from .displays import DataTable, ScenarioTable, KPICard
+from .views import ViewResults, display_filters
 
 
 Display = BaseDisplay
@@ -356,58 +354,19 @@ class Dashboard:
             applied = tuple(p for group in self.filters for p in group.render(engine, key=f"{self.name}:filter:{group.name}"))
             names = [p.name for p in plots]
             selected = st.multiselect("Displays", names, default=names, key=f"{self.name}:plots")
-        view_results = ViewResults(engine, applied)
-        from dataclasses import replace
-        visible = [p for p in plots if p.name in selected]
         from collections import OrderedDict
-        from duckdb import OutOfMemoryException
         failures_key = f'{resource_key}:batch_failures'
         failures = st.session_state.get(failures_key)
-        if failures is None or failures[0] is not engine:
+        if failures is None or failures[0] is not engine or refreshed:
             failures = (engine, OrderedDict())
             st.session_state[failures_key] = failures
-        failed_batches = failures[1]
-        queries, batches, batch_members = {}, {}, {}
-        for plot in visible:
-            if getattr(plot, '_data_view', None) is not None:
-                continue
-            if isinstance(plot, (XYPlot, TimeSeriesPlot, KPICard)) or (isinstance(plot, DataTable) and plot.source_plot is None):
-                query = plot.query
-                queries[plot.name] = query
-                effective = replace(query, filters=applied + query.filters)
-                batch_key = repr(replace(effective, metrics=()))
-                batch_members.setdefault(batch_key, []).append(effective)
-                existing_query = batches.get(batch_key)
-                batches[batch_key] = replace(effective, metrics=tuple(dict.fromkeys(
-                    (existing_query.metrics if existing_query else ()) + effective.metrics)))
-        for batch_key, query in batches.items():
-            failure_key = (repr(query), repr(engine.metrics))
-            if failure_key in failed_batches:
-                failed_batches.move_to_end(failure_key)
-                continue
-            try:
-                engine.query(query)
-            except OutOfMemoryException:
-                # Combining displays is optional: a larger aggregate plan can
-                # exceed memory even though every original request succeeds.
-                if any(set(member.metrics) == set(query.metrics)
-                       for member in batch_members[batch_key]):
-                    raise
-                failed_batches[failure_key] = None
-                while len(failed_batches) > engine.cache_entries:
-                    failed_batches.popitem(last=False)
-                # Render each original display normally, allowing its own
-                # errors to propagate. Avoid repeating this failed batch on rerun.
+        engine.schema()
+        view_results = ViewResults(engine, failures[1])
+        view_results.plan((plot for plot in plots if plot.name in selected), applied)
 
         def render_plot(plot):
-            if getattr(plot, '_data_view', None) is not None:
-                plot.render(view_results, key=f"{self.name}:plot:{plot.name}")
-                return
-            kwargs = {"query": queries[plot.name]} if plot.name in queries else {}
-            # Metric scopes select aggregation inputs, never row/distribution
-            # populations. Explicit static scoped predicates still fail there.
-            filters = applied if getattr(plot, 'supports_scopes', True) else tuple(p for p in applied if p.scope is None)
-            plot.render(engine, filters, key=f"{self.name}:plot:{plot.name}", **kwargs)
+            prepared = view_results.prepare(plot, display_filters(plot, applied))
+            plot.render_from_results(*prepared, key=f"{self.name}:plot:{plot.name}")
 
         def render_item(item):
             if isinstance(item, Markdown):
@@ -429,8 +388,6 @@ class Dashboard:
                 render_item(item)
 
         from .reports import snapshot, to_html, filename, state_signature
-        # Validate the source version even when there are no visible query displays.
-        engine.schema()
         from .theme import current_report_theme
         export_theme = current_report_theme()
         report_key = f"{resource_key}:report"

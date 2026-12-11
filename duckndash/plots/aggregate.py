@@ -11,7 +11,7 @@ from plotly.subplots import make_subplots
 from ..models import (BinSpec, Control, DataView, DateAnnotation, DatetimeAnnotation,
                       Predicate, QuerySpec, time_bound_ns, ns_iso, reference_modes, RollingMetric, CalendarWindow, DurationWindow)
 from ..theme import series_color, trace_meta, neutral_color
-from ..views import check_view_binding, view_results
+from ..views import aggregate, check_view_binding, operation
 from .base import (BasePlot, _metric_names, _layout, _group_columns, _group_label,
                    _grouped_frames, _ordered_groups)
 
@@ -75,6 +75,10 @@ class TimeSeriesPlot(BasePlot):
             self.annotations = tuple(self.annotations)
         if any(not isinstance(a, (DateAnnotation, DatetimeAnnotation)) for a in self.annotations):
             raise TypeError('Annotations must be DateAnnotation or DatetimeAnnotation objects')
+        low = time_bound_ns(self.start) if self.start is not None and not isinstance(self.start, Control) else None
+        high = time_bound_ns(self.end, upper=True) if self.end is not None and not isinstance(self.end, Control) else None
+        if low is not None and high is not None and low > high:
+            raise ValueError("start must precede end")
         self.y = _metric_names(self.y, required=True)
         self.group_by = _group_columns(self.group_by)
         if not isinstance(self.average_lines, Control):
@@ -87,7 +91,7 @@ class TimeSeriesPlot(BasePlot):
     @classmethod
     def from_view(cls, name, view, *, y, **options):
         """Plot selected metrics from a calendar DataView."""
-        check_view_binding(view, options, {'x', 'grain', 'group_by', 'filters', 'start', 'end'})
+        check_view_binding(view, options, {'x', 'grain', 'group_by', 'filters'})
         spec = view.query
         if spec.grain == 'overall':
             raise ValueError("TimeSeriesPlot requires a calendar DataView")
@@ -97,35 +101,38 @@ class TimeSeriesPlot(BasePlot):
     def query(self):
         """Internal data request; callers configure x/y and aggregation settings directly."""
         return QuerySpec(metrics=self.y, x=self.x, grain=self.grain, group_by=tuple(self.group_by),
-                         filters=tuple(self.filters), start=self.start, end=self.end)
+                         filters=tuple(self.filters))
 
-    def data(self, engine, filters=(), *, query=None):
-        if self._data_view is not None:
-            return view_results(engine, filters).frame(self._data_view, self.y)
-        query = query or self.query
-        return engine.query(replace(query, filters=tuple(filters) + query.filters))
+    def data_requests(self, *, chart=True, query=None):
+        series = aggregate(query or self.query, self._data_view, self.y)
+        requests = {'series': series}
+        if chart:
+            projection = series.projection(series.query)
+            modes = reference_modes(self.average_lines, projection.metrics)
+            if modes:
+                # Normalize references to the metrics they actually consume.
+                names = tuple(sorted(modes))
+                reference = replace(projection, metrics=names)
+                requests['references'] = operation('time_series_averages', reference,
+                                                   modes={name: modes[name] for name in names})
+            if self.annotations:
+                requests['bounds'] = operation('time_series_bounds', replace(projection, metrics=()))
+        return requests
 
-    def figure(self, engine, filters=(), *, query=None):
-        if self._data_view is not None:
-            views = view_results(engine, filters)
-            query = effective = views.spec(self._data_view, self.y)
-            reference_engine = views.engine
-            engine = views
-        else:
-            query = query or self.query
-            effective = replace(query, filters=tuple(filters) + query.filters)
-            reference_engine = engine
-        frame = self.data(engine, filters, query=query)
-        modes = reference_modes(self.average_lines, query.metrics)
-        average = reference_engine.time_series_averages(effective, modes=modes) if modes else None
-        bounds = reference_engine.time_series_bounds(effective) if self.annotations else None
-        return self.figure_from_data(frame, engine.metrics, query=query,
-                                     x=query.x,
-                                     average_frame=average, reporting_bounds=bounds)
+    def prepare_data(self, results, metrics):
+        return results['series']
+
+    def figure_from_results(self, frame, results, metrics):
+        query = results.queries['series']
+        return self.figure_from_data(frame, metrics, query=query, x=query.x,
+                                     average_frame=results.get('references'), reporting_bounds=results.get('bounds'))
 
     def figure_from_data(self, frame, metrics, *, query=None, x=None, average_frame=None, reporting_bounds=None):
         query = query or self.query
         x = x or query.x
+        viewport = (time_bound_ns(self.start) if self.start is not None else None,
+                    time_bound_ns(self.end, upper=True) if self.end is not None else None)
+        zoomed = viewport != (None, None)
         modes = reference_modes(self.average_lines, query.metrics)
         if modes and average_frame is None:
             raise ValueError('average_frame is required when average_lines is enabled')
@@ -152,6 +159,18 @@ class TimeSeriesPlot(BasePlot):
                     except ValueError:
                         label = str(value)
                     coordinates = [points[x][0], points[x][-1]] if points.height > 1 else [points[x][0]]
+                    text_position = 'top left'
+                    if zoomed:
+                        left, right = map(time_bound_ns, (coordinates[0], coordinates[-1]))
+                        if viewport[0] is not None:
+                            left = max(left, viewport[0])
+                        if viewport[1] is not None:
+                            right = min(right, viewport[1])
+                        if left > right:
+                            continue
+                        coordinates = [ns_iso(left), ns_iso(right)] if left < right else [ns_iso(right)]
+                        if left == right == viewport[0]:
+                            text_position = 'top right'
                     source = metrics[name]
                     source_grain = query.grain
                     if isinstance(source, RollingMetric):
@@ -168,7 +187,7 @@ class TimeSeriesPlot(BasePlot):
                                        text=['', label] if len(coordinates)>1 else [label],
                                        texttemplate=(['', '%{y' + (':' + metrics[name].format if metrics[name].format else '') + '}']
                                                      if len(coordinates)>1 else ['%{y' + (':' + metrics[name].format if metrics[name].format else '') + '}']),
-                                       textposition='top left', line=dict(color=primary.line.color, dash='solid'),
+                                       textposition=text_position, line=dict(color=primary.line.color, dash='solid'),
                                        textfont=dict(color=primary.line.color),
                                        legendgroup=primary.legendgroup, showlegend=False,
                                        meta={**primary.meta, 'role':'reference', 'reference_mode':modes[name],
@@ -210,11 +229,12 @@ class TimeSeriesPlot(BasePlot):
                                        ns_iso(max(bounds[1], time_bound_ns(frame[x].max())))])
         if self.annotations or self.average_lines:
             figure.update_layout(margin=dict(t=110, r=120))
+        if zoomed:
+            axis_range = [ns_iso(value) if value is not None else None for value in viewport]
+            figure.update_xaxes(range=axis_range, autorange='min' if self.start is None
+                                else 'max' if self.end is None else False)
         return finish(self, figure, metrics)
 
-    def render(self, engine, filters=(), *, key=None, query=None):
-        import streamlit as st
-        st.plotly_chart(self.figure(engine, filters, query=query), key=key or self.name)
 
 
 
@@ -255,25 +275,20 @@ class XYPlot(BasePlot):
         return QuerySpec(metrics=self.y, x=self.x, group_by=tuple(self.group_by),
                          filters=tuple(self.filters))
 
-    def data(self, engine, filters=(), *, query=None):
-        if self._data_view is not None:
-            return view_results(engine, filters).frame(self._data_view, self.y)
-        query = query or self.query
-        return engine.query(replace(query, filters=tuple(filters) + query.filters))
+    def data_requests(self, *, chart=True, query=None):
+        return {'series': aggregate(query or self.query, self._data_view, self.y)}
 
-    def figure(self, engine, filters=(), *, query=None):
-        query = query or self.query
-        return self.figure_from_data(self.data(engine, filters, query=query), engine.metrics, query=query,
-                                     x=query.x)
+    def prepare_data(self, results, metrics):
+        return results['series']
+
+    def figure_from_results(self, frame, results, metrics):
+        query = results.queries['series']
+        return self.figure_from_data(frame, metrics, query=query, x=query.x)
 
     def figure_from_data(self, frame, metrics, *, query=None, x=None):
         """Build from aggregated data without executing queries."""
         return _xy_figure_from_data(self, frame, metrics, query=query, x=x)
 
-    def render(self, engine, filters=(), *, key=None, query=None):
-        import streamlit as st
-        query = query or self.query
-        st.plotly_chart(self.figure(engine, filters, query=query), key=key or self.name)
 
 
 
@@ -315,32 +330,22 @@ class OneWayPlot(BasePlot):
         self.y = _metric_names(self.y)
         self.group_by = (self.group_by,) if isinstance(self.group_by, str) else tuple(self.group_by)
 
-    def data(self, engine, filters=(), *, display_others=None):
-        frame = engine.one_way(self.x, self.bar, self.y, filters=filters,
-                              bins=self.bins, levels=self.levels, group_by=self.group_by,
-                              max_categories=self.max_categories, category_weight=self.category_weight,
-                              min_category_share=self.min_category_share, category_coverage=self.category_coverage,
-                              show_other=self.display_others if display_others is None else display_others)
+    def data_requests(self, *, chart=True, display_others=None):
+        options = dict(bins=self.bins, levels=self.levels, max_categories=self.max_categories,
+                       category_weight=self.category_weight, min_category_share=self.min_category_share,
+                       category_coverage=self.category_coverage,
+                       show_other=self.display_others if display_others is None else display_others)
+        requests = {'series': operation('one_way', self.x, self.bar, self.y,
+                                        group_by=self.group_by, **options)}
+        if self.shared_bars and self.group_by and (chart or self.order_using == 'bar' or self.order_by == self.bar):
+            requests['shared_bars'] = operation('one_way', self.x, self.bar, (), group_by=(), **options)
+        return requests
 
-        bar_frame = None
-        if self.shared_bars and self.group_by and (self.order_using == 'bar' or self.order_by == self.bar):
-            bar_frame = engine.one_way(self.x, self.bar, filters=filters, bins=self.bins,
-                levels=self.levels, max_categories=self.max_categories,
-                category_weight=self.category_weight, min_category_share=self.min_category_share,
-                category_coverage=self.category_coverage,
-                show_other=self.display_others if display_others is None else display_others)
-        return order_frame(self, frame, bar_frame)
+    def prepare_data(self, results, metrics):
+        return order_frame(self, results['series'], results.get('shared_bars'))
 
-    def figure(self, engine, filters=(), *, display_others=None):
-        frame = self.data(engine, filters, display_others=display_others)
-        bar_frame = None
-        if self.shared_bars and self.group_by:
-            bar_frame = engine.one_way(self.x, self.bar, filters=filters,
-                                       bins=self.bins, levels=self.levels,
-                                       max_categories=self.max_categories, category_weight=self.category_weight,
-                              min_category_share=self.min_category_share, category_coverage=self.category_coverage,
-                                       show_other=self.display_others if display_others is None else display_others)
-        return self.figure_from_data(frame, engine.metrics, bar_frame=bar_frame)
+    def figure_from_results(self, frame, results, metrics):
+        return self.figure_from_data(frame, metrics, bar_frame=results.get('shared_bars'))
 
     def figure_from_data(self, frame, metrics, *, bar_frame=None):
         """Build from engine.one_way() output: category, is_other, and metric columns."""
@@ -409,9 +414,6 @@ class OneWayPlot(BasePlot):
         _layout(fig, self.title or self.name)
         return finish(self, fig, metrics)
 
-    def render(self, engine, filters=(), *, key=None):
-        import streamlit as st
-        st.plotly_chart(self.figure(engine, filters), key=key or self.name)
 
 
 
@@ -473,13 +475,22 @@ class BarPlot(BasePlot):
         return cls(name, x=x, y=y, group_by=groups, max_categories=max_categories,
                    _data_view=view, _rank_by=rank_by, **options)
 
-    def data(self, engine, filters=()):
+    def data_requests(self, *, chart=True):
+        if self._data_view is not None:
+            names = tuple(dict.fromkeys((self.y, self._rank_by or self.y)))
+            return {'bars': aggregate(None, self._data_view, names)}
+        return {'bars': operation(
+            'one_way', self.x, self.y, (), filters=self.filters, bins=self.bins,
+            group_by=self.group_by, levels=self.levels, max_categories=self.max_categories,
+            category_weight=self.category_weight, min_category_share=self.min_category_share,
+            category_coverage=self.category_coverage, show_other=self.show_other)}
+
+    def prepare_data(self, results, metrics):
+        frame = results['bars']
         if self._data_view is not None:
             import polars as pl
 
             rank_by = self._rank_by or self.y
-            names = (self.y,) if rank_by == self.y else (self.y, rank_by)
-            frame = view_results(engine, filters).frame(self._data_view, names)
             if self.max_categories is not None:
                 value = pl.col(rank_by)
                 dtype = frame.schema[rank_by]
@@ -497,15 +508,7 @@ class BarPlot(BasePlot):
                 frame = frame.join(selected.select(self.x), on=self.x, how='semi',
                                    nulls_equal=True, maintain_order='left')
             return frame.select(self.x, *self.group_by, self.y)
-        frame = engine.one_way(self.x, self.y, filters=tuple(filters) + tuple(self.filters),
-                              bins=self.bins, group_by=self.group_by, levels=self.levels,
-                              max_categories=self.max_categories, category_weight=self.category_weight,
-                              min_category_share=self.min_category_share, category_coverage=self.category_coverage, show_other=self.show_other)
-
         return order_frame(self, frame)
-
-    def figure(self, engine, filters=()):
-        return self.figure_from_data(self.data(engine, filters), engine.metrics)
 
     def figure_from_data(self, frame, metrics):
         if self._data_view is None:
@@ -535,8 +538,3 @@ class BarPlot(BasePlot):
         figure.update_yaxes(title=metric.label, tickformat=metric.format)
         _layout(figure, self.title or self.name)
         return finish(self, figure, metrics)
-
-    def render(self, engine, filters=(), *, key=None):
-        import streamlit as st
-        st.plotly_chart(self.figure(engine, filters), key=key or self.name)
-

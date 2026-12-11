@@ -36,9 +36,9 @@ select or replace the plot/query axis.
 
 Rolling window.column defaults to the explicit query axis. Alternate window
 columns, reporting-axis cohort constraints and retained history work as before.
-TimeSeriesPlot start/end remain valid reporting bounds with exact existing
-inclusive date/datetime semantics. Raw first-period reporting aggregation and
-rolling pre-reporting history keep their existing distinction.
+QuerySpec start/end keep inclusive date/datetime semantics for calculation
+bounds. TimeSeriesPlot start/end set the viewport. Raw first-period reporting
+aggregation and rolling pre-reporting history keep their existing distinction.
 
 Figures, annotations, activity spans, bounds and references use the same explicit
 axis. Queries on different date columns retain separate cache/batching identities.

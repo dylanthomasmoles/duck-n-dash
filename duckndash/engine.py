@@ -699,7 +699,7 @@ class DuckDBEngine(PopulationStages):
                             all(g in self._upfront_columns for g in spec.group_by) else 'raw')
         dimension_cte = f', dimensions AS (SELECT DISTINCT {dimensions} FROM {dimension_source})' if groups else ''
         from .rolling import RollingCompiler
-        compiler = RollingCompiler(self, axis, groups, (), True)
+        compiler = RollingCompiler(self, axis, groups, (), True, unit=unit)
         grains, references = {}, {}
 
         def base_reference(name, metric):
@@ -845,11 +845,17 @@ class DuckDBEngine(PopulationStages):
                 return self._connection.sql(sql, params=params).pl()
             return self._cached(key, compute)
 
+    def _query_shape(self, spec):
+        # Overall rolling uses an ordered numeric grid, which omits null axes
+        # and stages axis-range predicates differently from ordinary aggregates.
+        numeric = spec.grain == 'overall' and any(self._has_rolling(name) for name in spec.metrics)
+        return repr(replace(spec, metrics=())), numeric
+
     def query(self, spec: QuerySpec):
         if not spec.metrics or len(set(spec.metrics)) != len(spec.metrics):
             raise ValueError("Request at least one metric, without duplicates")
         with self._lock:
-            key = ("query", repr(replace(spec, metrics=())), repr(self.metrics), spec.metrics)
+            key = ("query", self._query_shape(spec), repr(self.metrics), spec.metrics)
             self._refresh()
             for cached_key, frame in list(self._cache.items()):
                 if cached_key[:3] == key[:3] and set(spec.metrics).issubset(cached_key[3]):

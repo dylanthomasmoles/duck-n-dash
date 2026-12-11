@@ -1,47 +1,211 @@
-"""Shared, render-local access to DataView results."""
-from dataclasses import replace
+"""Display requests and their render-local results."""
+from collections import OrderedDict
+from dataclasses import dataclass, replace
+from typing import Callable
 
 from duckdb import OutOfMemoryException
 
-from .models import DataView
+from .models import DataView, QuerySpec
+
+
+@dataclass(frozen=True)
+class Aggregate:
+    query: QuerySpec
+    columns: tuple[str, ...] | None = None
+    view_name: str | None = None
+
+    def projection(self, query):
+        if self.columns is None:
+            return query
+        missing = set(self.columns).difference(query.metrics)
+        if missing:
+            raise ValueError(f"DataView {self.view_name!r} does not return: {', '.join(sorted(missing))}")
+        return replace(query, metrics=self.columns)
+
+
+@dataclass(frozen=True)
+class Operation:
+    method: str
+    args: tuple
+    options: dict
+
+
+@dataclass(frozen=True)
+class DisplayData:
+    display: object
+
+
+@dataclass(frozen=True)
+class NestedPopulation:
+    build: Callable
+
+
+class ResolvedResults(dict):
+    """Named results plus the effective specifications of aggregate requests."""
+
+    def __init__(self):
+        super().__init__()
+        self.queries = {}
+
+
+def operation(method, *args, **options):
+    return Operation(method, args, options)
+
+
+def aggregate(query, view, columns):
+    return Aggregate(view.query, columns, view.name) if view is not None else Aggregate(query)
+
+
+def display_filters(display, filters):
+    return filters if getattr(display, 'supports_scopes', True) else tuple(p for p in filters if p.scope is None)
 
 
 class ViewResults:
-    def __init__(self, engine, filters):
+    def __init__(self, engine, failures=None):
         self.engine = engine
-        self.filters = tuple(filters)
         self.frames = {}
+        self.prepared = {}
+        self.planned = {}
+        self.failures = failures if failures is not None else OrderedDict()
 
     @property
     def metrics(self):
         return self.engine.metrics
 
-    def spec(self, view, metrics=None):
-        spec = replace(view.query, filters=self.filters + tuple(view.query.filters))
-        if metrics is None:
-            return spec
-        missing = set(metrics).difference(spec.metrics)
-        if missing:
-            raise ValueError(f"DataView {view.name!r} does not return: {', '.join(sorted(missing))}")
-        return replace(spec, metrics=metrics)
+    @staticmethod
+    def effective(query, filters):
+        return replace(query, filters=tuple(filters) + query.filters)
 
-    def frame(self, view, metrics=None):
-        projection = self.spec(view, metrics)
-        spec = self.spec(view) if metrics is not None else projection
-        key = repr(spec)
+    def _aggregates(self, requests):
+        for request in requests.values():
+            if isinstance(request, Aggregate):
+                yield request
+            elif isinstance(request, DisplayData):
+                yield from self._aggregates(request.display.data_requests(chart=False))
+
+    def plan(self, displays, filters):
+        self._plan((display.data_requests(), display_filters(display, filters)) for display in displays)
+
+    def _plan(self, declarations):
+        batches = {}
+        for requests, filters in declarations:
+            for request in self._aggregates(requests):
+                query = self.effective(request.query, filters)
+                key = repr(query)
+                if key in self.planned or not query.metrics or len(set(query.metrics)) != len(query.metrics):
+                    continue
+                shape = self.engine._query_shape(query)
+                batches.setdefault(shape, {})[key] = query
+        for members in batches.values():
+            queries = tuple(members.values())
+            names = tuple(dict.fromkeys(name for query in queries for name in query.metrics))
+            combined = replace(queries[0], metrics=names)
+            # An existing superset is a required request in its own right.
+            superset = next((q for q in queries if set(q.metrics) == set(names)), None)
+            if superset is not None:
+                combined = superset
+            for key in members:
+                self.planned[key] = (combined, superset is None)
+
+    def _frame(self, request, query, projection):
+        key = repr(query)
+        combined, optional = self.planned.get(key, (query, False))
+        combined_key = repr(combined)
+        failure = (combined_key, repr(self.metrics), getattr(self.engine, '_version', None))
+        if combined_key not in self.frames:
+            if optional and failure in self.failures:
+                self.failures.move_to_end(failure)
+            else:
+                try:
+                    self.frames[combined_key] = self.engine.query(combined)
+                except OutOfMemoryException as error:
+                    if not optional:
+                        if request.view_name is not None and combined_key == key:
+                            self._view_memory_error(request, error)
+                        raise
+                    self.failures[failure] = None
+                    while len(self.failures) > self.engine.cache_entries:
+                        self.failures.popitem(last=False)
+        if combined_key in self.frames:
+            frame = self.frames[combined_key]
+        else:
+            if key not in self.frames:
+                try:
+                    self.frames[key] = self.engine.query(query)
+                except OutOfMemoryException as error:
+                    if request.view_name is not None:
+                        self._view_memory_error(request, error)
+                    raise
+            frame = self.frames[key]
+        dimensions = (projection.x,) if projection.x is not None else ()
+        return frame.select(*dimensions, *projection.group_by, *projection.metrics)
+
+    @staticmethod
+    def _view_memory_error(request, error):
+        raise OutOfMemoryException(
+            f"DataView {request.view_name!r} exceeded the memory limit. "
+            f"Narrow its metrics, date range, or grouping. {error}"
+        ) from error
+
+    def _execute(self, request, filters):
+        options = request.options.copy()
+        args = request.args
+        if args and isinstance(args[0], QuerySpec):
+            args = (self.effective(args[0], filters), *args[1:])
+        else:
+            options['filters'] = tuple(filters) + tuple(options.get('filters', ()))
+        key = (request.method, repr(args), repr(sorted(options.items())))
         if key not in self.frames:
-            try:
-                self.frames[key] = self.engine.query(spec)
-            except OutOfMemoryException as error:
-                raise OutOfMemoryException(
-                    f"DataView {view.name!r} exceeded the memory limit. Narrow its metrics, date range, or grouping. {error}"
-                ) from error
-        axis = (projection.x,) if projection.x is not None else ()
-        return self.frames[key].select(*axis, *projection.group_by, *projection.metrics)
+            self.frames[key] = getattr(self.engine, request.method)(*args, **options)
+        return self.frames[key]
 
+    def resolve(self, requests, filters=()):
+        filters = tuple(filters)
+        results = ResolvedResults()
+        for name, request in requests.items():
+            if isinstance(request, Aggregate):
+                query = self.effective(request.query, filters)
+                projection = request.projection(query)
+                results[name] = self._frame(request, query, projection)
+                results.queries[name] = projection
+            elif isinstance(request, Operation):
+                results[name] = self._execute(request, filters)
+            elif isinstance(request, DisplayData):
+                results[name], _, _ = self.prepare(request.display, filters, chart=False)
+            else:
+                raise TypeError(f'Unsupported data request {name!r}: {type(request).__name__}')
+        return results
 
-def view_results(engine, filters):
-    return engine if isinstance(engine, ViewResults) else ViewResults(engine, filters)
+    def prepare(self, display, filters=(), *, chart=True, **options):
+        filters = tuple(filters)
+        key = (id(display), repr(filters), repr(sorted(options.items())), chart)
+        if key not in self.prepared:
+            requests = display.data_requests(chart=chart, **options)
+            self._plan(((requests, filters),))
+            if chart:
+                frame, primary, _ = self.prepare(display, filters, chart=False, **options)
+                results = self._presentation_results(requests, primary, frame, filters)
+            else:
+                results = self.resolve(requests, filters)
+                frame = display.prepare_data(results, self.metrics)
+            self.prepared[key] = (display, frame, results)
+        _, frame, results = self.prepared[key]
+        return frame, results, self.metrics
+
+    def _presentation_results(self, requests, primary, frame, filters):
+        # Presentation-only dependencies cannot influence data preparation.
+        extra = {name: request for name, request in requests.items() if name not in primary}
+        results = self.resolve({name: request for name, request in extra.items()
+                                if not isinstance(request, NestedPopulation)}, filters)
+        results.update(primary)
+        results.queries.update(primary.queries)
+        for name, request in extra.items():
+            if isinstance(request, NestedPopulation):
+                from .engine import DuckDBEngine
+                child, metrics = request.build(frame, self.metrics)
+                with DuckDBEngine.from_frame(frame, metrics) as engine:
+                    results[name] = (child, ViewResults(engine).prepare(child))
+        return results
 
 
 def check_view_binding(view, options=(), query_options=()):

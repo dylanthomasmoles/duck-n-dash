@@ -153,5 +153,24 @@ class RollingMeanTests(unittest.TestCase):
             e.set_metrics(metrics[:1]+(replace(metrics[1],window=d.CalendarWindow('weeks',2)),metrics[2]))
             self.assertEqual(e.query(q)['a'].to_list(),[1,1.5,2.5])
 
+    def test_aligned_windows_share_buckets_with_exact_partial_end(self):
+        facts = pl.DataFrame({
+            "ts": [datetime(2025, 1, day, 12) for day in (6, 8, 20, 24)],
+            "group": [None] * 4,
+            "value": [4., 8., 6., 100.],
+        }, schema_overrides={"group": pl.String})
+        metrics = (
+            d.Metric("total", "SUM(value)", null_value=0),
+            d.RollingMetric("total", d.CalendarWindow("weeks", 2), name="short"),
+            d.RollingMetric("total", d.CalendarWindow("weeks", 3), name="long"),
+        )
+        spec = d.QuerySpec(("short", "long"), x="ts", grain="weekly", group_by=("group",),
+                           start=datetime(2025, 1, 8), end=datetime(2025, 1, 22))
+        with d.DuckDBEngine.from_frame(facts, metrics) as engine:
+            result = engine.query(spec)
+            self.assertEqual(result.select("short", "long").rows(), [(12., 12.), (6., 6.), (3., 6.)])
+            self.assertEqual(result["group"].to_list(), [None, None, None])
+            self.assertEqual(engine.explain(spec)["sql"].count("_aligned_buckets AS ("), 1)
+
 
 if __name__=='__main__': unittest.main()

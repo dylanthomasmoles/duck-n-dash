@@ -86,9 +86,11 @@ appearance; see the usage guide's separate-process launch commands.
 
 ## Share aggregated data across displays
 
-Pass a `DataView` object to several displays to share its query result.
-Dashboard filters select rows from the master dataset before the view's
-aggregation. Use the dashboard's metric definitions in every view.
+Visible displays with compatible queries share an aggregate automatically. Use
+a `DataView` when you want to declare a named query, control its calculation
+bounds, or share a specific set of outputs across display types. Dashboard
+filters select rows from the master dataset before aggregation. Use the
+dashboard's metric definitions in every view.
 
 ```python
 weekly = dnd.DataView(
@@ -121,10 +123,66 @@ metric, or omit `max_categories` to show every category. Selected categories
 keep their original order. Display constructors without a view use the
 master dataset.
 
-Date filters now restrict the input to existing rolling plots as well. The first
-rolling points after a selected start date can change. To crop the displayed
-range and keep earlier qualifying rolling history, set `start` and `end` on
-the plot or view query.
+Set `TimeSeriesPlot.start` and `end` to zoom the x-axis. Either bound can be
+used on its own, including on a view-backed plot. Zoom leaves the data points,
+rolling values, references and plot-backed table intact. Apply a shared or
+local date predicate to change which rows contribute, including to rolling
+lookback. Set `QuerySpec.start` and `end` on an explicit view to control the
+reporting buckets and endpoints while allowing earlier qualifying rolling
+history.
+
+## Custom display requests and results
+
+Subclass `BasePlot` for Plotly or `BaseDisplay` for native widgets. Use a
+dataclass if your definition contains Controls. Dashboard rendering, standalone
+calls and report export use these hooks.
+
+| Hook | Purpose |
+|---|---|
+| `data_requests(self, *, chart=True)` | Declare named requests. Return the primary requests for `chart=False` and include any presentation dependencies for `chart=True`. Return an empty mapping for a display with no data. |
+| `prepare_data(self, results, metrics)` | Return the primary frame, including post-query transformations. Receives the primary results and metric registry. The default returns `None`. |
+| `figure_from_data(self, frame, metrics)` | Build a Plotly figure from the prepared frame. Use `figure_from_results(self, frame, results, metrics)` if you need auxiliary inputs. |
+| `render_from_results(self, frame, results, metrics, *, key=None)` | Present a native display or add dashboard-specific presentation. BasePlot provides the Streamlit chart. |
+| `report_from_results(self, frame, results, metrics)` | Return `ReportSection` objects. BasePlot supplies the chart section. |
+
+Use `Aggregate(QuerySpec(...))` for metric queries and
+`operation("rows", ("x", "y"), ...)` for named engine operations. Both are
+available from `duckndash`. The resolver applies dashboard predicates before
+local predicates. Use `supports_scopes = False` for row and distribution
+displays. Standalone calls still validate explicitly supplied predicates.
+Treat received frames and results as read-only. Named aggregate results contain
+projected Polars frames. Use
+`results.queries[name]` for the effective projected QuerySpec. Build custom
+Plotly styling in the figure hook. Built-in plots still apply their
+`customise` callbacks.
+
+`data(engine)`, `figure(engine)`, `render(engine)` and
+`report_sections(engine)` remain caller-facing methods. Subclass overrides of
+these execution methods now raise a migration error. Move engine calls into
+request declarations and widget or report code into their presentation hooks.
+For example, migrate a time series that overrode `data()` to scale quote counts
+by moving the transformation into `prepare_data()`. The inherited request
+still participates in automatic sharing.
+
+```python
+import duckndash as dnd
+import polars as pl
+
+class ScaledQuotes(dnd.TimeSeriesPlot):
+    def prepare_data(self, results, metrics):
+        frame = super().prepare_data(results, metrics)
+        return frame.with_columns(pl.col("quotes") * 10)
+
+plot = ScaledQuotes("Scaled quotes", x="quote_date", y="quotes", grain="weekly")
+table = dnd.DataTable.from_plot("Scaled values", plot)
+```
+
+The plot, table and export use the prepared values. A selected table can resolve
+the source plot's primary data while the chart is hidden. Chart-only references
+and annotations may use their own requests. If a transformation should change
+those values too, declare or present them accordingly. Bootstrap resolves its
+source request first, then applies the same contract to the nested display on
+the derived draws or summary population.
 
 ## Runnable recipes and source grains
 

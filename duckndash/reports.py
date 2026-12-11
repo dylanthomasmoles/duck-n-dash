@@ -41,51 +41,20 @@ def table_section(title, frame, metrics, group=None):
     return ReportSection(title, 'table', (headers, rows), group)
 
 
-def display_sections(display, engine, filters=()):
-    """Built-in adapters. Custom displays override BaseDisplay.report_sections()."""
-    from dataclasses import replace
-    from .plots.base import BasePlot
-    from .displays import BootstrapDisplay, DataTable, ScenarioTable, KPICard
-    title = display.title or display.name
-    if isinstance(display, BasePlot):
-        return (ReportSection(title, 'chart', display.figure(engine, filters).to_json()),)
-    if isinstance(display, KPICard):
-        metric = engine.metrics[display.metric]
-        return (ReportSection(display.title or metric.label, 'kpi', formatted(display.data(engine, filters)[display.metric][0], metric)),)
-    if isinstance(display, DataTable):
-        return (table_section(title, display.data(engine, filters), engine.metrics),)
-    if isinstance(display, ScenarioTable):
-        import polars as pl
-        frame = display.data(engine, filters)
-        sections = []
-        for name in display.metrics:
-            metric = engine.metrics[name]
-            registry = {c: replace(metric, alias=c.replace('_', ' ').title()) for c in ('scenario_value', 'base_value', 'absolute_difference')}
-            registry['relative_difference'] = replace(metric, alias='Relative difference', format='.1%')
-            sections.append(table_section(f'{title} — {metric.label}', frame.filter(pl.col('metric') == name).with_columns(pl.lit(metric.label).alias('metric')), registry))
-        return tuple(sections)
-    if isinstance(display, BootstrapDisplay):
-        from .engine import DuckDBEngine, quote
-        from .models import Metric
-        frame = display.data(engine, filters)
-        metrics = []
-        for name, dtype in frame.schema.items():
-            if dtype.is_numeric():
-                original = engine.metrics.get(name) if name in display.spec.metrics else None
-                metrics.append(Metric(name, f'AVG({quote(name)})', alias=original.alias if original else None,
-                                      format=('.1%' if display.relative else original.format) if original else None))
-        with DuckDBEngine.from_frame(frame, metrics) as nested_engine:
-            nested = replace(display.display, title=title)
-            return nested.report_sections(nested_engine)
-    raise TypeError(f'Display {display.name!r} does not support report export. Implement report_sections().')
-
-
 def snapshot(title, layout, selected, engine, filters=(), settings=None, filter_labels=None, *,
              theme=None, view_results=None):
     from dataclasses import replace
     from .ui import Markdown, PlotGroup, _layout_items
     from .theme import report_theme
+    from .views import ViewResults, display_filters
+    filters = tuple(filters)
+    layout = tuple(layout)
+    if view_results is None:
+        view_results = ViewResults(engine)
+        view_results.plan((display for item in layout for display in _layout_items(item)
+                           if not isinstance(display, Markdown) and display.name in selected), filters)
     sections = []
+    has_display_sections = False
     with report_theme(theme):
         for item in layout:
             group = item.title or item.name if isinstance(item, PlotGroup) else None
@@ -95,13 +64,11 @@ def snapshot(title, layout, selected, engine, filters=(), settings=None, filter_
                     continue
                 if display.name not in selected:
                     continue
-                if getattr(display, '_data_view', None) is not None and view_results is not None:
-                    results = display.report_sections(view_results)
-                else:
-                    effective = filters if display.supports_scopes else tuple(p for p in filters if p.scope is None)
-                    results = display.report_sections(engine, effective)
-                sections.extend(replace(s, group=group) for s in results)
-    if not any(section.kind != 'text' for section in sections):
+                prepared = view_results.prepare(display, display_filters(display, filters))
+                display_sections = tuple(display.report_from_results(*prepared))
+                has_display_sections |= bool(display_sections)
+                sections.extend(replace(section, group=group) for section in display_sections)
+    if not has_display_sections:
         raise ValueError('Select at least one display to export.')
     labels = filter_labels or {}
     descriptions = tuple(f'{labels.get((p.column, p.scope), p.column)}' + (f' [{p.scope}]' if p.scope else '') +

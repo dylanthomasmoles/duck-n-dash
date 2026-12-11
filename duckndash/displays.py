@@ -6,7 +6,7 @@ import re
 from .models import DataView, Predicate, QuerySpec
 from .plots.base import _group_columns, _metric_names
 from .bootstrap import BootstrapSpec
-from .views import check_view_binding, view_results
+from .views import DisplayData, NestedPopulation, aggregate, check_view_binding, operation
 
 
 @dataclass
@@ -38,27 +38,40 @@ class BootstrapDisplay(BaseDisplay):
         if self.relative and self.baseline is None:
             raise ValueError('Relative differences require a comparison')
 
-    def data(self, engine, filters=()):
-        result = engine.bayesian_bootstrap(self.spec, filters=filters)
+    def data_requests(self, *, chart=True):
+        requests = {'bootstrap': operation('bayesian_bootstrap', self.spec)}
+        if chart:
+            requests['nested'] = NestedPopulation(self._population)
+        return requests
+
+    def prepare_data(self, results, metrics):
+        result = results['bootstrap']
         if self.baseline is not None:
             result = result.compare(baseline=self.baseline, comparison=self.comparison, relative=self.relative)
         return result.summary(self.level) if self.view == 'summary' else result.draws
 
-    def render(self, engine, filters=(), *, key=None):
-        from .engine import DuckDBEngine, quote
+    def _population(self, frame, registry):
+        from .engine import quote
         from .models import Metric
-        frame = self.data(engine, filters)
-        # Formatting registry only: nested plots consume result columns as data.
+
         metrics = []
         for name, dtype in frame.schema.items():
             if dtype.is_numeric():
-                original = engine.metrics.get(name) if name in self.spec.metrics else None
+                original = registry.get(name) if name in self.spec.metrics else None
                 metrics.append(Metric(name, f'AVG({quote(name)})',
                     alias=original.alias if original else None,
                     format=('.1%' if self.relative else original.format) if original else None))
-        with DuckDBEngine.from_frame(frame, metrics) as result_engine:
-            nested = replace(self.display, title=self.title) if self.title else self.display
-            nested.render(result_engine, key=key or self.name)
+        return self.display, metrics
+
+    def render_from_results(self, frame, results, metrics, *, key=None):
+        child, prepared = results['nested']
+        nested = replace(child, title=self.title) if self.title else child
+        nested.render_from_results(*prepared, key=key or self.name)
+
+    def report_from_results(self, frame, results, metrics):
+        child, prepared = results['nested']
+        nested = replace(child, title=self.title or self.name)
+        return nested.report_from_results(*prepared)
 
 
 def _number_options(format_string):
@@ -92,10 +105,6 @@ class DataTable(BaseDisplay):
     _view_metrics: tuple[str, ...] | None = field(default=None, kw_only=True)
 
     @property
-    def _data_view(self):
-        return self._view if self._view is not None else getattr(self.source_plot, '_data_view', None)
-
-    @property
     def supports_scopes(self):
         return getattr(self.source_plot, 'supports_scopes', True)
 
@@ -104,8 +113,8 @@ class DataTable(BaseDisplay):
             raise ValueError('DataTable requires exactly one QuerySpec, source plot, or DataView')
         if self.query is not None and not isinstance(self.query, QuerySpec):
             raise TypeError('DataTable.query must be a concrete QuerySpec')
-        if self.source_plot is not None and not callable(getattr(self.source_plot, 'data', None)):
-            raise TypeError('DataTable source plot must expose data()')
+        if self.source_plot is not None and not isinstance(self.source_plot, BaseDisplay):
+            raise TypeError('DataTable source must be a display that implements data_requests() and prepare_data()')
 
     @classmethod
     def from_plot(cls, name, plot, *, title=None):
@@ -118,18 +127,22 @@ class DataTable(BaseDisplay):
         names = _metric_names(metrics, required=True) if metrics is not None else None
         return cls(name, title=title, _view=view, _view_metrics=names)
 
-    def data(self, engine, filters=(), *, query=None):
-        if self._view is not None:
-            return view_results(engine, filters).frame(self._view, self._view_metrics)
+    def data_requests(self, *, chart=True, query=None):
         if self.source_plot is not None:
-            return self.source_plot.data(engine, filters)
-        query = query or self.query
-        return engine.query(replace(query, filters=tuple(filters) + query.filters))
+            return {'table': DisplayData(self.source_plot)}
+        return {'table': aggregate(query or self.query, self._view, self._view_metrics)}
 
-    def render(self, engine, filters=(), *, key=None, query=None):
+    def prepare_data(self, results, metrics):
+        return results['table']
+
+    def render_from_results(self, frame, results, metrics, *, key=None):
         import streamlit as st
         st.subheader(self.title or self.name)
-        _table(self.data(engine, filters, query=query), engine.metrics, key=key or self.name)
+        _table(frame, metrics, key=key or self.name)
+
+    def report_from_results(self, frame, results, metrics):
+        from .reports import table_section
+        return (table_section(self.title or self.name, frame, metrics),)
 
 
 @dataclass
@@ -146,18 +159,20 @@ class ScenarioTable(BaseDisplay):
         self.metrics = _metric_names(self.metrics, required=True)
         self.group_by = _group_columns(self.group_by)
 
-    def data(self, engine, filters=()):
-        return engine.scenario_table(self.scenario_column, self.base, self.metrics,
-                                     group_by=self.group_by, filters=tuple(filters) + tuple(self.filters))
+    def data_requests(self, *, chart=True):
+        return {'scenarios': operation('scenario_table', self.scenario_column, self.base, self.metrics,
+                                       group_by=self.group_by, filters=self.filters)}
 
-    def render(self, engine, filters=(), *, key=None):
+    def prepare_data(self, results, metrics):
+        return results['scenarios']
+
+    def render_from_results(self, frame, results, metrics, *, key=None):
         import streamlit as st
         import polars as pl
-        frame = self.data(engine, filters)
         st.subheader(self.title or self.name)
         # Per-metric sections retain numeric types while supporting different units.
         for index, name in enumerate(self.metrics):
-            metric = engine.metrics[name]
+            metric = metrics[name]
             st.caption(metric.label)
             columns = {column: st.column_config.NumberColumn(label, **_number_options(metric.format))
                        for column, label in (('scenario_value', 'Scenario value'), ('base_value', 'Base value'),
@@ -165,6 +180,22 @@ class ScenarioTable(BaseDisplay):
             columns['relative_difference'] = st.column_config.NumberColumn('Relative difference', format='percent')
             section = frame.filter(pl.col('metric') == name).with_columns(pl.lit(metric.label).alias('metric'))
             st.dataframe(section.to_arrow(), column_config=columns, hide_index=True, key=f'{key or self.name}:{index}')
+
+
+    def report_from_results(self, frame, results, metrics):
+        import polars as pl
+        from .reports import table_section
+
+        sections = []
+        title = self.title or self.name
+        for name in self.metrics:
+            metric = metrics[name]
+            registry = {c: replace(metric, alias=c.replace('_', ' ').title())
+                        for c in ('scenario_value', 'base_value', 'absolute_difference')}
+            registry['relative_difference'] = replace(metric, alias='Relative difference', format='.1%')
+            section = frame.filter(pl.col('metric') == name).with_columns(pl.lit(metric.label).alias('metric'))
+            sections.append(table_section(f'{title} — {metric.label}', section, registry))
+        return tuple(sections)
 
 
 @dataclass
@@ -187,16 +218,16 @@ class KPICard(BaseDisplay):
     def query(self):
         return QuerySpec((self.metric,), filters=tuple(self.filters))
 
-    def data(self, engine, filters=(), *, query=None):
-        if self._data_view is not None:
-            return view_results(engine, filters).frame(self._data_view, (self.metric,))
-        query = query or self.query
-        return engine.query(replace(query, filters=tuple(filters) + query.filters))
+    def data_requests(self, *, chart=True, query=None):
+        return {'kpi': aggregate(query or self.query, self._data_view, (self.metric,))}
 
-    def render(self, engine, filters=(), *, key=None, query=None):
+    def prepare_data(self, results, metrics):
+        return results['kpi']
+
+    def render_from_results(self, frame, results, metrics, *, key=None):
         import streamlit as st
-        value = self.data(engine, filters, query=query)[self.metric][0]
-        metric = engine.metrics[self.metric]
+        value = frame[self.metric][0]
+        metric = metrics[self.metric]
         if value is None:
             formatted = '—'
         elif metric.format:
@@ -207,3 +238,8 @@ class KPICard(BaseDisplay):
         else:
             formatted = str(value)
         st.metric(label=self.title or metric.label, value=formatted)
+
+    def report_from_results(self, frame, results, metrics):
+        from .reports import ReportSection, formatted
+        metric = metrics[self.metric]
+        return (ReportSection(self.title or metric.label, 'kpi', formatted(frame[self.metric][0], metric)),)

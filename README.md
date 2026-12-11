@@ -108,8 +108,9 @@ has its own Apply button in the collapsible **Analysis settings** section above
 the charts. Draft edits do not affect calculations or other groups.
 
 `XYPlot` now requires an explicit x and aggregates by its values without calendar
-bucketing. Use `TimeSeriesPlot` for dates, grain and reporting bounds. The former
-plot `controls` option has been removed. See the guide for migration and examples.
+bucketing. Use `TimeSeriesPlot` for dates, grain and viewport limits. Set
+calculation bounds on an explicit `QuerySpec`. The former plot `controls` option
+has been removed. See the guide for migration and examples.
 
 ## Plot groups and grids
 
@@ -500,9 +501,9 @@ download; generate a fresh report afterward. Report files contain the data neede
 by their included displays, so review the selected displays before sharing.
 
 Custom `BaseDisplay` extensions can implement
-`report_sections(self, engine, filters=())`, returning a sequence of `ReportSection`
+`report_from_results(self, frame, results, metrics)`, returning a sequence of `ReportSection`
 objects imported from `duckndash`. Supported kinds are `chart` (Plotly figure JSON),
-`table` (`(headers, rows)` of display strings), and `kpi` (a display string).
+`table` (`(headers, rows)` of display strings), `kpi` (a display string), and `text` (Markdown).
 For example, `return (ReportSection(self.name, 'kpi', 'Ready'),)`.
 Charts and tables derived from built-in displays are supported automatically.
 A selected custom display without export support produces a clear error rather

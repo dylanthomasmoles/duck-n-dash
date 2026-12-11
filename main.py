@@ -4,7 +4,7 @@ from datetime import datetime
 
 
 from duckndash import (
-    run, BinSpec, Dashboard, Dataset, Filter, FilterGroup, Metric, DerivedMetric, OneWayPlot,
+    run, BinSpec, Dashboard, Dataset, DataView, Filter, FilterGroup, Metric, DerivedMetric, OneWayPlot,
     XYPlot, TimeSeriesPlot, RollingMetric, CalendarWindow, Control, ControlGroup, PlotGroup, BarPlot, HistogramPlot, BoxPlot,
     HeatmapPlot, DoubleLiftPlot, DataTable, ScenarioTable, KPICard, QuerySpec, DateAnnotation, DatetimeAnnotation, DurationWindow,
 )
@@ -39,6 +39,11 @@ def build_dashboard():
     rolling_trend = TimeSeriesPlot("NIPQ and rolling average", x="date", y=("nipq", "nipq_rolling"), grain=display_grain,
                     customise=lambda fig: fig.update_traces(mode="lines", line_shape="spline",
                                                           selector=lambda trace: trace.meta and trace.meta.get("role") == "metric" and trace.meta.get("metric") == "nipq_rolling"))
+
+    first_day_traffic = DataView("First-day traffic", QuerySpec(
+        ("quotes", "quotes_30s"), x="event_time", grain="second",
+        start=datetime(2026, 1, 1), end=datetime(2026, 1, 1, 0, 1, 30),
+    ))
 
     return Dashboard(
         "DuckNDash", dataset, metrics,
@@ -82,8 +87,7 @@ def build_dashboard():
                                exposure="quotes", buckets=4),
             ), max_columns=1),
             PlotGroup("Intraday example", (
-                TimeSeriesPlot("First-day event traffic", x="event_time", y=("quotes", "quotes_30s"),
-                               grain="second", start=datetime(2026, 1, 1), end=datetime(2026, 1, 1, 0, 1, 30),
+                TimeSeriesPlot.from_view("First-day event traffic", first_day_traffic, y=("quotes", "quotes_30s"),
                                average_lines=True,
                                annotations=(DatetimeAnnotation("2026-01-01 00:00:45", "Illustrative deployment"),)),
             ), max_columns=1),

@@ -13,6 +13,7 @@ from .models import (
 )
 from . import metrics
 from .base import BaseDisplay
+from .views import Aggregate, operation
 from .engine import DuckDBEngine
 from .plots import (
     BasePlot, BarPlot, BoxPlot, DoubleLiftPlot, HeatmapPlot, HistogramPlot,
@@ -24,7 +25,7 @@ from .ui import ControlGroup, Dashboard, Filter, FilterGroup, Markdown, PlotGrou
 from .app import run
 
 __all__ = [
-    "BootstrapSpec", "BootstrapResult", "BootstrapDisplay",
+    "Aggregate", "operation", "BootstrapSpec", "BootstrapResult", "BootstrapDisplay",
     "run", "ROCPlot", "ROCResult", "BaseDisplay", "BasePlot", "ScatterPlot",
     "LinePlot", "Column", "metrics", "DateAnnotation", "DatetimeAnnotation",
     "DurationWindow", "DoubleLiftResult", "HeatmapPlot", "DoubleLiftPlot",

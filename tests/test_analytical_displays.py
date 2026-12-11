@@ -198,7 +198,7 @@ Dashboard('Derived table', Dataset({str(self.path)!r}),
  controls=ControlGroup('settings',(p,g)),
  plots=(DataTable.from_plot('Source data',source),)).render()
 '''
-        with patch.object(TimeSeriesPlot, 'render', side_effect=AssertionError('Source rendered')):
+        with patch.object(TimeSeriesPlot, 'render_from_results', side_effect=AssertionError('Source rendered')):
             app = AppTest.from_string(script).run()
             self.assertFalse(app.exception)
             self.assertEqual(app.multiselect(key='Derived table:plots').options, ['Source data'])

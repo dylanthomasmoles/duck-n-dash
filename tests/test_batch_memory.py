@@ -19,7 +19,8 @@ class BatchMemoryTests(unittest.TestCase):
 import duckndash as d
 d.run(lambda: d.Dashboard('Memory', d.Dataset({str(path)!r}),
     (d.Metric('quotes', 'COUNT(*)'), d.Metric('sales', 'SUM(sold)')),
-    plots=(d.KPICard('Quotes', 'quotes'), d.KPICard('Sales', 'sales'))))
+    plots=(d.KPICard('Quotes', 'quotes'), d.KPICard.from_view(
+        'Sales', d.DataView('Sales view', d.QuerySpec(('sales',))), metric='sales'))))
 '''
             original = DuckDBEngine.query
             calls = []

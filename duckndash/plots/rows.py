@@ -5,6 +5,7 @@ from .style import PlotStyle, AxisStyle, HeatmapStyle, finish
 
 import plotly.graph_objects as go
 
+from ..views import operation
 from ..models import Predicate
 from .base import BasePlot, _group_columns, _layout, _metric_names
 from ..theme import series_color, trace_meta
@@ -36,17 +37,17 @@ class ScatterPlot(BasePlot):
         self.group_by = _group_columns(self.group_by)
         self.hover_columns = _group_columns(self.hover_columns)
 
-    def data(self, engine, filters=()):
+    def data_requests(self, *, chart=True):
         columns = tuple(dict.fromkeys((self.x,) + self.y + self.group_by + self.hover_columns))
         order_by = ()
         if self.mode == 'lines':
             columns = tuple(dict.fromkeys(columns + self.order_by))
             order_by = tuple(dict.fromkeys(self.group_by + (self.x,) + self.order_by))
-        return engine.rows(columns, filters=tuple(filters) + tuple(self.filters),
-                           order_by=order_by, non_null=(self.x,))
+        return {'rows': operation('rows', columns, filters=self.filters,
+                                  order_by=order_by, non_null=(self.x,))}
 
-    def figure(self, engine, filters=()):
-        return self.figure_from_data(self.data(engine, filters), engine.metrics)
+    def prepare_data(self, results, metrics):
+        return results['rows']
 
     def figure_from_data(self, frame, metrics=None):
         figure = go.Figure()

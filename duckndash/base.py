@@ -1,21 +1,46 @@
-"""Public non-Plotly display contract."""
-from abc import ABC, abstractmethod
+"""Request and presentation contract for displays."""
+from .views import ViewResults
 
 
-class BaseDisplay(ABC):
+class BaseDisplay:
     name: str
     title: str | None = None
     supports_scopes = True
 
+    def __new__(cls, *args, **kwargs):
+        for name, replacement in (
+            ('data', 'data_requests() and prepare_data()'),
+            ('render', 'render_from_results()'),
+            ('report_sections', 'report_from_results()'),
+        ):
+            if getattr(cls, name) is not getattr(BaseDisplay, name):
+                raise TypeError(f'{cls.__name__}.{name}() is a legacy execution override. '
+                                f'Migrate to {replacement}.')
+        return super().__new__(cls)
+
+    def data_requests(self, *, chart=True):
+        """Declare named requests. With chart=False, request only primary data."""
+        return {}
+
+    def prepare_data(self, results, metrics):
+        """Return the primary frame shared by standalone data, charts and tables."""
+        return None
+
+    def data(self, engine, filters=(), **options):
+        frame, _, _ = ViewResults(engine).prepare(self, filters, chart=False, **options)
+        return frame
+
+    def render(self, engine, filters=(), *, key=None, **options):
+        return self.render_from_results(*ViewResults(engine).prepare(self, filters, **options), key=key)
+
     def report_sections(self, engine, filters=()):
-        """Return ReportSection objects for offline export; override for custom displays."""
-        from .reports import display_sections
-        return display_sections(self, engine, filters)
+        return self.report_from_results(*ViewResults(engine).prepare(self, filters))
 
-    @abstractmethod
-    def render(self, engine, filters=(), *, key=None):
-        """Render under the dashboard's applied filters and unique widget key."""
+    def render_from_results(self, frame, results, metrics, *, key=None):
+        raise TypeError(f'{type(self).__name__} must implement render_from_results().')
 
+    def report_from_results(self, frame, results, metrics):
+        raise TypeError(f'Display {self.name!r} does not support report export. Implement report_from_results().')
 
 
 def __getattr__(name):

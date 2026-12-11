@@ -155,7 +155,7 @@ RollingMetric("quotes", CalendarWindow(column="quote_date"), name="quotes_7d")
 RollingMetric("sales", CalendarWindow(grain="months", column="inception_date"), name="inceptions_3m")
 ```
 
-All date columns may coexist in the dataset; each plot/query explicitly selects its axis. Alternate columns determine window membership, while the plot's x/reporting range determines evaluation dates. Null window dates do not contribute. Shared date filters restrict input rows for all windows. A range filter on the display axis also sets reporting bounds. Explicit QuerySpec start/end set display bounds independently. Rows before the start can supply rolling history if they pass the filters.
+All date columns may coexist in the dataset; each plot/query explicitly selects its axis. Alternate columns determine window membership, while the plot's x/reporting range determines evaluation dates. Null window dates do not contribute. Shared date filters restrict input rows for all windows. A range filter on the display axis also sets reporting bounds. Explicit QuerySpec start/end set calculation bounds independently. TimeSeriesPlot start/end set the x-axis viewport. Rows before the start can supply rolling history if they pass the filters.
 
 The axis is completed at its display grain. Missing periods start as NULL and follow explicit metric replacement policies; there are no daily coverage checks. Undefined ratios remain null unless configured otherwise.
 
@@ -1241,9 +1241,10 @@ not lost or double counted. Python datetime inputs/annotations support microseco
 precision; source timestamps can retain nanosecond precision inside the engine.
 Plotly's browser timestamp rendering may have lower precision than the engine.
 
-Second-level completion produces **86,400 points per day per group**. Authors
-must choose suitable reporting ranges, grains and grouping cardinalities; there
-is no automatic point-count limit.
+Second-level completion produces **86,400 points per day per group**. Use a
+date predicate or an explicit QuerySpec calculation range to limit that work.
+A TimeSeriesPlot viewport limits what is visible. There is no automatic
+point-count limit.
 
 ### DurationWindow
 
@@ -1365,24 +1366,10 @@ scoped predicates to their public data methods still raises an error.
 
 ## Public display extensions and individual rows
 
-`BaseDisplay` defines `name`, optional `title`, and
-`render(engine, filters=(), *, key=None)`. Subclass it for non-Plotly displays.
-`BasePlot` additionally requires `data(engine, filters=())` and
-`figure_from_data(frame, metrics=None)`. Its default `figure(engine, filters=())`
-passes the primary Polars frame and engine metric registry to figure_from_data,
-then applies optional `customise(figure)` last. Default render calls Streamlit's
-Plotly chart. Extensions can override these methods to add auxiliary frames.
-Existing built-in constructors/figure callbacks remain supported.
-
-Use dataclasses for definition fields so Dashboard's recursive applied-Control
-resolution can copy and resolve them. Dashboard/PlotGroup accept BaseDisplay
-instances; nested groups remain unsupported. Extensions receive unique keys,
-participate in visibility/grid layout, and are not queried when hidden. Built-in
-compatible metric queries retain batching; extensions need not implement batching.
-`supports_scopes=True` is the BaseDisplay default; set False for row displays to
-receive only shared dashboard predicates. Static scoped predicates should be
-rejected by row APIs, rather than silently ignored. Primary frames can be reused
-with DataTable.from_plot without calling figure/customise.
+Custom displays declare requests with `data_requests()` and transform resolved
+primary inputs with `prepare_data()`. The public execution methods run that
+contract for standalone calls, dashboards and reports. See the
+[extension hooks and migration example](authoring.md#custom-display-requests-and-results).
 
 ```python
 from dataclasses import dataclass
@@ -1393,20 +1380,24 @@ import duckndash as dnd
 class ActualVersusPrediction(dnd.BasePlot):
     name: str
     title: str | None = None
-    customise: object = None
     supports_scopes = False
 
-    def data(self, engine, filters=()):
-        return engine.rows(("prediction_gbm", "purchased"), filters=filters)
+    def data_requests(self, *, chart=True):
+        return {"rows": dnd.operation("rows", ("prediction_gbm", "purchased"))}
 
-    def figure_from_data(self, frame, metrics=None):
-        return go.Figure(go.Scatter(x=frame["prediction_gbm"],
-                                   y=frame["purchased"], mode="markers"))
+    def prepare_data(self, results, metrics):
+        return results["rows"]
+
+    def figure_from_data(self, frame, metrics):
+        return go.Figure(
+            go.Scatter(x=frame["prediction_gbm"], y=frame["purchased"], mode="markers"),
+            layout={"title": self.title or self.name},
+        )
 ```
 
-Prefer ScatterPlot for this ordinary case. Extensions serve bespoke rendering;
-use BaseDisplay.render with native Streamlit elements when Plotly is unnecessary.
-No fixed built-in acceptance list is required.
+Prefer ScatterPlot for this ordinary case. Use
+`BaseDisplay.render_from_results()` for native Streamlit presentation when
+Plotly is unnecessary.
 
 `ScatterPlot(name, x, y, group_by=(), hover_columns=(), filters=(), title=None,
 customise=None)` and `LinePlot(..., order_by=())` consume **columns, not metrics**.
@@ -1508,7 +1499,7 @@ TOML chartCategoricalColors/chartSequentialColors and native light/dark settings
 Series/reference labels share colours; grouped bars/lines and histogram/box margins
 also remain coordinated. Exposure bars, chance diagonals and annotation markers
 retain deliberately neutral colours. The author's solid one-way lines are preserved.
-Outside a Streamlit run context, built-in/default BasePlot figures use native
+Outside a Streamlit run context, built-in plot figures use native
 Plotly defaults. Standalone exported figures do not automatically inherit the app's
 browser-resolved palette; set explicit colours/template in customise for exports.
 

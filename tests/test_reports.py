@@ -97,7 +97,7 @@ class ReportTests(unittest.TestCase):
         @dataclass
         class Note(BaseDisplay):
             name: str = 'Note'
-            def render(self, engine, filters=(), *, key=None):
+            def render_from_results(self, frame, results, metrics, *, key=None):
                 pass
         with self.assertRaisesRegex(TypeError, 'Note'):
             snapshot('Test', (Note(),), ['Note'], self.engine)

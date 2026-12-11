@@ -17,11 +17,18 @@ class CustomPlot(d.BasePlot):
     title: str | None = None
     customise: object = None
 
-    def data(self, engine, filters=()):
-        return engine.rows(('x','y'),filters=filters)
+    def data_requests(self, *, chart=True):
+        return {'rows': d.operation('rows', ('x', 'y'))}
+
+    def prepare_data(self, results, metrics):
+        return results['rows']
 
     def figure_from_data(self, frame, metrics=None):
-        return go.Figure(go.Scatter(x=frame['x'],y=frame['y']))
+        figure = go.Figure(go.Scatter(x=frame['x'], y=frame['y']))
+        figure.update_layout(title=self.title or self.name)
+        if self.customise:
+            self.customise(figure)
+        return figure
 
 
 class RowTests(unittest.TestCase):
@@ -99,8 +106,12 @@ class Note(d.BaseDisplay):
     name: str
     message: object
     title: str | None = None
-    def render(self,engine,filters=(),*,key=None):
+    def render_from_results(self, frame, results, metrics, *, key=None):
+        assert frame is None and not results
         st.caption(self.message)
+
+    def report_from_results(self, frame, results, metrics):
+        return (d.ReportSection(self.name, 'text', self.message),)
 message=d.Control('message','selectbox','First',options=('First','Second'))
 d.Dashboard('Extensions',d.Dataset({str(self.path)!r}),(),
  controls=d.ControlGroup('text',message),
@@ -115,6 +126,10 @@ d.Dashboard('Extensions',d.Dataset({str(self.path)!r}),(),
         with patch.object(d.DuckDBEngine,'rows',side_effect=AssertionError('Hidden row plot queried')):
             app.multiselect(key='Extensions:plots').set_value(['note']).run()
         self.assertFalse(app.exception);self.assertFalse(app.get('plotly_chart'))
+        with patch.object(d.DuckDBEngine, 'rows', side_effect=AssertionError('Hidden row plot queried')):
+            app.button(key='Extensions:generate_report').click().run()
+        self.assertFalse(app.error)
+        self.assertIn(b'Second', app.session_state['dashboard:Extensions:engine:report'][1])
         app.session_state['dashboard:Extensions:engine'][1].close()
 
 

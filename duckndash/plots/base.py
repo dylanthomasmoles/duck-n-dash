@@ -1,32 +1,36 @@
 """Plot extension contract and shared frame/layout helpers."""
-from abc import abstractmethod
-
 from ..base import BaseDisplay
 from ..theme import template
+from ..views import ViewResults
 
 
 class BasePlot(BaseDisplay):
     customise = None
 
-    @abstractmethod
-    def data(self, engine, filters=()):
-        """Return the primary Polars frame, also used by DataTable.from_plot."""
+    def __new__(cls, *args, **kwargs):
+        if cls.figure is not BasePlot.figure:
+            raise TypeError(f'{cls.__name__}.figure() is a legacy execution override. '
+                            'Migrate to figure_from_results() or figure_from_data().')
+        return super().__new__(cls, *args, **kwargs)
 
-    @abstractmethod
+    def figure(self, engine, filters=(), **options):
+        return self.figure_from_results(*ViewResults(engine).prepare(self, filters, **options))
+
+    def figure_from_results(self, frame, results, metrics):
+        return self.figure_from_data(frame, metrics)
+
     def figure_from_data(self, frame, metrics=None):
-        """Build a Plotly figure from a primary frame without querying."""
+        """Build a Plotly figure from the prepared frame and metric registry."""
+        raise TypeError(f'{type(self).__name__} must implement figure_from_data() or figure_from_results().')
 
-    def figure(self, engine, filters=()):
-        figure = self.figure_from_data(self.data(engine, filters), engine.metrics)
-        figure.update_layout(template=template(),title=self.title or self.name)
-        if self.customise:
-            self.customise(figure)
-        return figure
-
-    def render(self, engine, filters=(), *, key=None):
+    def render_from_results(self, frame, results, metrics, *, key=None):
         import streamlit as st
-        st.plotly_chart(self.figure(engine, filters), key=key or self.name)
+        st.plotly_chart(self.figure_from_results(frame, results, metrics), key=key or self.name)
 
+    def report_from_results(self, frame, results, metrics):
+        from ..reports import ReportSection
+        figure = self.figure_from_results(frame, results, metrics)
+        return (ReportSection(self.title or self.name, 'chart', figure.to_json()),)
 
 
 def _metric_names(value, *, required=False):

@@ -1,5 +1,116 @@
 # DuckNDash — project handoff
 
+## DataViews custom display contract
+
+The [builder follow-up](data-views-phase-2.md#builder-follow-up-one-execution-contract-for-custom-displays)
+unified plot convenience calls, dashboard rendering and report export.
+`BaseDisplay` and `BasePlot` own the execution entry points. Custom displays
+declare inputs in `data_requests()`, transform the primary frame in
+`prepare_data()` and present the prepared results through the figure, render and
+report hooks. Legacy overrides of `data()`, `figure()`, `render()` and
+`report_sections()` raise migration errors. The
+[authoring guide](authoring.md#custom-display-requests-and-results) shows how to
+migrate an overridden `data()` method.
+
+The resolver prepares primary frames once per display and effective filter
+selection on a rerun. A plot-backed table declares a dependency on its
+source display's primary frame and can resolve it with the source chart hidden.
+A BootstrapDisplay first resolves the bootstrap operation and then resolves the
+wrapped display on the derived population. Export uses prepared inputs from
+the same rerun and can still render under its own theme. The extension tests and
+the guide's custom plot example now use result hooks. Tests include custom
+aggregate sharing, a native no-data display, hidden source charts and migration
+errors for legacy hooks.
+
+The follow-up suite passed all 242 tests, including the **1 / 1 / 0**
+materialization checks, export reuse, both OOM cases and viewport behavior.
+The million-row benchmark passed. The three-series Trading AppTest medians were
+129.30 ms on first load, 59.36 ms on Apply and 23.04 ms on return to cache.
+The main and Trading chart specifications, tables, KPIs and report sections
+matched the baseline again within floating-point tolerance.
+
+## DataViews phase 2
+
+Implemented [the phase 2 handover](data-views-phase-2.md) against local baseline
+`45baebf`. The dashboard plans the selected layout after controls and filters
+resolve. `ViewResults` resolves named requests for dashboards, standalone calls
+and reports. Compatible QuerySpecs share one aggregate frame and each consumer
+gets its requested columns in order. Explicit DataViews contribute all declared
+metrics. Numeric rolling grids form a separate shape because they omit null-axis
+rows and stage axis-range predicates differently. The engine applies the same
+shape rule to cached supersets.
+
+The resolver keeps results for the current render and export. The engine retains
+its bounded, source-aware cache for later reruns. An optional union that exhausts
+memory falls back to the original queries. The dashboard remembers failed unions
+per session up to the engine's cache-entry limit, keyed by source version, metrics
+and effective query. Original query errors surface to the caller.
+
+`TimeSeriesPlot.start` and `end` set the visible x-axis, including for
+`.from_view(...)`. Predicates restrict row membership. Explicit
+`QuerySpec.start` and `end` still control reporting calculations and permit
+qualifying rolling history before the start. References calculate over the
+effective query population. The intraday demo now declares its calculation range
+on a DataView to keep the second-level grid and its history at the original size.
+
+Categorical bars, one-way plots, raw plots, distributions, heatmaps, scenarios,
+ROC, double lift and bootstrap declare their existing engine operations. Ordinary
+categorical requests share exact operations, including pooled selection, order
+and source-row reaggregation of Other. Explicit view-backed bars rank and
+project their resolved aggregate. ROC and double lift carry diagnostics or
+statistics with their frames. A plot-backed table requests the source plot's
+prepared data, including any ordering dependency, and skips chart-only
+references, bounds and marginal summaries. Bootstrap first resolves the source
+operation, then opens a temporary engine over the derived draws or summary.
+The nested display resolves there, and its analytical results can be reused for
+export on the same rerun. The custom display follow-up above supersedes the
+phase 2 legacy execution hooks.
+
+### Validation and rolling profile
+
+The mixed three-series AppTest recorded **1 / 1 / 0** main materializations on
+first load, applying a new selection and returning to the original selection.
+Export added zero main, reference or bounds materializations. The fixture
+recorded one mean-reference and one bounds materialization for each new
+selection, with zero categorical executions. Tests also cover scoped metrics,
+two viewports with identical points and references, a date filter that changes
+those values, explicit mid-bucket calculation bounds, a hidden chart supplying
+a table and mixed explicit/implicit union OOM fallback. With every Trading
+display visible, first load and Apply each materialized three aggregate
+shapes, two reference operations, one bounds operation and two categorical
+operations. Returning to the cached selection reused all of these. Export
+reused the rerun's analytical results, including the nested bootstrap inputs.
+
+Profiled the 300,000-row Trading Parquet grouped by pricing model, and a
+58,400-row aligned fixture with 16 groups and 3,650 days. Both queried weekly
+quotes and conversion using seven-week rolling windows. DuckDB 2.0.0 on arm64.
+Cold times are the median of five fresh-engine materializations. Operator rows
+and times are from `EXPLAIN (ANALYZE, FORMAT JSON)` in one sample, in milliseconds.
+
+| Workload | Cold query, baseline → phase 2 | Rolling window operator, baseline → phase 2 |
+| --- | ---: | --- |
+| Grouped Trading | 35.18 → 26.43 ms | 2,212 rows / 3.06 ms → 340 rows / 0.32 ms |
+| Aligned fixture | 44.54 → 18.12 ms | 58,464 rows / 34.22 ms → 8,448 rows / 2.19 ms |
+| Trading with an additional 13-week window | 46.47 → 26.95 ms | 6,320 rows / 4.61 ms across two operators → 364 rows / 0.37 ms |
+| Aligned fixture with an additional 13-week window | 70.80 → 20.26 ms | 167,040 rows / 58.18 ms across two operators → 8,544 rows / 2.71 ms |
+
+Trading's source-to-rolling-bucket hash join emitted 300,241 rows and took
+9.13 ms at baseline. The aligned plan removes this join by aggregating before
+joining the compact calendar grid. Compatible window lengths share the input
+buckets and use separate SQL window frames. The final aligned bucket is clipped
+at the exact calculation endpoint. Finer sampling, alternate axes and duration
+windows retain exact endpoint membership through the existing path. Derived
+rolling formulas still use independently averaged base dependencies.
+
+Median server-side AppTest time for the three Trading series with mean and
+overall references was 148.15 → 128.14 ms on first load, 71.03 → 58.76 ms on
+Apply for Balanced v1, and 25.55 → 23.15 ms on return to cached filters.
+Measurements exclude browser rendering. Both profiled workloads matched phase 1
+frames within `1e-12`, including the additional window variant. The main and
+Trading apps also matched baseline chart specs, KPI values, tables and report
+sections within floating-point tolerance. The 1,000,000-row benchmark and all
+239 tests passed.
+
 ## DataViews phase 1
 
 Authors can define a `DataView(name, QuerySpec(...))` alongside the displays
@@ -24,7 +135,7 @@ metrics stay out of the chart and its plot-backed table. A table bound to the
 view still sees every row. Master-backed bars currently retain their existing
 ranking and `Other` semantics.
 
-### Next phase
+### Phase 1 follow-up goals (historical)
 
 1. **Use views as the underlying representation for every display.** Have a
    display with no explicit view declare the data it needs, then render from
