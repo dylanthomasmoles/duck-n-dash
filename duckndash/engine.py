@@ -1,5 +1,6 @@
 """DuckDB analytical execution; no Streamlit state and no pandas."""
 from collections import OrderedDict
+from functools import lru_cache
 from threading import RLock
 
 import duckdb
@@ -10,6 +11,7 @@ import sqlglot
 from sqlglot import exp
 from sqlglot.tokens import TokenType
 from .populations import PopulationStages, population_query
+from .cached_metrics import ACTIVE, CachedQuery, augment, input_name
 
 
 class _FrameDataset:
@@ -27,6 +29,27 @@ class _FrameDataset:
 
 def quote(name):
     return '"' + name.replace('"', '""') + '"'
+
+
+@lru_cache(maxsize=1)
+def _duckdb_aggregate_names():
+    # Some DuckDB aggregates are parsed as anonymous functions by sqlglot.
+    with duckdb.connect(config={"threads": 1}) as connection:
+        rows = connection.sql("SELECT DISTINCT function_name FROM duckdb_functions() "
+                              "WHERE function_type = 'aggregate'").fetchall()
+    return frozenset(name.casefold() for name, in rows)
+
+
+def _has_group_aggregate(tree):
+    # Aggregates inside subqueries or window expressions do not reduce the
+    # rows produced by the outer metric query.
+    anonymous = set()
+    for node in tree.walk(prune=lambda node: isinstance(node, (exp.Query, exp.Window))):
+        if isinstance(node, exp.AggFunc):
+            return True
+        if isinstance(node, exp.Anonymous):
+            anonymous.add(node.name.casefold())
+    return bool(anonymous and anonymous.intersection(_duckdb_aggregate_names()))
 
 
 def _time_sql(ns):
@@ -150,7 +173,58 @@ class DuckDBEngine(PopulationStages):
         with self._lock:
             registry = self._normalise_metrics(metrics)
             if registry != getattr(self, "metrics", None):
+                self._validate_metric_dependencies(registry)
                 self.metrics = registry
+                self._validated_metric_key = repr(registry)
+
+    def _metric_registry_key(self):
+        key = repr(self.metrics)
+        if key != self._validated_metric_key:
+            self._validate_metric_dependencies(self.metrics)
+            self._validated_metric_key = key
+        return key
+
+    @staticmethod
+    def _validate_metric_dependencies(registry):
+        resolved = {}
+
+        def visit(name, path=()):
+            if name in resolved:
+                return resolved[name]
+            if name in path:
+                raise ValueError(f"Cyclic metric dependencies: {' -> '.join((*path, name))}")
+            if name not in registry:
+                raise ValueError(f"Unknown metric: {name}")
+            metric = registry[name]
+            path = (*path, name)
+            if isinstance(metric, DerivedMetric):
+                tree = sqlglot.parse_one(metric.formula, read="duckdb")
+                if tree.find(exp.AggFunc, exp.Query, exp.Window):
+                    raise ValueError("Derived metrics must be scalar expressions of metric names")
+                dependencies = tuple(tree.find_all(exp.Column))
+                aggregates = []
+                for dependency in dependencies:
+                    if dependency.table:
+                        raise ValueError("Derived metric references cannot be qualified")
+                    aggregates.append(visit(dependency.name, path))
+                if not any(aggregates):
+                    raise ValueError(
+                        f"DerivedMetric {name!r} must depend on an aggregate or rolling metric "
+                        f"(dependency path: {' -> '.join(path)})"
+                    )
+                resolved[name] = True
+            elif isinstance(metric, RollingMetric):
+                source = metric.metric
+                visit(source.name if isinstance(source, Metric) else source, path)
+                resolved[name] = True
+            else:
+                tree = sqlglot.parse_one(metric.formula, read="duckdb")
+                resolved[name] = _has_group_aggregate(tree)
+            return resolved[name]
+
+        for name, metric in registry.items():
+            if isinstance(metric, (DerivedMetric, RollingMetric)):
+                visit(name)
 
     @staticmethod
     def _normalise_metrics(metrics):
@@ -325,7 +399,7 @@ class DuckDBEngine(PopulationStages):
         return sql, values
 
     def _metric_ast(self, name, stack=(), *, unwindowed=False, base_reference=None,
-                    allow_exclusions=False):
+                    allow_exclusions=False, derived_reference=None):
         if name not in self.metrics:
             raise ValueError(f"Unknown metric: {name}")
         if name in stack:
@@ -334,10 +408,15 @@ class DuckDBEngine(PopulationStages):
         if isinstance(metric, RollingMetric):
             if unwindowed:
                 return self._metric_ast(metric.metric, stack + (name,), unwindowed=True,
-                                        base_reference=base_reference, allow_exclusions=allow_exclusions)
+                                        base_reference=base_reference, allow_exclusions=allow_exclusions,
+                                        derived_reference=derived_reference)
             raise ValueError("RollingMetric requires an ordered XY query, not overall/one-way aggregation")
         tree = sqlglot.parse_one(metric.formula, read="duckdb")
         if isinstance(metric, DerivedMetric):
+            if derived_reference is not None:
+                cached = derived_reference(name, metric)
+                if cached is not None:
+                    return cached
             if tree.find(exp.AggFunc) or tree.find(exp.Select) or tree.find(exp.Window):
                 raise ValueError("Derived metrics must be scalar expressions of metric names")
             def dependency(node):
@@ -346,7 +425,8 @@ class DuckDBEngine(PopulationStages):
                         raise ValueError("Derived metric references cannot be qualified")
                     return exp.Paren(this=self._metric_ast(
                         node.name, stack + (name,), unwindowed=unwindowed,
-                        base_reference=base_reference, allow_exclusions=allow_exclusions))
+                        base_reference=base_reference, allow_exclusions=allow_exclusions,
+                        derived_reference=derived_reference))
                 return node
             return tree.transform(dependency)
         if base_reference is not None:
@@ -602,13 +682,19 @@ class DuckDBEngine(PopulationStages):
             if mixed is not None:
                 order = f' ORDER BY {", ".join(dimensions)}' if dimensions else ''
                 return mixed + order, params
-            metrics = [f"{self._metric(m, fill=True)} AS {quote(m)}" for m in spec.metrics]
-            sql = f"SELECT {', '.join(dimensions + metrics)} FROM {self._report_source} WHERE {where}"
+            outputs = []
+            for name in spec.metrics:
+                metric = self.metrics[name]
+                raw = self._metric(name)
+                outputs.append(f'{self._fill_metric(name, raw)} AS {quote(name)}')
+                if metric.null_value is not None and not isinstance(metric, DerivedMetric):
+                    outputs.append(f'{raw} AS {quote(input_name(name))}')
+            sql = f"SELECT {', '.join(dimensions + outputs)} FROM {self._report_source} WHERE {where}"
             if dimensions:
                 sql += f" GROUP BY {', '.join(dimensions)} ORDER BY {', '.join(dimensions)}"
             return sql, params
 
-        return self._compile_time(spec)
+        return self._compile_time(spec, cache_inputs=True)
 
     def _time_column(self, name, *, timestamp=False):
         self._column(name)
@@ -675,7 +761,7 @@ class DuckDBEngine(PopulationStages):
             joins.append(f'LEFT JOIN {relation} ON {" AND ".join(match)}')
         return ctes, joins
 
-    def _compile_time(self, spec, *, unwindowed=False):
+    def _compile_time(self, spec, *, unwindowed=False, cache_inputs=False):
         axis, low, high = self._time_reporting(spec)
         if axis in spec.group_by:
             raise ValueError('Time column cannot also be a grouping column')
@@ -729,6 +815,14 @@ class DuckDBEngine(PopulationStages):
         activity_match = ' AND '.join(f'a.{g} IS NOT DISTINCT FROM d.{g}' for g in groups) or 'TRUE'
         axis_type = 'DATE' if self._columns[axis] == 'DATE' else 'TIMESTAMP_NS'
         selected = [f'CAST(grid.__de_period AS {axis_type}) AS {quote(axis)}', *(f'grid.{g}' for g in groups), *outputs]
+        if cache_inputs:
+            selected.append(f'grid.{ACTIVE}')
+            for name in spec.metrics:
+                metric = self.metrics[name]
+                if (isinstance(metric, Metric) and not isinstance(metric, DerivedMetric)
+                        and metric.null_value is not None and not metric.exclude_group_by
+                        and references.get(name) is not None):
+                    selected.append(f'{references[name]} AS {quote(input_name(name))}')
         sql = f"""WITH raw AS (SELECT *, epoch_ns(CAST({quote(axis)} AS TIMESTAMP_NS)) AS __de_ns FROM {self._report_source} WHERE {where}),
             bounds AS (SELECT {low_sql} AS lo, {high_sql} AS hi FROM raw HAVING count(*) >= 0)
             {dimension_cte}, activity AS (
@@ -801,7 +895,7 @@ class DuckDBEngine(PopulationStages):
             else:
                 frame = reduce(lambda a,b: a.hstack(b),frames)
             return frame.select(list(spec.group_by)+list(spec.metrics))
-        key = ('time_means', repr(spec), repr(self.metrics))
+        key = ('time_means', repr(spec), self._metric_registry_key())
         def compute():
             self._set_scopes(spec.filters)
             sql, params = self._compile_time(spec, unwindowed=True)
@@ -820,7 +914,7 @@ class DuckDBEngine(PopulationStages):
             self._refresh()
             axis, _, _ = self._time_reporting(spec)
             low, high = self._effective_time_bounds(spec)
-            key = ('time_averages', axis, repr(spec.filters), low, high, spec.group_by, spec.metrics, repr(self.metrics))
+            key = ('time_averages', axis, repr(spec.filters), low, high, spec.group_by, spec.metrics, self._metric_registry_key())
             def compute():
                 self._set_scopes(spec.filters)
                 where, params = self._where(spec.filters)
@@ -855,23 +949,32 @@ class DuckDBEngine(PopulationStages):
         if not spec.metrics or len(set(spec.metrics)) != len(spec.metrics):
             raise ValueError("Request at least one metric, without duplicates")
         with self._lock:
-            key = ("query", self._query_shape(spec), repr(self.metrics), spec.metrics)
+            registry_key = self._metric_registry_key()
+            shape = self._query_shape(spec)
+            key = ("query", shape, registry_key, spec.metrics)
             self._refresh()
-            for cached_key, frame in list(self._cache.items()):
+            dimensions = ((spec.x,) if spec.x is not None else ()) + spec.group_by
+            columns = dimensions + spec.metrics
+            for cached_key, entry in reversed(self._cache.items()):
                 if cached_key[:3] == key[:3] and set(spec.metrics).issubset(cached_key[3]):
                     self._cache.move_to_end(cached_key)
-                    dimensions = [c for c in frame.columns if c not in cached_key[3]]
-                    return frame.select(dimensions + list(spec.metrics)).clone()
+                    return entry.frame.select(columns)
+
             def compute():
+                reused = augment(self, spec, shape, dimensions)
+                if reused is not None:
+                    return reused
                 with self._population(spec.filters, spec):
                     sql, params = self._compile(spec)
                     sql, params = self._bind(sql, params)
-                    return self._connection.sql(sql, params=params).pl()
-            return self._cached(key, compute)
+                    return CachedQuery.from_relation(self._connection.sql(sql, params=params), self.metrics)
+
+            return self._cached(key, compute).frame.select(columns)
 
     @population_query
     def explain(self, spec):
         with self._lock:
+            self._metric_registry_key()
             self._refresh()
             sql, params = self._compile(spec)
             sql, params = self._bind(sql, params)
@@ -988,7 +1091,7 @@ class DuckDBEngine(PopulationStages):
             if factor in group_by or set(group_by).intersection(("category", "is_other", bar) + tuple(lines)):
                 raise ValueError("Grouping columns must differ from factor, metrics and output columns")
             key = ("one_way", group_by, factor, bar, tuple(lines), repr(filters), bins,
-                   tuple(levels) if levels is not None else None, max_categories, show_other, category_weight, min_category_share, category_coverage, repr(self.metrics))
+                   tuple(levels) if levels is not None else None, max_categories, show_other, category_weight, min_category_share, category_coverage, self._metric_registry_key())
             def compute():
                 self._set_scopes(filters)
                 c = self._column(factor)
@@ -1251,7 +1354,7 @@ class DuckDBEngine(PopulationStages):
         filters = tuple(filters)
         with self._lock:
             key = ('heatmap', x, y, z, hover_metrics, x_bins, y_bins, repr(x_levels), repr(y_levels),
-                   rank_by, max_categories, show_other, repr(filters), repr(self.metrics))
+                   rank_by, max_categories, show_other, repr(filters), self._metric_registry_key())
             def compute():
                 self._set_scopes(filters)
                 if rank_by is not None and rank_by not in self.metrics:
@@ -1302,7 +1405,7 @@ class DuckDBEngine(PopulationStages):
         if set(group_by).intersection(('scenario', 'metric', 'scenario_value', 'base_value', 'absolute_difference', 'relative_difference')):
             raise ValueError('Scenario grouping columns conflict with output columns')
         with self._lock:
-            key = ('scenario_table', scenario_column, repr(base), metrics, group_by, repr(filters), repr(self.metrics))
+            key = ('scenario_table', scenario_column, repr(base), metrics, group_by, repr(filters), self._metric_registry_key())
             def compute():
                 frame = self.query(QuerySpec(metrics, group_by=group_by + (scenario_column,), filters=filters))
                 self._connection.from_arrow(frame.to_arrow()).create_view('__de_scenarios', replace=True)

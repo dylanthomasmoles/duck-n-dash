@@ -132,9 +132,8 @@ class WindowTests(unittest.TestCase):
                 engine.query(QuerySpec((roll.name,), grain='daily', x='quote_date'))
         with self.assertRaisesRegex(ValueError, 'rolling metric'):
             self.engine(roll, RollingMetric(roll.name))
-        with self.engine(DerivedMetric('cyclic', 'cyclic + 1'), RollingMetric('cyclic')) as engine:
-            with self.assertRaisesRegex(ValueError, 'Cyclic'):
-                engine.query(QuerySpec(('cyclic_7d',), grain='daily', x='quote_date'))
+        with self.assertRaisesRegex(ValueError, 'Cyclic'):
+            self.engine(DerivedMetric('cyclic', 'cyclic + 1'), RollingMetric('cyclic'))
 
     def test_windows_cross_year_and_fixed_week_boundaries(self):
         pl.DataFrame({

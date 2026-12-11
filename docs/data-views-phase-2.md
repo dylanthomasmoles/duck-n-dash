@@ -222,3 +222,137 @@ Start with a small inventory of current execution entry points. Implement the
 common route, migrate the built-ins and example extensions, then remove the
 legacy route. Report which hooks changed, what authors must migrate, and which
 tests and performance checks passed.
+
+## Builder follow-up: compute newly requested metrics from cached views
+
+### Motivation and reproduction
+
+A dashboard first renders daily values. The user then enables a 7-day moving
+average, which adds a rolling metric to the request. The first toggle runs a
+new source-backed aggregate, even when the daily inputs are cached. The current
+cache can serve a requested metric subset from a cached superset, but cannot
+compute a missing metric from cached inputs. The combined calendar SQL can
+repeat reporting aggregates and separately calculate rolling buckets from the
+source.
+
+On a synthetic million-row Parquet fixture with 2,920 grouped daily rows, the
+observed materialization sequence was 1 on initial load, 1 on the first toggle
+on, 0 on toggle off, and 0 on a second toggle on. The first toggle took about
+39 ms for planning and querying on that fixture. This isolates query behavior
+without measuring browser or dashboard rendering.
+
+### Required behavior
+
+When a request adds a metric, try to satisfy it from compatible cached views
+before issuing a source-backed query. Keep ordinary constructors and explicit
+DataViews on the same path. Reuse the augmented result for later requests.
+
+- **Derived metrics.** Resolve the metric's dependency graph. If all compatible
+  operands are cached, evaluate the formula over those operands at the requested
+  grain and grouping. For example, compute daily conversion from daily sales
+  and quotes. Preserve SQL arithmetic, NULL handling, division behavior,
+  dependency definitions, and the distinction between calculation inputs and
+  display-level fill or replacements.
+- **Aligned rolling metrics.** Begin with a 7-day CalendarWindow on a daily
+  result over the same date axis and population. Reuse the cached input buckets
+  when the cache covers all required periods. Check calendar gaps, group
+  activity, partial buckets, and the distinction between missing, null, and
+  zero values. For rolling conversion, apply the rolling average separately to
+  each base dependency and then evaluate the formula. Existing daily conversion
+  values alone are insufficient.
+- **Compatibility.** Check source version, effective shared and scoped
+  predicates, metric definitions, axis, grain, grouping and grouping
+  exclusions, explicit calculation bounds, bucket membership, and required
+  history. Plot viewport limits do not enter this check. Reuse across multiple
+  cached frames only when their bucket identities and input semantics align.
+- **Fallback.** Keep existing source execution for absent dependencies, missing
+  history, incompatible populations or grains, or any case where parity is
+  uncertain. Fetch just missing dependencies where that is safe and reduces
+  work. Preserve explicit view projections, bounded cache behavior, source
+  refresh invalidation, and the existing optional-union memory fallback.
+
+Use the shared planning and resolution path to identify reuse opportunities.
+Keep metric evaluation and rolling semantics in the engine. Inspect what
+temporal query results retain today before choosing the cache representation.
+If a final display frame loses information needed for parity, retain the
+necessary bucket inputs and metadata within the bounded session cache. Measure
+the impact on initial load and memory. Avoid fetching every potential metric
+up front just to improve the first toggle.
+
+### Acceptance
+
+1. Render grouped daily base metrics, then enable a 7-day moving average for
+   the first time with the same effective filters. When cached inputs suffice,
+   execute **zero new source scans** on that first toggle. Compare the full
+   rolling series to a cold engine result, including startup, gaps, zero/null
+   values, and grouped output. Exercise the dashboard checkbox or its applied
+   Control through the normal entry point.
+2. Add a derived metric whose dependencies are cached. Verify zero source
+   scans and cold-query parity. Include a rolling derived metric such as
+   conversion to distinguish rolling its base operands from averaging the
+   displayed ratio.
+3. Verify safe fallback with missing dependencies or history, mismatched
+   filters or grain, and a refreshed source. Cover explicit date predicates,
+   explicit QuerySpec calculation bounds, and viewport changes independently.
+4. Keep query count and output parity tests for first load, Apply new filters,
+   return to a cached selection, report export, and combined-query memory
+   fallback. Record source scans separately from queries over cached inputs.
+   Compare full server-side toggle latency as well as initial-load time and
+   cache footprint. State which query shapes support reuse and which fall back.
+
+### Builder notes for review
+
+The follow-up is in the working tree on top of `1a82622`. Start with
+[`DuckDBEngine.query()`](../duckndash/engine.py) and
+[`cached_metrics.py`](../duckndash/cached_metrics.py). The engine tries
+augmentation after checking for an exact or superset cache hit and before
+compiling a source-backed query. Ordinary plots and explicit DataViews both
+reach this engine path through the existing resolver.
+
+- **Calculation inputs.** The bounded query cache retains the metric definitions,
+  an activity bitmap for temporal results, and raw operands when a requested
+  base metric's display replacement would hide a NULL. Cached frames can
+  supply different operands when their effective query shapes and bucket
+  identities align. DuckDB restores the original SQL operand types before
+  evaluating formulas over the cached frame.
+- **Rolling conversion.** The supported rolling shape is a seven-day
+  CalendarWindow over daily buckets on the same axis and filtered population.
+  It computes each base dependency's rolling average independently, then
+  evaluates conversion. Daily conversion by itself cannot supply those base
+  operands.
+- **Fallback.** The ordinary compiler handles incomplete or incompatible
+  inputs. Rolling augmentation also defers to source for explicit QuerySpec
+  bounds, alternate axes, other grains or window lengths, and datasets with
+  post-filter columns. A shared date predicate can still qualify for reuse
+  when cached inputs match that filtered population. Plot start and end
+  change only the viewport. Separately requested reference and annotation
+  data still use their existing engine operations.
+
+#### Review checks
+
+1. Run `python -m unittest discover -s tests -p test_cached_metrics.py` in the
+   project environment. The [toggle regression](../tests/test_cached_metrics.py)
+   loads daily sales and quotes through an ordinary plot, then enables rolling
+   conversion through a checkbox and an explicit DataView. It materializes
+   DuckDB relations while recording their scan plans. Initial load uses one
+   Parquet scan. First toggle uses one cached Arrow scan and zero Parquet
+   scans. Switching back, enabling the metric again, changing the viewport,
+   and exporting add zero scans. The grouped moving series matches a cold
+   query, including days with gaps, zero values, and NULLs.
+2. Check the focused tests for operands split across cached frames, raw versus
+   display-filled intermediate results, DuckDB arithmetic, scoped predicates,
+   explicit calculation bounds, source refresh, and definition changes.
+   An explicit bound can still permit ordinary derivation from an exact
+   cached query. A rolling request with that bound uses source history.
+3. Run `python -m unittest discover -s tests` and
+   `PYTHONPATH=. python scripts/benchmark.py --rows 1000000` in the project
+   environment. The builder run passed 249 tests and the benchmark. The
+   full suite covers **1 / 1 / 0** aggregate materializations for dashboard
+   load, Apply and return to cache, export reuse, and combined-query OOM fallback.
+
+On the million-row fixture, median first-toggle server time was **71.45 ms →
+28.62 ms**, and engine time was **45.15 ms → 3.14 ms**. Initial server render
+was **90.15 ms → 89.97 ms**. The initial query entry grew by **47,085 bytes**
+of Polars frame data. These are local medians over seven fresh sessions per
+version. AppTest excludes browser rendering, and frame-size estimates exclude
+Python metadata. See the [fixture and full timing breakdown](HANDOFF.md#first-toggle-profile).

@@ -301,6 +301,10 @@ from a post-filter rank; name and document the intended population.
 
 General helpers are `metrics.Count/Sum/Mean` and binary helpers are
 `metrics.model.BrierScore/Accuracy`; there is no basic namespace or ratio helper.
+A DerivedMetric must reference a base aggregate or rolling metric through its
+dependency chain. Numeric literals can appear in formulas, such as
+`100 * sales / NULLIF(quotes, 0)`. Use a presentation setting for a fixed
+target value.
 Keep custom SQL for bespoke measures. Row-level ScatterPlot/LinePlot differ from
 aggregating XYPlot/TimeSeriesPlot. Custom displays inherit BaseDisplay/BasePlot
 and should be dataclasses if their definition fields contain Controls.

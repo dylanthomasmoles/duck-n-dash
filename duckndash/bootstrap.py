@@ -352,7 +352,7 @@ def bootstrap(engine, spec, filters):
     for column in spec.group_by:
         engine._column(column)
     preparation_key = ('bootstrap_contributions', spec.metrics, spec.group_by, spec.unit,
-                       spec.compression, repr(filters), repr(engine.metrics), engine._population_key)
+                       spec.compression, repr(filters), engine._metric_registry_key(), engine._population_key)
     key = ('bootstrap_draws', preparation_key, spec.draws, spec.seed, spec.working_memory_mb)
 
     def compute():

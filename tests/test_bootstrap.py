@@ -240,12 +240,13 @@ class BootstrapTests(unittest.TestCase):
         with dnd.DuckDBEngine.from_frame(quotes().with_columns(pl.lit(float('inf')).alias('premium')), METRICS) as engine:
             with self.assertRaisesRegex(ValueError, 'finite'):
                 engine.bayesian_bootstrap(dnd.BootstrapSpec('premium', draws=2))
-        metrics = METRICS + (dnd.RollingMetric('conversion', dnd.CalendarWindow(periods=2), name='rolling'),
-                            dnd.DerivedMetric('missing', 'nonexistent + 1'))
-        with dnd.DuckDBEngine.from_frame(quotes(), metrics) as engine:
-            for metric in ('rolling', 'missing'):
-                with self.subTest(metric=metric), self.assertRaisesRegex(ValueError, metric):
-                    engine.bayesian_bootstrap(dnd.BootstrapSpec(metric, draws=2))
+        rolling = dnd.RollingMetric('conversion', dnd.CalendarWindow(periods=2), name='rolling')
+        with dnd.DuckDBEngine.from_frame(quotes(), (*METRICS, rolling)) as engine:
+            with self.assertRaisesRegex(ValueError, 'rolling'):
+                engine.bayesian_bootstrap(dnd.BootstrapSpec('rolling', draws=2))
+        missing = dnd.DerivedMetric('missing', 'nonexistent + 1')
+        with self.assertRaisesRegex(ValueError, 'Unknown metric: nonexistent'):
+            dnd.DuckDBEngine.from_frame(quotes(), (*METRICS, missing))
 
     def test_post_filter_columns_and_file_invalidation(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -102,10 +102,12 @@ Dashboard('Scope UI', Dataset({path!r}),
         self.engine.metrics['bad'] = DerivedMetric('bad', 'missing / 2')
         with self.assertRaisesRegex(ValueError, 'Unknown metric'):
             self.engine.query(QuerySpec(('bad',)))
+        del self.engine.metrics['bad']
         self.engine.metrics['a'] = DerivedMetric('a', 'b + 1')
         self.engine.metrics['b'] = DerivedMetric('b', 'a + 1')
         with self.assertRaisesRegex(ValueError, 'Cyclic'):
             self.engine.query(QuerySpec(('a',)))
+        del self.engine.metrics['a'], self.engine.metrics['b']
         with self.assertRaisesRegex(ValueError, 'Unknown metric scope'):
             self.engine.query(QuerySpec(('quotes',), filters=(Predicate('channel', 'eq', 'Direct', scope='typo'),)))
 

@@ -1,5 +1,67 @@
 # DuckNDash — project handoff
 
+## Compute newly requested metrics from cached views
+
+The engine tries to augment an aggregate cache miss before compiling a source
+query. Derived formulas can use compatible cached base operands, including
+operands in separate frames with identical bucket keys. An intermediate derived
+value is eligible when its cached value preserves the calculation input without
+fill or activity masking. DuckDB evaluates the formulas with the original operand
+types. Cache entries keep their metric definitions, a temporal activity bitmap,
+and raw values alongside requested base aggregates when display replacement
+would hide a NULL. These fields stay private to the bounded query cache.
+
+Aligned seven-day calendar windows reuse daily buckets on the same axis and
+filtered population. Rolling conversion averages daily sales and quotes
+independently before dividing. The existing fills, window startup, group
+activity, and calendar gaps apply. A shared date predicate can clip input rows
+and still permit reuse. Plot viewport changes leave the cache shape and
+calculations unchanged.
+
+The source path handles missing operands, differently filtered or grouped
+populations, changed dependency definitions, refreshed sources, unsupported
+operand types and aggregates, and grouping exclusions where a raw input cannot
+be established. Rolling also falls back for explicit QuerySpec bounds, alternate
+axes, other grains or window types and lengths, and datasets with post-filter
+columns. Exact cache hits still work for these shapes. On an incomplete input
+set, the existing compiler executes the requested query. Initial renders collect
+private inputs only for requested base metrics, and the cache entry limit and
+source invalidation apply to augmented results. Separate reference and annotation
+requests retain their existing execution paths.
+
+### First-toggle profile
+
+Seven fresh sessions per version on DuckDB 2.0.0, using a million-row Parquet
+fixture with 365 days, eight groups and 2,920 output rows. The dashboard first
+shows daily sales and quotes, then a checkbox adds seven-day rolling conversion.
+The fixture assigns row `i` to day `i % 365` and group `i % 8`, with quote
+volume `1 + i % 3` and one sale every seventh row. Every 47th sales input
+is NULL, and the sales metric has an explicit zero replacement. Times are
+local medians in milliseconds, and AppTest excludes browser rendering.
+
+| Operation | Phase 2 baseline | Cached augmentation |
+| --- | ---: | ---: |
+| Engine initial query | 25.48 | 25.73 |
+| Engine first toggle | 45.15 | 3.14 |
+| Server first render | 90.15 | 89.97 |
+| Server first toggle | 71.45 | 28.62 |
+| Server toggle off | 23.00 | 22.82 |
+| Server second toggle on | 25.39 | 25.13 |
+
+The initial query used one Parquet scan in both versions. The first toggle
+went from one Parquet scan to one Arrow scan of cached inputs and zero Parquet
+scans. The initial query entry grew from 116,800 to 163,885 bytes of Polars
+frame data, an increase of 47,085 bytes for raw sales and the activity bitmap
+on this fixture. The two entries after the first toggle total 256,960 and
+351,130 logical frame bytes respectively. These totals exclude Python metadata
+and count shared buffers in each entry's estimate. The engine retained one
+query entry initially and two after the toggle in both versions.
+
+The profiled result matched the source-backed baseline within floating-point
+tolerance. All 249 tests and the million-row benchmark passed, including
+viewport, filter and explicit-bound parity, refresh invalidation, the existing
+1 / 1 / 0 materialization checks, export reuse and combined-query memory fallback.
+
 ## DataViews custom display contract
 
 The [builder follow-up](data-views-phase-2.md#builder-follow-up-one-execution-contract-for-custom-displays)

@@ -1,0 +1,239 @@
+"""Evaluate additional metrics against compatible in-memory query results."""
+from dataclasses import dataclass
+import re
+
+import duckdb
+import polars as pl
+from pyarrow import ArrowException
+import sqlglot
+from sqlglot import exp
+
+from .models import CalendarWindow, DerivedMetric, Metric
+
+
+ACTIVE = '__de_active'
+
+
+def input_name(name):
+    return '__de_cached_input_' + name
+
+
+@dataclass
+class CachedQuery:
+    frame: pl.DataFrame
+    types: dict
+    registry: dict
+
+    @classmethod
+    def from_relation(cls, relation, registry):
+        types = dict(zip(relation.columns, map(str, relation.types)))
+        return cls(relation.pl(), types, dict(registry))
+
+
+class _Unavailable(Exception):
+    """The cached results do not prove equivalent inputs for this query."""
+
+
+# Arrow may represent HUGEINT as DECIMAL(38,0). Restore the DuckDB SQL
+# type before evaluating formulas, including integer and decimal arithmetic.
+_RESTORABLE = re.compile(
+    r'(?:U?(?:TINYINT|SMALLINT|INTEGER|BIGINT)|HUGEINT|FLOAT|DOUBLE|BOOLEAN|DECIMAL\(\d+,\d+\))'
+)
+
+
+class _CachedCompiler:
+    def __init__(self, engine, spec, candidates, dimensions):
+        self.engine, self.spec = engine, spec
+        self.candidates, self.dimensions = candidates, dimensions
+        self.temporal = spec.grain != 'overall'
+        self.inputs = {}
+        self.pad = False
+
+    def displayed(self, name):
+        # An existing output can be carried across registries only when it is
+        # a base metric with an unchanged definition. For calculations we
+        # resolve derived graphs anew from their current definitions.
+        metric = self.engine.metrics.get(name)
+        for candidate, names in self.candidates:
+            if name in names and (candidate.registry == self.engine.metrics or
+                                  isinstance(metric, Metric) and not isinstance(metric, DerivedMetric)
+                                  and metric == candidate.registry.get(name)):
+                return candidate
+        return None
+
+    def base(self, name, metric):
+        from .engine import _has_group_aggregate, quote
+
+        if metric.exclude_group_by:
+            raise _Unavailable
+        if name not in self.inputs:
+            # Plain row-level operands may have different cardinality when
+            # queried on their own and alongside a grouped aggregate.
+            if not _has_group_aggregate(sqlglot.parse_one(metric.formula, read="duckdb")):
+                raise _Unavailable
+            for candidate, names in self.candidates:
+                if name not in names or candidate.registry.get(name) != metric:
+                    continue
+                column = input_name(name) if metric.null_value is not None else name
+                sql_type = candidate.types.get(column, '')
+                if _RESTORABLE.fullmatch(sql_type):
+                    self.inputs[name] = (candidate.frame[column], sql_type)
+                    break
+            else:
+                raise _Unavailable
+        return f'grid.{quote(input_name(name))}'
+
+    def value(self, name, window):
+        from .engine import quote
+
+        spec = self.spec
+        # Explicit reporting bounds may have clipped input buckets or left
+        # qualifying history outside the cached grid. Shared predicates
+        # restrict the source population itself and are already in the key.
+        if (spec.grain != 'daily' or spec.start is not None or spec.end is not None
+                or self.engine.dataset.post_filter_columns or not isinstance(window, CalendarWindow)
+                or window.grain != 'days' or window.periods != 7 or window.column not in (None, spec.x)):
+            raise _Unavailable
+        tree = self.engine._metric_ast(name, allow_exclusions=True)
+        aggregates = tuple(tree.find_all(exp.AggFunc))
+        if (not aggregates or tree.find(exp.Query, exp.Window, exp.Rand)
+                or any(not isinstance(node, (exp.Count, exp.Sum, exp.Avg, exp.Min, exp.Max))
+                       for node in aggregates)):
+            raise _Unavailable
+        metric = self.engine.metrics[name]
+        value = self.base(name, metric)
+        if metric.null_value is not None:
+            filled = f'coalesce({value}, {float(metric.null_value)!r})'
+            if metric.fill == 'all':
+                self.pad = True
+                value = filled
+            else:
+                value = f'CASE WHEN grid.{ACTIVE} THEN {filled} ELSE {value} END'
+        partition = 'PARTITION BY ' + ', '.join(map(quote, spec.group_by)) + ' ' if spec.group_by else ''
+        return (f'AVG({value}) OVER ({partition}ORDER BY grid.{quote(spec.x)} '
+                'ROWS BETWEEN 6 PRECEDING AND CURRENT ROW)')
+
+    def expression(self, name):
+        engine = self.engine
+        metric = engine.metrics.get(name)
+        rolling = engine._has_rolling(name)
+        if not isinstance(metric, DerivedMetric) and not rolling:
+            raise _Unavailable
+        if rolling:
+            if not self.temporal:
+                raise _Unavailable
+            expression = engine._ordered_metric(name, axis=self.spec.x, temporal=True,
+                                                compiler=self, base_reference=self.base)
+        else:
+            def reference(name, metric):
+                self.base(name, metric)
+                return exp.column(input_name(name), table='grid', quoted=True)
+
+            def derived_reference(name, metric):
+                # A filled intermediate is a presentation value. Expand its
+                # formula unless its cached value is already unmasked and raw.
+                if metric.null_value is not None or (self.temporal and metric.fill != 'all'):
+                    return None
+                entry = self.displayed(name)
+                if entry is None or not _RESTORABLE.fullmatch(entry.types.get(name, '')):
+                    return None
+                self.inputs[name] = (entry.frame[name], entry.types[name])
+                return exp.column(input_name(name), table='grid', quoted=True)
+
+            expression = engine._metric_ast(name, base_reference=reference,
+                                            derived_reference=derived_reference).sql(dialect='duckdb')
+        return engine._fill_metric(name, expression, temporal=self.temporal)
+
+    def evaluate(self, anchor, expressions):
+        from .engine import quote
+
+        frame = anchor.frame.with_row_index('__de_row').select(
+            '__de_row', *self.dimensions, *([ACTIVE] if self.temporal else []))
+        frame = frame.with_columns(series.rename(input_name(name)) for name, (series, _) in self.inputs.items())
+        source = '__de_cached_buckets'
+        prefix = ''
+        if self.pad:
+            # fill='all' can supply explicit values for periods before the
+            # entire filtered population. Pad those six empty calendar days.
+            groups = ''.join(f'{quote(g)}, ' for g in self.spec.group_by)
+            grouping = 'GROUP BY ' + ', '.join(map(quote, self.spec.group_by)) if groups else 'HAVING count(*) > 0'
+            axis = quote(self.spec.x)
+            prefix = f'''WITH __de_starts AS (
+                SELECT {groups}min({axis}) AS __de_first FROM {source} {grouping}
+            ), __de_padded AS (
+                SELECT * FROM {source} UNION ALL BY NAME
+                SELECT {groups}__de_first - i * INTERVAL '1 day' AS {axis},
+                    FALSE AS {ACTIVE}, -1 AS __de_row FROM __de_starts CROSS JOIN range(1, 7) t(i)
+            ) '''
+            source = '__de_padded'
+        cast_inputs = ''.join(f', CAST({quote(input_name(n))} AS {kind}) AS {quote(input_name(n))}'
+                              for n, (_, kind) in self.inputs.items())
+        grid_columns = ', '.join(map(quote, [*self.dimensions, *([ACTIVE] if self.temporal else []), '__de_row']))
+        outputs = ', '.join(f'{expr} AS {quote(name)}' for name, expr in expressions.items())
+        sql = (f'{prefix}SELECT * EXCLUDE (__de_row) FROM (SELECT __de_row, {outputs} '
+               f'FROM (SELECT {grid_columns}{cast_inputs} FROM {source}) grid) '
+               'WHERE __de_row >= 0 ORDER BY __de_row')
+        connection = self.engine._connection
+        # Read cached Arrow buckets through DuckDB to preserve SQL types and
+        # NULL handling in the formulas.
+        connection.register('__de_cached_buckets', frame.to_arrow())
+        try:
+            return CachedQuery.from_relation(connection.sql(sql), self.engine.metrics)
+        finally:
+            connection.unregister('__de_cached_buckets')
+
+
+def augment(engine, spec, shape, dimensions):
+    """Try the bounded query cache before compiling a source query."""
+    _, numeric_rolling = shape
+    if numeric_rolling:
+        return None
+    if set(spec.metrics).intersection(dimensions) or len(set(dimensions)) != len(dimensions):
+        return None
+    temporal = spec.grain != 'overall'
+    candidates = []
+    identity = None
+    for cached_key, entry in reversed(engine._cache.items()):
+        if cached_key[:2] != ("query", shape):
+            continue
+        if temporal and ACTIVE not in entry.frame.columns:
+            continue
+        if identity is None:
+            identity = entry.frame.select(dimensions)
+        elif dimensions and not identity.equals(entry.frame.select(dimensions)):
+            continue
+        candidates.append((entry, cached_key[3]))
+    if not candidates:
+        return None
+
+    compiler = _CachedCompiler(engine, spec, candidates, dimensions)
+    carried, expressions, sidecars, types = {}, {}, {}, {}
+    anchor = candidates[0][0]
+    try:
+        engine._set_scopes(spec.filters)
+        for name in spec.metrics:
+            entry = compiler.displayed(name)
+            if entry is None:
+                expressions[name] = compiler.expression(name)
+            else:
+                carried[name] = entry.frame[name]
+                types[name] = entry.types[name]
+                raw = input_name(name)
+                if raw in entry.types:
+                    sidecars[raw] = entry.frame[raw]
+                    types[raw] = entry.types[raw]
+        if expressions:
+            calculated = compiler.evaluate(anchor, expressions)
+            carried.update((name, calculated.frame[name]) for name in expressions)
+            types.update(calculated.types)
+    except (_Unavailable, duckdb.Error, ArrowException, pl.exceptions.PolarsError,
+            sqlglot.errors.SqlglotError, ValueError):
+        return None
+    if temporal:
+        sidecars[ACTIVE] = anchor.frame[ACTIVE]
+        types[ACTIVE] = anchor.types[ACTIVE]
+    frame = anchor.frame.select(dimensions)
+    outputs = [carried[name] for name in spec.metrics] + list(sidecars.values())
+    # A zero-dimension aggregate has a row but no identity columns.
+    frame = frame.hstack(outputs) if dimensions else pl.DataFrame(outputs)
+    return CachedQuery(frame, types, dict(engine.metrics))
