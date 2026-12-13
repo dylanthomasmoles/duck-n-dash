@@ -112,6 +112,7 @@ class DoubleLiftPlot(BasePlot):
     secondary_y_axis: AxisStyle | None = field(default=None, kw_only=True)
     height: int | None = field(default=None, kw_only=True)
     bar_labels: str | None = field(default=None, kw_only=True)
+    bar_label_orientation: str = field(default="auto", kw_only=True)
     point_labels: bool = field(default=False, kw_only=True)
 
     def __post_init__(self):

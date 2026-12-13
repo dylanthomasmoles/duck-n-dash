@@ -57,7 +57,7 @@ class ExplicitAxisTests(unittest.TestCase):
                     annotations=d.DateAnnotation(date(2026,1,3),'Marker'))
                 assert_frame_equal(plot.data(e),e.query(spec))
                 figure=plot.figure(e)
-                self.assertEqual(len(figure.layout.shapes),1)
+                self.assertEqual(sum(shape.type == "line" for shape in figure.layout.shapes),1)
                 reference=next(t for t in figure.data if t.meta['role']=='reference')
                 self.assertEqual(reference.y[0],20 if spec.x=='quote_date' else 30)
             assert_frame_equal(e.query(q),a)

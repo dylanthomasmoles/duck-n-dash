@@ -258,6 +258,9 @@ def finish(plot, figure, metrics=None):
         if hasattr(plot, name) and not isinstance(getattr(plot, name), bool):
             raise TypeError(f'{name} must be boolean')
     bars = getattr(plot, 'bar_labels', None)
+    orientation = getattr(plot, 'bar_label_orientation', 'auto')
+    if orientation not in ('auto', 'horizontal', 'vertical'):
+        raise ValueError('bar_label_orientation must be auto, horizontal, or vertical')
     if bars is not None and bars not in ('inside_top', 'inside_bottom', 'inside_center', 'outside'):
         raise ValueError('Invalid bar_labels position')
     for name, axis in (('x_axis', figure.layout.xaxis), ('y_axis', figure.layout.yaxis)):
@@ -357,7 +360,7 @@ def finish(plot, figure, metrics=None):
             trace.textposition = 'outside' if bars == 'outside' else 'inside'
             trace.insidetextanchor = dict(inside_top='end', inside_bottom='start', inside_center='middle').get(bars, 'end')
             # An unset angle lets Plotly rotate inside labels to fit.
-            trace.textangle = 0 if bars == "outside" else None
+            trace.textangle = {"horizontal": 0, "vertical": -90}.get(orientation, 0 if bars == "outside" else None)
             trace.textfont.size = 12
             trace.constraintext = 'both'
             if bars == 'outside':

@@ -357,6 +357,25 @@ class DataView:
             raise ValueError("DataView requires at least one metric, without duplicates")
 
 
+def reference_grain(metric, grain):
+    if isinstance(metric, RollingMetric):
+        window = metric.window
+        if isinstance(window, CalendarWindow):
+            return dict(days='daily', weeks='weekly', months='monthly', years='annually')[window.grain]
+        if isinstance(window, DurationWindow):
+            return dict(seconds='second', minutes='minute', hours='hourly')[window.unit]
+    return grain
+
+
+def validate_reference_boundaries(boundaries, grain):
+    for boundary in boundaries:
+        aligned = ((grain != 'weekly' or boundary.weekday() == 0)
+                   and (grain != 'monthly' or boundary.day == 1)
+                   and (grain != 'annually' or (boundary.month, boundary.day) == (1, 1)))
+        if not aligned:
+            raise ValueError(f"Reference period {boundary} must align to {grain} grain")
+
+
 def reference_modes(value, names):
     """Normalize the public average_lines/modes contract without guessing SQL semantics."""
     from collections.abc import Mapping

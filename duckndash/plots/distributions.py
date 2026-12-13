@@ -63,6 +63,7 @@ class HistogramPlot(BasePlot):
     secondary_y_axis: AxisStyle | None = field(default=None, kw_only=True)
     height: int | None = field(default=None, kw_only=True)
     bar_labels: str | None = field(default=None, kw_only=True)
+    bar_label_orientation: str = field(default="auto", kw_only=True)
 
     def __post_init__(self):
         self.group_by = _group_columns(self.group_by)

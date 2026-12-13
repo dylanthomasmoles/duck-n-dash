@@ -1,5 +1,90 @@
 # DuckNDash — project handoff
 
+## Chart presentation follow-up
+
+Implemented the [follow-up plan](chart-presentation-follow-up-plan.md)
+against `0143567`. Dashboard and report still consume the same resolved
+results.
+
+- Reference values use native Plotly text and a translucent, strokeless
+  rounded path behind the text. Pixel coordinates keep the radius and
+  padding stable with axis changes. Width uses a fixed monospace font and
+  the formatted value length. The path and text share the dotted line's
+  legend group, without extra legend entries. The report's print button
+  takes a fresh SVG from the interactive figure, including its visibility
+  state. A browser print shortcut uses the initially prepared SVG.
+- `PlotGroup(as_subplots=True)` composes finished single-axis Cartesian
+  figures, including custom plots and compatible `customise` callbacks.
+  Panel titles, primary axes, annotations, bar labels and reference badges
+  keep their panel coordinates. The group owns the outer sizing, margins
+  and legend. Secondary axes, nested layouts, colorbars and conflicting
+  figure-wide settings such as incompatible bar modes are rejected. Errors
+  identify the affected displays and feature. Validation compares effective
+  panel settings, including Plotly template defaults. All authored members
+  receive configuration checks. Only selected panels resolve data and build
+  figures, so a callback-created incompatibility or a conflict between
+  figures surfaces when the panel is selected. Dashboard and report pack
+  selected panels in authored order and distribute incomplete rows across
+  the full available width.
+- Single-metric panels share legend entries by group. Multi-metric panels
+  qualify each metric by group, and matching series in neighboring panels
+  use the same identity, color and toggle as their reference lines and
+  badges. Generated palette colors are aligned across panels. Callback
+  colors outside the generated palette retain their authored values.
+- TimeSeriesPlot accepts date-keyed `reference_periods`. Boundaries start
+  their periods, and the surrounding intervals remain included.
+  `average_lines` continues to choose the calculation. Aligned means use
+  matching cached period values where possible. Overall ratios use
+  segment-specific source totals. Segment operations share the resolver
+  and bounded session cache. Viewports affect trace geometry only.
+- `bar_label_orientation` accepts auto, horizontal and vertical on displays
+  with `bar_labels`. The angle applies to every value-label trace. The
+  existing readability threshold and stack-total treatment still apply.
+
+### Verification
+
+All **282 tests** passed with `python -m unittest discover -s tests`
+in the project environment. All 16 focused chart presentation tests passed.
+
+Selection tests confirm zero queries or callbacks for hidden panels in
+fully and partially hidden groups. A cold visible time series used one
+Parquet materialization, and revealing an incompatible XY panel added only
+that panel's materialization before rejecting the group. Unified hover
+conflicts with the default closest hover when both panels are selected.
+Layout tests cover a full-width third panel and two equally spaced final
+panels in a five-panel export, with one shared materialization and zero
+additional materializations after changing selection.
+
+The AppTest subplot fixture makes one temporal series Parquet
+materialization for three compatible panels, including a line-dash and
+axis-title callback, and adds zero on export. The
+standalone comparison with a temporal union, an annotation and a separate
+XY query recorded two Parquet frame materializations in each layout.
+The mixed BarPlot, ScatterPlot and LinePlot fixture recorded three initial
+Parquet frame materializations in either layout and zero for a repeat
+export. The multi-metric time-series fixture used one initial shared
+Parquet frame materialization across three panels.
+Annotation bounds are separate scalar metadata work. The segmented fixture
+recorded zero added Parquet frame scans for three cached interval means,
+including the empty-interval variant, and three source-backed aggregate
+frames for the corresponding segment totals. The original chart/table
+result is unchanged by segmentation. The direct engine parity fixture
+returned zero for the absent channel with full fill and NULL with activity
+fill in both segments, with two cold Parquet materializations and zero
+warm Parquet materializations. The warm calculation used two cached Arrow
+materializations.
+
+Headless Chrome rendered the offline report with five Cartesian panels,
+bar paths and vertically rotated labels, raw scatter points, raw lines
+and badge paths. It also rendered the callback's axis title, purple line
+color and dotted dash. A legend click hid the matching sales traces across panels and their badges
+while keeping quotes visible. The print button regenerated the SVG from
+the current figure state. Live dashboard appearance, dark-theme badge
+legibility, browser zoom and resize, and the final printed page remain
+unverified. AppTest covers dashboard
+composition and export reuse. Badge text sizing approximates monospace
+glyph width, so browser font fallback can affect padding.
+
 ## Next-release build
 
 Implemented the [build plan](next-release-build-plan.md) against `14348d3`.

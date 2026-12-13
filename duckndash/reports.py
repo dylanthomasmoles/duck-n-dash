@@ -58,6 +58,12 @@ def snapshot(title, layout, selected, engine, filters=(), settings=None, filter_
     with report_theme(theme):
         for item in layout:
             group = item.title or item.name if isinstance(item, PlotGroup) else None
+            if isinstance(item, PlotGroup) and item.as_subplots:
+                figure = item.subplot_figure(selected, view_results, filters)
+                if figure is not None:
+                    sections.append(ReportSection(item.title or item.name, 'chart', figure.to_json()))
+                    has_display_sections = True
+                continue
             with legend_defaults(item.legend if isinstance(item, PlotGroup) else None):
                 for display in _layout_items(item):
                     if isinstance(display, Markdown):
@@ -120,8 +126,29 @@ h1,h2,h3{{break-after:avoid}}h2{{border-bottom:1px solid {e(theme.border)};paddi
 <h1>{e(report.title)}</h1><p>Generated {e(report.generated_at.isoformat(timespec='seconds'))}</p>{metadata}{''.join(body)}
 <script>{get_plotlyjs()}</script><script>
 const ids={json.dumps(charts)};
-Promise.all(ids.map(i=>{{const f=JSON.parse(document.getElementById('data-'+i).textContent);const {{width,height,...layout}}=f.layout;return Plotly.newPlot('chart-'+i,f.data,{{...layout,autosize:true}},{{responsive:true}}).then(g=>Plotly.toImage(g,{{format:'svg',width:1100,height:550}})).then(src=>{{const img=document.getElementById('print-'+i);img.src=src;return img.decode();}});}})).then(()=>{{document.getElementById('print').disabled=false;}}).catch(()=>{{document.getElementById('print').textContent='Chart rendering failed — reopen report';}});
-document.getElementById('print').onclick=()=>window.print();
+const button=document.getElementById('print');
+async function preparePrint() {{
+    await Promise.all(ids.map(async i=>{{
+        const chart=document.getElementById('chart-'+i);
+        const img=document.getElementById('print-'+i);
+        img.src=await Plotly.toImage(chart,{{format:'svg',width:1100,height:Number(chart.dataset.printHeight)}});
+        await img.decode();
+    }}));
+}}
+function showPrintError() {{button.textContent='Chart rendering failed — reopen report';}}
+Promise.all(ids.map(i=>{{
+    const figure=JSON.parse(document.getElementById('data-'+i).textContent);
+    const {{width,height,...layout}}=figure.layout;
+    const panel=document.getElementById('chart-'+i);
+    panel.dataset.printHeight=height||550;
+    panel.style.height=panel.dataset.printHeight+'px';
+    return Plotly.newPlot(panel,figure.data,{{...layout,autosize:true}},{{responsive:true}});
+}})).then(preparePrint).then(()=>{{button.disabled=false;}}).catch(showPrintError);
+button.onclick=async()=>{{
+    button.disabled=true;
+    try {{await preparePrint();window.print();button.disabled=false;}}
+    catch {{showPrintError();}}
+}};
 
 </script></body></html>'''
 

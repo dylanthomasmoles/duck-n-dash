@@ -5,7 +5,7 @@ from threading import RLock
 
 import duckdb
 
-from .models import BinSpec, Dataset, DerivedMetric, Metric, QuerySpec, RollingMetric, CalendarWindow, NumericWindow, DurationWindow, time_bound_ns
+from .models import BinSpec, Dataset, DerivedMetric, Metric, QuerySpec, RollingMetric, CalendarWindow, NumericWindow, DurationWindow, reference_grain, time_bound_ns, validate_reference_boundaries
 from dataclasses import replace
 import sqlglot
 from sqlglot import exp
@@ -1036,24 +1036,20 @@ class DuckDBEngine(PopulationStages):
             sql += ' GROUP BY ' + ', '.join(groups) + ' ORDER BY ' + ', '.join(groups)
         return self._connection.sql(sql, params=params).pl()
 
-    def _mean_references(self, spec):
+    def _mean_references(self, spec, *, cached_spec=None, segment=None):
         if spec.grain == 'overall':
             raise ValueError('Mean references require a temporal display grain')
         # A per-week rolling mean must be compared with weekly source volumes,
         # even when the author samples its curve at daily/monthly endpoints.
         grains = {}
         for name in spec.metrics:
-            metric = self.metrics[name]
-            grain = spec.grain
-            if isinstance(metric, RollingMetric):
-                grain = (dict(days='daily', weeks='weekly', months='monthly', years='annually')[metric.window.grain]
-                         if isinstance(metric.window, CalendarWindow) else
-                         dict(seconds='second', minutes='minute', hours='hourly')[metric.window.unit]
-                         if isinstance(metric.window, DurationWindow) else spec.grain)
+            grain = reference_grain(self.metrics[name], spec.grain)
             grains.setdefault(grain, []).append(name)
         if len(grains) > 1 or next(iter(grains)) != spec.grain:
             from functools import reduce
-            frames = [self._mean_references(replace(spec, grain=grain, metrics=tuple(names)))
+            frames = [self._mean_references(replace(spec, grain=grain, metrics=tuple(names)),
+                                             cached_spec=replace(cached_spec, grain=grain) if cached_spec else None,
+                                             segment=segment)
                       for grain, names in grains.items()]
             if spec.group_by:
                 frame = reduce(lambda a,b: a.join(b,on=list(spec.group_by),how='full',coalesce=True,nulls_equal=True),frames)
@@ -1061,12 +1057,34 @@ class DuckDBEngine(PopulationStages):
                 frame = reduce(lambda a,b: a.hstack(b),frames)
             return frame.select(list(spec.group_by)+list(spec.metrics))
         key = ('time_means', repr(spec), self._metric_registry_key())
+        if segment is not None:
+            key += (segment, repr(cached_spec))
 
         def compute():
-            periods, candidates, compatible = self._cached_reference_periods(spec)
+            lookup = replace(cached_spec, metrics=spec.metrics) if cached_spec else spec
+            periods, candidates, compatible = self._cached_reference_periods(lookup)
+            absent_groups = None
+            if candidates and segment:
+                import polars as pl
+                groups = list(spec.group_by)
+                population_groups = periods.select(groups).unique() if groups else None
+                axis = pl.col(spec.x).cast(pl.Date)
+                start, stop = segment
+                if start is not None:
+                    periods = periods.filter(axis >= start)
+                if stop is not None:
+                    periods = periods.filter(axis < stop)
+                if periods.is_empty():
+                    candidates = ()
+                elif groups:
+                    absent_groups = population_groups.join(periods.select(groups).unique(), on=groups,
+                                                            how='anti', nulls_equal=True)
+                    if absent_groups.is_empty():
+                        absent_groups = None
             reused = []
             empty = {}
             activity_gaps, full_gaps = self._reference_gaps(spec, periods) if candidates else (False, False)
+            full_gaps = full_gaps or absent_groups is not None
             aggregate_types = None
             for name in candidates:
                 metric = self.metrics[name]
@@ -1089,7 +1107,16 @@ class DuckDBEngine(PopulationStages):
                 relation = '__de_reference_periods'
                 self._connection.register(relation, periods.select(spec.x, *spec.group_by, *reused).to_arrow())
                 try:
-                    frames.append(self._period_averages(replace(spec, metrics=reused), relation, empty=empty))
+                    averages = self._period_averages(replace(spec, metrics=reused), relation, empty=empty)
+                    if absent_groups is not None:
+                        # The source calendar includes groups whose observations
+                        # are all outside this interval. Their activity-filled
+                        # slots contribute NULL; full fills contribute a constant.
+                        absent = absent_groups.with_columns(
+                            pl.lit(empty[name][0] if name in empty and empty[name][1] else None)
+                            .cast(averages.schema[name]).alias(name) for name in reused)
+                        averages = averages.vstack(absent.select(averages.columns))
+                    frames.append(averages)
                 except (duckdb.Error, TypeError, ValueError, OverflowError):
                     reused = ()
                 finally:
@@ -1115,6 +1142,75 @@ class DuckDBEngine(PopulationStages):
         else:
             frame = reduce(lambda a, b: a.hstack(b), frames)
         return frame.select(groups + list(spec.metrics))
+
+    def time_series_reference_periods(self, spec, *, modes, boundaries):
+        """Resolve opted-in references over half-open, grain-aligned intervals."""
+        from datetime import timedelta
+        import polars as pl
+        from .models import reference_modes
+
+        selected = reference_modes(modes, spec.metrics)
+        dates = tuple(boundary for boundary, _ in boundaries)
+        validate_reference_boundaries(dates, spec.grain)
+        for name, mode in selected.items():
+            if mode == 'mean':
+                validate_reference_boundaries(dates, reference_grain(self.metrics[name], spec.grain))
+        starts = (None, *dates)
+        stops = (*dates, None)
+        labels = (None, *(label for _, label in boundaries))
+        segments = []
+        with self._lock:
+            self._refresh()
+            _, low, high = self._time_reporting(spec)
+            shape = ("query", self._query_shape(spec), self._metric_registry_key())
+            # With no explicit bound, the observed primary buckets establish
+            # whether a boundary falls before or after the reporting interval.
+            primary = next((entry.frame for key, entry in reversed(self._cache.items())
+                            if key[:3] == shape and entry.frame.height), None)
+            first = time_bound_ns(primary[spec.x].min()) if primary is not None else None
+            last = time_bound_ns(primary[spec.x].max()) if primary is not None else None
+            observed_dates = primary[spec.x].cast(pl.Date) if primary is not None else None
+            for start, stop, label in zip(starts, stops, labels):
+                end = stop - timedelta(days=1) if stop is not None else None
+                if ((start is not None and high is not None and time_bound_ns(start) > high)
+                        or (end is not None and low is not None and time_bound_ns(end, upper=True) < low)):
+                    continue
+                if ((high is None and last is not None and start is not None and time_bound_ns(start) > last)
+                        or (low is None and first is not None and stop is not None and time_bound_ns(stop) <= first)):
+                    continue
+                if observed_dates is not None:
+                    within = observed_dates
+                    if start is not None:
+                        within = within.filter(within >= start)
+                    if stop is not None:
+                        within = within.filter(within < stop)
+                    if not len(within):
+                        continue
+                start_bound = spec.start
+                if start is not None and (low is None or time_bound_ns(start) > low):
+                    if low is not None or first is None or time_bound_ns(start) > first:
+                        start_bound = start
+                end_bound = spec.end
+                if end is not None and (high is None or time_bound_ns(end, upper=True) < high):
+                    if high is not None or last is None or time_bound_ns(stop) <= last:
+                        end_bound = end
+                bounded = replace(spec, start=start_bound, end=end_bound)
+                frames = []
+                for mode in ('mean', 'overall'):
+                    names = tuple(name for name, choice in selected.items() if choice == mode)
+                    if not names:
+                        continue
+                    subset = replace(bounded, metrics=names)
+                    if mode == 'mean' and self.dataset.post_filter_columns:
+                        frames.append(self.time_series_averages(subset, modes=mode))
+                    else:
+                        with self._population(subset.filters, subset):
+                            frames.append(self._mean_references(subset, cached_spec=spec, segment=(start, stop))
+                                          if mode == 'mean' else self._overall_references(subset))
+                if frames:
+                    reference = self._merge_references(replace(spec, metrics=tuple(selected)), frames)
+                    segments.append((start, stop, label, reference))
+        return tuple(segments)
 
     def _overall_references(self, spec):
         """Grain-independent unwindowed totals/ratios, without registry mutation."""

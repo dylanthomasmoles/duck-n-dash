@@ -270,7 +270,7 @@ Dashboard('Intraday controls',Dataset({str(self.path)!r}),
             with patch.object(engine,'_compile',side_effect=AssertionError('Presentation recompiled primary data')):
                 figure=TimeSeriesPlot('New styling',y='quotes',grain='second',average_lines=True,
                                       annotations=DateAnnotation('2026-11-14','Midnight'), x='ts').figure(engine)
-            self.assertEqual(len(figure.layout.shapes),1)
+            self.assertEqual(sum(shape.type == "line" for shape in figure.layout.shapes),1)
             self.assertEqual(len(figure.data),2)
             self.assertEqual(frame.height,4)
 

@@ -1,7 +1,7 @@
 """Aggregated XY, calendar, one-way and bar plots."""
 from dataclasses import field, dataclass, replace
 from datetime import date, datetime
-from typing import Callable
+from typing import Callable, Mapping
 from .ordering import order_frame
 from .style import PlotStyle, AxisStyle, HeatmapStyle, finish
 
@@ -9,7 +9,7 @@ import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 
 from ..models import (BinSpec, Control, DataView, DateAnnotation, DatetimeAnnotation,
-                      Predicate, QuerySpec, time_bound_ns, ns_iso, reference_modes, DerivedMetric, RollingMetric, CalendarWindow, DurationWindow)
+                      Predicate, QuerySpec, time_bound_ns, ns_iso, reference_grain, reference_modes, validate_reference_boundaries, DerivedMetric, RollingMetric, CalendarWindow, DurationWindow)
 from ..theme import annotation_colours, series_color, trace_meta, neutral_color
 from ..views import aggregate, check_view_binding, operation
 from .base import (BasePlot, _metric_names, _layout, _group_columns, _group_label,
@@ -39,6 +39,22 @@ def _with_period_gaps(axis, series, grain, metric):
                 points_x.append(previous_period[i + 1])
                 points_y.append(fill)
     return points_x, points_y
+
+
+def _reference_badge(figure, x, value, text, background, legendgroup, *, inward_right=False):
+    # Match the fixed monospace label font. Pixel coordinates keep the padding
+    # and radius stable across axis zoom, responsive resizing and SVG export.
+    width = 7.3 * len(text) + 8
+    left, right = (0, width) if inward_right else (-width, 0)
+    bottom, top, radius = 1, 19, 4
+    path = (f'M {left+radius},{bottom} H {right-radius} Q {right},{bottom} {right},{bottom+radius} '
+            f'V {top-radius} Q {right},{top} {right-radius},{top} H {left+radius} '
+            f'Q {left},{top} {left},{top-radius} V {bottom+radius} '
+            f'Q {left},{bottom} {left+radius},{bottom} Z')
+    figure.add_shape(name='Reference value background', type='path', path=path,
+                     xref='x', yref='y', xsizemode='pixel', ysizemode='pixel',
+                     xanchor=x, yanchor=value, fillcolor=background, line=dict(width=0),
+                     layer='between', legendgroup=legendgroup, showlegend=False)
 
 
 def _xy_figure_from_data(plot, frame, metrics, *, query=None, x=None, apply_customise=True):
@@ -94,6 +110,7 @@ class TimeSeriesPlot(BasePlot):
     point_labels: bool = field(default=False, kw_only=True)
     annotations: tuple[DateAnnotation | DatetimeAnnotation, ...] = ()
     average_lines: bool | str | dict[str, str] | Control = False
+    reference_periods: Mapping[date, str] | None = field(default=None, kw_only=True)
     _data_view: DataView | None = field(default=None, kw_only=True)
 
     def __post_init__(self):
@@ -111,6 +128,14 @@ class TimeSeriesPlot(BasePlot):
             raise ValueError("start must precede end")
         self.y = _metric_names(self.y, required=True)
         self.group_by = _group_columns(self.group_by)
+        if self.reference_periods is not None:
+            if not isinstance(self.reference_periods, Mapping) or any(
+                    type(boundary) is not date or not isinstance(label, str)
+                    for boundary, label in self.reference_periods.items()):
+                raise TypeError("reference_periods must map date keys to labels")
+            self.reference_periods = dict(sorted(self.reference_periods.items()))
+            if not isinstance(self.grain, Control):
+                validate_reference_boundaries(self.reference_periods, self.grain)
         if not isinstance(self.average_lines, Control):
             reference_modes(self.average_lines, self.y)
         if not isinstance(self.grain, Control):
@@ -143,8 +168,12 @@ class TimeSeriesPlot(BasePlot):
                 # Normalize references to the metrics they actually consume.
                 names = tuple(sorted(modes))
                 reference = replace(projection, metrics=names)
-                requests['references'] = operation('time_series_averages', reference,
-                                                   modes={name: modes[name] for name in names})
+                selected = {name: modes[name] for name in names}
+                if self.reference_periods:
+                    requests['reference_segments'] = operation('time_series_reference_periods', reference,
+                        modes=selected, boundaries=tuple(self.reference_periods.items()))
+                else:
+                    requests['references'] = operation('time_series_averages', reference, modes=selected)
             if self.annotations:
                 requests['bounds'] = operation('time_series_bounds', replace(projection, metrics=()))
         return requests
@@ -155,76 +184,86 @@ class TimeSeriesPlot(BasePlot):
     def figure_from_results(self, frame, results, metrics):
         query = results.queries['series']
         return self.figure_from_data(frame, metrics, query=query, x=query.x,
-                                     average_frame=results.get('references'), reporting_bounds=results.get('bounds'))
+                                     average_frame=results.get('references'), reporting_bounds=results.get('bounds'),
+                                     reference_segments=results.get('reference_segments'))
 
-    def figure_from_data(self, frame, metrics, *, query=None, x=None, average_frame=None, reporting_bounds=None):
+    def figure_from_data(self, frame, metrics, *, query=None, x=None, average_frame=None, reporting_bounds=None, reference_segments=None):
         query = query or self.query
         x = x or query.x
         viewport = (time_bound_ns(self.start) if self.start is not None else None,
                     time_bound_ns(self.end, upper=True) if self.end is not None else None)
         zoomed = viewport != (None, None)
         modes = reference_modes(self.average_lines, query.metrics)
-        if modes and average_frame is None:
+        if modes and average_frame is None and reference_segments is None:
             raise ValueError('average_frame is required when average_lines is enabled')
         figure = _xy_figure_from_data(self, frame, metrics, query=query, x=x, apply_customise=False)
         label_colour, label_background = annotation_colours() if modes or self.annotations else (None, None)
         if modes:
             groups = frame.partition_by(list(query.group_by), as_dict=True) if query.group_by else {(): frame}
-            references = average_frame.partition_by(list(query.group_by), as_dict=True) if query.group_by else {(): average_frame}
-            index = 0
+            segments = reference_segments if reference_segments is not None else ((None, None, None, average_frame),)
+            references = [(start, stop, label, refs.partition_by(list(query.group_by), as_dict=True)
+                           if query.group_by else {(): refs}) for start, stop, label, refs in segments]
+            primary_traces = iter(figure.data)
             for group, data in groups.items():
-                reference = references.get(group)
                 for name in query.metrics:
-                    primary = figure.data[index]
-                    index += 1
+                    primary = next(primary_traces)
                     if name not in modes:
                         continue
-                    if reference is None or not reference.height:
-                        continue
-                    value = reference[name][0]
                     points = data.filter(data[name].is_not_null())
-                    if value is None or not points.height:
+                    if not points.height:
                         continue
-                    try:
-                        label = format(value, metrics[name].format) if metrics[name].format else str(value)
-                    except ValueError:
-                        label = str(value)
-                    coordinates = [points[x][0], points[x][-1]] if points.height > 1 else [points[x][0]]
-                    text_position = 'top left'
-                    if zoomed:
-                        left, right = map(time_bound_ns, (coordinates[0], coordinates[-1]))
-                        if viewport[0] is not None:
-                            left = max(left, viewport[0])
-                        if viewport[1] is not None:
-                            right = min(right, viewport[1])
-                        if left > right:
+                    for start, stop, period_label, by_group in references:
+                        reference = by_group.get(group)
+                        if reference is None or not reference.height or reference[name][0] is None:
                             continue
-                        coordinates = [ns_iso(left), ns_iso(right)] if left < right else [ns_iso(right)]
-                        if left == right == viewport[0]:
-                            text_position = 'top right'
-                    source = metrics[name]
-                    source_grain = query.grain
-                    if isinstance(source, RollingMetric):
-                        if isinstance(source.window, CalendarWindow):
-                            source_grain = dict(days='daily',weeks='weekly',months='monthly',years='annually')[source.window.grain]
-                        elif isinstance(source.window, DurationWindow):
-                            source_grain = dict(seconds='second',minutes='minute',hours='hourly')[source.window.unit]
-                        source = metrics[source.metric]
-                    description = (f'Mean {source_grain} source {source.label}' if modes[name] == 'mean'
-                                   else f'Overall source {source.label}')
-                    format_spec = ':' + metrics[name].format if metrics[name].format else ''
-                    figure.add_scatter(x=coordinates, y=[value]*len(coordinates),
-                                       mode='lines+text' if len(coordinates)>1 else 'text',
-                                       text=['', label] if len(coordinates)>1 else [label],
-                                       texttemplate=(['', '%{y' + (':' + metrics[name].format if metrics[name].format else '') + '}']
-                                                     if len(coordinates)>1 else ['%{y' + (':' + metrics[name].format if metrics[name].format else '') + '}']),
-                                       textposition=text_position, line=dict(color=primary.line.color, dash='dot'),
-                                       textfont=dict(color=label_colour),
-                                       legendgroup=primary.legendgroup, showlegend=False,
-                                       meta={**primary.meta, 'role':'reference', 'reference_mode':modes[name],
-                                             'source_grain':source_grain if modes[name] == 'mean' else None},
-                                       name=f'{primary.name} · reference · {description}',
-                                       hovertemplate=description + '<br>%{y' + format_spec + '}<extra></extra>')
+                        value = reference[name][0]
+                        try:
+                            label = format(value, metrics[name].format) if metrics[name].format else str(value)
+                        except ValueError:
+                            label = str(value)
+                        coordinates = [points[x][0], points[x][-1]] if points.height > 1 else [points[x][0]]
+                        text_position = 'top left'
+                        if zoomed or reference_segments is not None:
+                            left, right = map(time_bound_ns, (coordinates[0], coordinates[-1]))
+                            start_ns = time_bound_ns(start) if start is not None else None
+                            stop_ns = time_bound_ns(stop) - 1 if stop is not None else None
+                            if start_ns is not None:
+                                left = max(left, start_ns)
+                            if stop_ns is not None:
+                                right = min(right, stop_ns)
+                            if reference_segments is not None and not any(left <= time_bound_ns(point) <= right for point in data[x]):
+                                continue
+                            if viewport[0] is not None:
+                                left = max(left, viewport[0])
+                            if viewport[1] is not None:
+                                right = min(right, viewport[1])
+                            if left > right:
+                                continue
+                            coordinates = [ns_iso(left), ns_iso(right)] if left < right else [ns_iso(right)]
+                            if left == right == viewport[0]:
+                                text_position = 'top right'
+                        source = metrics[name]
+                        grain = reference_grain(source, query.grain)
+                        if isinstance(source, RollingMetric):
+                            source = metrics[source.metric]
+                        description = (f'Mean {grain} source {source.label}' if modes[name] == 'mean'
+                                       else f'Overall source {source.label}')
+                        if period_label:
+                            description += f' · {period_label}'
+                        format_spec = ':' + metrics[name].format if metrics[name].format else ''
+                        figure.add_scatter(x=coordinates, y=[value]*len(coordinates),
+                                           mode='lines+text' if len(coordinates)>1 else 'text',
+                                           text=['', label] if len(coordinates)>1 else [label],
+                                           textposition=text_position, line=dict(color=primary.line.color, dash='dot'),
+                                           textfont=dict(color=label_colour, family='monospace', size=12),
+                                           legendgroup=primary.legendgroup, showlegend=False,
+                                           meta={**primary.meta, 'role':'reference', 'reference_mode':modes[name],
+                                                 'source_grain':grain if modes[name] == 'mean' else None,
+                                                 'reference_period':period_label},
+                                           name=f'{primary.name} · reference · {description}',
+                                           hovertemplate=description + '<br>%{y' + format_spec + '}<extra></extra>')
+                        _reference_badge(figure, coordinates[-1], value, label, label_background,
+                                         primary.legendgroup, inward_right=text_position == 'top right')
             figure.update_layout(legend_groupclick='togglegroup')
         if self.annotations and frame.height:
             bounds = [time_bound_ns(v, upper=i == 1) if v is not None and not isinstance(v, int) else v
@@ -351,6 +390,7 @@ class OneWayPlot(BasePlot):
     secondary_y_axis: AxisStyle | None = field(default=None, kw_only=True)
     height: int | None = field(default=None, kw_only=True)
     bar_labels: str | None = field(default=None, kw_only=True)
+    bar_label_orientation: str = field(default="auto", kw_only=True)
     point_labels: bool = field(default=False, kw_only=True)
     group_by: tuple[str, ...] | str = ()
     shared_bars: bool = False
@@ -478,6 +518,7 @@ class BarPlot(BasePlot):
     secondary_y_axis: AxisStyle | None = field(default=None, kw_only=True)
     height: int | None = field(default=None, kw_only=True)
     bar_labels: str | None = field(default=None, kw_only=True)
+    bar_label_orientation: str = field(default="auto", kw_only=True)
     stack_totals: bool = field(default=False, kw_only=True)
 
     order_by: str | None = field(default=None, kw_only=True)

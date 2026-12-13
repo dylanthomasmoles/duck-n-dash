@@ -130,6 +130,33 @@ valid default or a valid selected choice before running display queries.
 Other groups keep their selections. Optional filters without a default keep
 their usual initial values, including source bounds for range widgets.
 
+For one legend across small multiples, set
+`PlotGroup("Trends", (quotes, conversion), as_subplots=True)`.
+DuckNDash links matching group columns and values across panels. In a
+multi-metric panel, each metric and group pair gets a separate legend
+entry, shared with any matching series in the other panels. The group
+legend settings apply to the combined figure. Each panel uses the finished
+single-axis Cartesian figure from its normal plot builder, including
+compatible `customise` callbacks. Use the same final bar mode for all bar
+panels. Figure-wide options such as hover mode must agree across selected
+panels. DuckNDash checks every member's declared configuration and builds
+figures only for selected panels. After selection, each row divides the
+available width among its panels. Move displays with unsupported features
+such as secondary axes or colorbars to a separate group, or turn off
+subplots.
+
+Use `reference_periods={date(2026, 4, 1): "Pricing launch"}` on a
+TimeSeriesPlot to calculate separate references before and after that date.
+Each date belongs to the period it starts and must align with the chart
+grain and the source grain of any rolling mean reference. Add a date
+annotation separately for a vertical marker. Changing the viewport leaves
+segment values and table rows unchanged.
+
+Set `bar_label_orientation="horizontal"` or `"vertical"` on a plot with
+`bar_labels` to use one angle for all its value labels. The default
+`"auto"` lets Plotly choose. The same minimum readable size applies in
+each mode.
+
 ## Share aggregated data across displays
 
 Visible displays with compatible queries share an aggregate automatically. Use
