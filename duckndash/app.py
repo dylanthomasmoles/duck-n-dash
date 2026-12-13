@@ -6,7 +6,7 @@ import duckdb
 from .ui import Dashboard
 
 
-def run(dashboard, *, page_title=None, page_icon=None, caption=None, layout='wide',
+def run(dashboard, *, page_title=None, page_icon='🦆', caption=None, layout='wide',
         missing_data_message=None):
     """Render a Dashboard or zero-argument factory with consistent error handling."""
     import streamlit as st

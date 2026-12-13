@@ -1479,13 +1479,15 @@ dnd.run(build_dashboard, page_title="Duck and Cover · Trading", page_icon="🦆
         missing_data_message="Put the author's Parquet files in the configured data directory.")
 ```
 
-`run(dashboard, *, page_title=None, page_icon=None, caption=None, layout="wide",
+`run(dashboard, *, page_title=None, page_icon="🦆", caption=None, layout="wide",
 missing_data_message=None)` accepts a Dashboard instance or zero-argument factory.
 Factories are recommended: page configuration occurs before factory construction,
 and configuration/data errors during construction can be shown in the app. Default
-title is the Dashboard name for an instance and DuckNDash for a factory. Captions
-are optional; missing-data instructions are author-supplied, never a library-owned
-generator command. The four starters and main.py now use this runner.
+title is the Dashboard name for an instance and DuckNDash for a factory.
+The browser tab uses 🦆 by default. Pass `page_icon` to choose a different
+icon, or pass `None` to inherit Streamlit's page icon. Captions and
+missing-data instructions are optional. The four starters and main.py
+use this runner.
 
 FileNotFoundError receives the author's missing-data message (or a useful default).
 ValueError, TypeError, DuckDB errors and Streamlit API configuration errors are

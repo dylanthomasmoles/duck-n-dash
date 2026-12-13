@@ -130,6 +130,29 @@ valid default or a valid selected choice before running display queries.
 Other groups keep their selections. Optional filters without a default keep
 their usual initial values, including source bounds for range widgets.
 
+Use `format_func` on a selectbox or multiselect to format the choice labels.
+This filter shows £7k and £10k and sends the integers 7 and 10 to queries.
+Distinct choices must have distinct labels.
+
+```python
+cover = dnd.Filter("cover", widget="selectbox", options=(7, 10), default=7,
+                   format_func=lambda value: f"£{value}k")
+```
+
+Place a `ControlGroup` in `Dashboard.layout` immediately before the display
+it configures. **Apply settings** updates the dependent chart in the same
+rerun. Inline groups can coexist with central `Dashboard.controls`, and
+report exports record their applied settings. Reports prefix repeated
+control labels with the group name.
+
+```python
+grain = dnd.Control("trend_grain", "selectbox", "daily",
+                    options=("daily", "weekly"), label="Period")
+trend = dnd.TimeSeriesPlot("Quotes", x="quote_date", y="quotes", grain=grain)
+dashboard = dnd.Dashboard("Quotes", dataset, metrics,
+                          layout=(dnd.ControlGroup("Trend settings", grain), trend))
+```
+
 For one legend across small multiples, set
 `PlotGroup("Trends", (quotes, conversion), as_subplots=True)`.
 DuckNDash links matching group columns and values across panels. In a

@@ -43,6 +43,7 @@ def table_section(title, frame, metrics, group=None):
 
 def snapshot(title, layout, selected, engine, filters=(), settings=None, filter_labels=None, *,
              theme=None, view_results=None):
+    from collections.abc import Mapping
     from dataclasses import replace
     from .ui import Markdown, PlotGroup, _layout_items
     from .theme import legend_defaults, report_theme
@@ -80,7 +81,8 @@ def snapshot(title, layout, selected, engine, filters=(), settings=None, filter_
     labels = filter_labels or {}
     descriptions = tuple(f'{labels.get((p.column, p.scope), p.column)}' + (f' [{p.scope}]' if p.scope else '') +
                          f': {p.operator} {p.value}' for p in filters if p.value is not None)
-    return ReportSnapshot(title, datetime.now().astimezone(), descriptions, tuple((settings or {}).items()), tuple(sections), theme)
+    settings = settings.items() if isinstance(settings, Mapping) else settings
+    return ReportSnapshot(title, datetime.now().astimezone(), descriptions, tuple(settings or ()), tuple(sections), theme)
 
 
 def to_html(report):

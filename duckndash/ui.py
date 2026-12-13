@@ -1,5 +1,7 @@
 """Streamlit orchestration; analytics live in engine.py."""
 from dataclasses import dataclass, field
+from collections import Counter
+from typing import Callable
 from .base import BaseDisplay
 
 from .models import Predicate, Control, resolve_controls, naive_datetime
@@ -9,6 +11,10 @@ from .theme import legend_defaults
 
 
 Display = BaseDisplay
+
+
+class _RequiredFilterUnavailable(Exception):
+    """Leave the dashboard spinner before requesting a Streamlit stop."""
 
 
 def _collection(value, item_type, argument):
@@ -32,8 +38,14 @@ class Filter:
     options: tuple | None = None
     scope: str | None = None
     required: bool = False
+    format_func: Callable[[object], str] | None = field(default=None, kw_only=True)
 
     def __post_init__(self):
+        if self.format_func is not None:
+            if not callable(self.format_func):
+                raise TypeError("Filter.format_func must be callable")
+            if self.widget not in {"selectbox", "multiselect"}:
+                raise ValueError("Filter.format_func requires a selectbox or multiselect")
         if not isinstance(self.required, bool):
             raise TypeError("required must be boolean")
         if self.required and self.widget != "selectbox":
@@ -83,11 +95,23 @@ class Filter:
         label = self.label or self.column.replace("_", " ").title()
         options, default = initial if initial is not None else self._initial(engine)
         if self.widget in {"selectbox", "multiselect"}:
+            formatting = {}
+            if self.format_func is not None:
+                by_label = {}
+                for option in options:
+                    formatted = self.format_func(option)
+                    previous = by_label.setdefault(formatted, option)
+                    if previous is not option and (type(previous) is not type(option) or previous != option):
+                        name = f"{label} ({self.column})" if label != self.column else label
+                        raise ValueError(f"Filter {name!r} has duplicate formatted label {formatted!r}"
+                                         f" for values {previous!r} and {option!r}")
+                formatting["format_func"] = self.format_func
             if self.widget == "multiselect":
-                value = st.multiselect(label, options, default=None if key in st.session_state else default, key=key)
+                value = st.multiselect(label, options, default=None if key in st.session_state else default,
+                                       key=key, **formatting)
                 return Predicate(self.column, "in", tuple(value) if value else None, scope=self.scope)
             index = options.index(default) if key not in st.session_state and default in options else None
-            value = st.selectbox(label, options, index=index, key=key)
+            value = st.selectbox(label, options, index=index, key=key, **formatting)
             if self.required and (value is None or value not in options):
                 return None
             return Predicate(self.column, "eq", value, scope=self.scope)
@@ -164,6 +188,13 @@ class FilterGroup:
 
     def render(self, engine, *, key):
         import streamlit as st
+        try:
+            return self._render(engine, key=key)
+        except _RequiredFilterUnavailable:
+            st.stop()
+
+    def _render(self, engine, *, key, on_submit=None):
+        import streamlit as st
         state_key = f"{key}:applied"
         previous = st.session_state.get(state_key, (None,) * len(self.filters))
         if len(previous) != len(self.filters):
@@ -174,6 +205,8 @@ class FilterGroup:
             for i, (f, settings) in enumerate(zip(self.filters, initial)):
                 f.reset(st.session_state, f"{key}:{i}", settings)
             st.session_state[f"{key}:reset_pending"] = True
+            if on_submit is not None:
+                on_submit()
 
         resetting = st.session_state.pop(f"{key}:reset_pending", False)
 
@@ -187,7 +220,7 @@ class FilterGroup:
                     draft = widgets()
                     apply_column, reset_column = st.columns(2)
                     with apply_column:
-                        submitted = st.form_submit_button("Apply filters")
+                        submitted = st.form_submit_button("Apply filters", on_click=on_submit)
                     with reset_column:
                         st.form_submit_button("Reset filters", on_click=reset)
             else:
@@ -208,7 +241,7 @@ class FilterGroup:
                     st.error(f"Select a value for required filter {label!r} and apply it, or configure a valid default.")
                 else:
                     st.error(f"Required filter {label!r} has no available choices. Check the source data or configure options.")
-                st.stop()
+                raise _RequiredFilterUnavailable
         return tuple(p for p in applied if p is not None)
 
 
@@ -335,6 +368,8 @@ class Row:
 
 
 def _layout_items(item):
+    if isinstance(item, ControlGroup):
+        return ()
     if isinstance(item, Row):
         return item.items
     if isinstance(item, PlotGroup):
@@ -370,25 +405,42 @@ class Dashboard:
     def _page_items(self):
         return self.plots if self.layout is None else self.layout
 
+    @property
+    def _control_groups(self):
+        return self.controls + tuple(item for item in self._page_items if isinstance(item, ControlGroup))
+
     def validate(self):
-        from collections import Counter
         for item in self._page_items:
             if self.layout is None:
                 if not isinstance(item, (BaseDisplay, PlotGroup)):
                     raise TypeError("Dashboard.plots must contain BaseDisplay or PlotGroup instances")
-            elif not isinstance(item, (BaseDisplay, Markdown, Row, PlotGroup)):
-                raise TypeError("Dashboard.layout must contain displays, Markdown, Row, or PlotGroup")
+            elif not isinstance(item, (BaseDisplay, Markdown, Row, PlotGroup, ControlGroup)):
+                raise TypeError("Dashboard.layout must contain displays, Markdown, Row, PlotGroup, or ControlGroup")
             if isinstance(item, PlotGroup):
                 item.validate()
         for kind, definitions in (("filter group", self.filters), ("plot", self.leaf_plots),
                                   ("plot group", tuple(p for p in self._page_items if isinstance(p, PlotGroup))),
-                                  ("control group", self.controls),
-                                  ("control", tuple(c for g in self.controls for c in g.controls))):
+                                  ("control group", self._control_groups),
+                                  ("control", tuple(c for g in self._control_groups for c in g.controls))):
             if any(not isinstance(d.name, str) or not d.name.strip() for d in definitions):
                 raise ValueError(f"Every {kind} requires a nonempty name")
             duplicates = sorted(name for name, count in Counter(d.name.strip() for d in definitions).items() if count > 1)
             if duplicates:
                 raise ValueError(f"Duplicate {kind} names: {', '.join(duplicates)}. Use a unique name for each {kind}.")
+
+    def _report_settings(self, values):
+        entries = [(group.name, control.name, control.label or control.name) for group in self._control_groups
+                   for control in group.controls if control.name in values]
+        counts = Counter(label for _, _, label in entries)
+        group_counts = Counter((group, label) for group, _, label in entries)
+        settings = []
+        for group, name, label in entries:
+            if group_counts[group, label] > 1:
+                label = f"{group} / {label} ({name})"
+            elif counts[label] > 1:
+                label = f"{group} / {label}"
+            settings.append((label, values[name]))
+        return settings
 
     def render(self):
         self.validate()
@@ -396,14 +448,21 @@ class Dashboard:
         from .engine import DuckDBEngine
 
         st.title(self.name)
+        status = st.container()
         values = {}
         if self.controls:
             with st.expander("Analysis settings", expanded=False):
                 for group in self.controls:
                     values.update(group.render(key=f"{self.name}:control:{group.name}"))
-        metrics = resolve_controls(self.metrics, values)
-        layout = resolve_controls(self._page_items, values)
-        plots = _leaf_plots(layout)
+        items, slots = [], []
+        for item in self._page_items:
+            slot = st.container()
+            if isinstance(item, ControlGroup):
+                with slot:
+                    values.update(item.render(key=f"{self.name}:control:{item.name}"))
+            else:
+                items.append(item)
+                slots.append(slot)
 
         # Cache per browser session, never share mutable DuckDB connections across viewers.
         resource_key = f"dashboard:{self.name}:engine"
@@ -412,54 +471,84 @@ class Dashboard:
         # A source reload can replace DuckNDash's classes while session_state
         # retains an engine using the previous module globals. Mixing that
         # engine with new metric classes breaks isinstance-based SQL expansion.
-        if existing is None or existing[0] != signature or type(existing[1]) is not DuckDBEngine:
-            if existing:
-                existing[1].close()
-            existing = (signature, DuckDBEngine(self.dataset, metrics, **self.engine_options))
-            st.session_state[resource_key] = existing
-        engine = existing[1]
-        engine.set_metrics(metrics)
-        refreshed = False
-        with st.sidebar:
-            if st.button("Refresh data", key=f"{self.name}:refresh"):
-                engine.refresh()
-                refreshed = True
-            applied = tuple(p for group in self.filters for p in group.render(engine, key=f"{self.name}:filter:{group.name}"))
-            names = [p.name for p in plots]
-            selected = st.multiselect("Displays", names, default=names, key=f"{self.name}:plots")
-        from collections import OrderedDict
-        failures_key = f'{resource_key}:batch_failures'
-        failures = st.session_state.get(failures_key)
-        if failures is None or failures[0] is not engine or refreshed:
-            failures = (engine, OrderedDict())
-            st.session_state[failures_key] = failures
-        engine.schema()
-        view_results = ViewResults(engine, failures[1])
-        view_results.plan((plot for plot in plots if plot.name in selected), applied)
+        initializing = existing is None or existing[0] != signature or type(existing[1]) is not DuckDBEngine
 
-        def render_plot(plot):
-            prepared = view_results.prepare(plot, display_filters(plot, applied))
-            plot.render_from_results(*prepared, key=f"{self.name}:plot:{plot.name}")
+        action_key = f"{resource_key}:action"
+        action = st.session_state.pop(action_key, None)
+        refreshed = st.sidebar.button("Refresh data", key=f"{self.name}:refresh")
 
-        def render_item(item):
-            if isinstance(item, Markdown):
-                st.markdown(item.text)
-            else:
-                render_plot(item)
+        def filter_action():
+            st.session_state[action_key] = "filters"
 
-        for item in layout:
-            if isinstance(item, PlotGroup):
-                item.render(render_plot, selected=selected, resolver=view_results, filters=applied,
-                            key=f"{self.name}:group:{item.name}")
-            elif isinstance(item, Row):
-                visible_items = [child for child in item.items
-                                 if isinstance(child, Markdown) or child.name in selected]
-                if visible_items:
-                    for column, child in zip(st.columns(len(visible_items)), visible_items):
-                        with column:
-                            render_item(child)
-            elif isinstance(item, Markdown) or item.name in selected:
-                render_item(item)
+        def export_action():
+            st.session_state[action_key] = "export"
+
+        from contextlib import nullcontext
+        if initializing or refreshed:
+            busy = st.spinner("Getting our ducks in a row…")
+        elif action == "filters":
+            busy = st.spinner("Birds of a feather filter together…")
+        elif action == "export":
+            busy = nullcontext()
+        else:
+            busy = st.spinner("Counting ducks. Some keep moving…")
+
+        try:
+            with status, busy:
+                metrics = resolve_controls(self.metrics, values)
+                layout = resolve_controls(tuple(items), values)
+                plots = _leaf_plots(layout)
+
+                if initializing:
+                    if existing:
+                        existing[1].close()
+                    existing = (signature, DuckDBEngine(self.dataset, metrics, **self.engine_options))
+                    st.session_state[resource_key] = existing
+                engine = existing[1]
+                engine.set_metrics(metrics)
+                if refreshed:
+                    engine.refresh()
+                with st.sidebar:
+                    applied = tuple(p for group in self.filters for p in group._render(
+                        engine, key=f"{self.name}:filter:{group.name}", on_submit=filter_action))
+                    names = [p.name for p in plots]
+                    selected = st.multiselect("Displays", names, default=names, key=f"{self.name}:plots")
+                from collections import OrderedDict
+                failures_key = f'{resource_key}:batch_failures'
+                failures = st.session_state.get(failures_key)
+                if failures is None or failures[0] is not engine or refreshed:
+                    failures = (engine, OrderedDict())
+                    st.session_state[failures_key] = failures
+                engine.schema()
+                view_results = ViewResults(engine, failures[1])
+                view_results.plan((plot for plot in plots if plot.name in selected), applied)
+
+                def render_plot(plot):
+                    prepared = view_results.prepare(plot, display_filters(plot, applied))
+                    plot.render_from_results(*prepared, key=f"{self.name}:plot:{plot.name}")
+
+                def render_item(item):
+                    if isinstance(item, Markdown):
+                        st.markdown(item.text)
+                    else:
+                        render_plot(item)
+
+                for slot, item in zip(slots, layout):
+                    with slot:
+                        if isinstance(item, PlotGroup):
+                            item.render(render_plot, selected=selected, resolver=view_results, filters=applied,
+                                        key=f"{self.name}:group:{item.name}")
+                        elif isinstance(item, Row):
+                            visible_items = [child for child in item.items
+                                             if isinstance(child, Markdown) or child.name in selected]
+                            if visible_items:
+                                for column, child in zip(st.columns(len(visible_items)), visible_items):
+                                    with column:
+                                        render_item(child)
+                        elif isinstance(item, Markdown) or item.name in selected:
+                            render_item(item)
+        except _RequiredFilterUnavailable:
+            st.stop()
 
         from .reports import snapshot, to_html, filename, state_signature
         from .theme import current_report_theme
@@ -473,14 +562,14 @@ class Dashboard:
         with st.sidebar:
             st.subheader("Export report")
             st.caption("Download an offline HTML report, then open it and choose Print / Save as PDF. Includes complete output tables.")
-            if st.button("Generate report", key=f"{self.name}:generate_report", disabled=not selected):
+            if st.button("Generate report", key=f"{self.name}:generate_report", disabled=not selected,
+                         on_click=export_action):
                 st.session_state.pop(report_key, None)
                 try:
                     with st.spinner("Generating report…"):
                         labels = {(f.column, f.scope): f.label or f.column.replace('_', ' ').title()
                                   for group in self.filters for f in group.filters}
-                        settings = {c.label or c.name: values[c.name] for group in self.controls
-                                    for c in group.controls if c.name in values}
+                        settings = self._report_settings(values)
                         report = snapshot(self.name, layout, selected, engine, applied, settings, labels,
                                           theme=export_theme, view_results=view_results)
                         html = to_html(report).encode('utf-8')

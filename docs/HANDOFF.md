@@ -1,5 +1,47 @@
 # DuckNDash — project handoff
 
+## Dashboard controls follow-up
+
+Implemented the [dashboard controls plan](dashboard-controls-follow-up-plan.md)
+against `52fddbb`.
+
+- `Filter(format_func=...)` delegates selectbox and multiselect labels to
+  Streamlit. The widget, applied predicates, reset, cache keys and report
+  summaries keep the raw values. The focused fixtures use numeric choices
+  7 and 10 with the labels £7k and £10k. Both widget types reject a shared
+  formatted label for distinct values and identify the filter, label and
+  values in the error. This applies to configured and source-derived choices.
+- `Dashboard.layout` accepts inline `ControlGroup` items. Controls retain
+  their usual keys and form Apply behavior. The dashboard allocates slots
+  in author order and resolves dependent displays in the same rerun.
+  Central and inline controls share name validation and contribute their
+  applied settings to export metadata and invalidation. Repeated control
+  labels are qualified by group, so `Central / Period: daily` and
+  `Inline / Period: weekly` both appear in the report. Unique labels
+  retain their original text.
+- The dashboard uses one delayed spinner below the title for load and
+  Refresh, filter Apply and Reset, or other analytical work. Report
+  generation retains its own sidebar spinner. Required-filter validation
+  closes the dashboard spinner before stopping the Streamlit run.
+
+All **6 focused tests** and **288 full-suite tests** passed. The review
+regressions cover both label collisions, and the focused suite rechecks
+same-rerun inline Apply, filter Reset, cache reuse and spinner lifecycle.
+Three compatible
+plots used one Parquet frame materialization on first load, one on Apply
+with a different raw selection, and zero on return to the cached selection.
+Changing the inline grain added one materialization for all three plots,
+and export added zero.
+
+Headless Chrome verified initial load, Refresh, filter Apply and Reset,
+inline Apply, report generation, a handled analytical failure and a
+required-filter validation stop using deliberately slowed local work.
+Dashboard spinners appeared in the main area below the title and the
+export spinner appeared in the sidebar. Slow reruns showed their spinner
+about 0.5–0.6 seconds after the action and cleared it around 1.5–1.6 seconds
+after the action. A fast cached rerun showed no spinner. Offline reports
+record applied settings and contain no interactive control widgets.
+
 ## Chart presentation follow-up
 
 Implemented the [follow-up plan](chart-presentation-follow-up-plan.md)

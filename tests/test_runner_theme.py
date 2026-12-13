@@ -19,11 +19,12 @@ class RunnerTests(unittest.TestCase):
         with patch('streamlit.set_page_config',side_effect=lambda **kw: events.append(('page',kw))), \
              patch('streamlit.caption',side_effect=lambda text: events.append(('caption',text))), \
              patch.object(dashboard,'render',side_effect=lambda: events.append('render')):
-            d.run(factory,page_title='Title',page_icon='🦆',caption='Caption')
-            self.assertEqual(events[0],('page',dict(page_title='Title',page_icon='🦆',layout='wide')))
+            d.run(factory,page_title='Title',page_icon='📈',caption='Caption')
+            self.assertEqual(events[0],('page',dict(page_title='Title',page_icon='📈',layout='wide')))
             self.assertEqual(events[1:], [('caption','Caption'),'factory','render'])
             events.clear();d.run(dashboard)
             self.assertEqual(events[0][1]['page_title'],'Example')
+            self.assertEqual(events[0][1]['page_icon'],'🦆')
             self.assertEqual(events[-1],'render')
 
     def test_useful_expected_errors_and_concise_logged_unexpected_errors(self):
