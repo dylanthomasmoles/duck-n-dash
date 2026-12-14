@@ -1,5 +1,53 @@
 # DuckNDash — project handoff
 
+## Native nanosecond pruning
+
+Wide closed source ranges use the same native comparisons after
+intersection with DuckDB's finite nanosecond range
+(`-9223372036854775808` through `9223372036854775806`). A disjoint
+source predicate returns no rows. A lower clamp explicitly excludes
+negative infinity, whose sentinel sorts just above the finite minimum.
+Nulls and positive infinity remain excluded. Reporting bounds and
+rolling history keep their existing rules. With a narrower reporting
+window, year-9999 and year-1 source endpoints matched the wrapped
+predicate, including cached results. All **304 tests** passed. The
+ordered Trading rerun confirmed output parity and **1 of 37** row groups
+read, compared with 37 for the wrapped predicate. Median Apply over 12
+pairs was 21.65 ms wrapped and 20.21 ms native.
+
+The scatter cap was already committed and pushed as `2d20493` before
+this experiment. The Trading benchmark uses all 300,000 real fixture
+observations, an upfront premium column, grouped temporal metrics and a
+rolling series. It compares the original microsecond Parquet file with
+ordered and shuffled copies stored as `TIMESTAMP_NS`. The copies add a
+deterministic sub-microsecond offset and use 8,192-row Parquet groups.
+
+| Trading input | Selective week, runtime row groups read | Apply median over 12 cold pairs |
+| --- | ---: | ---: |
+| Ordered `TIMESTAMP_NS` | 37 → 1 | 21.62 → 20.14 ms |
+| Shuffled `TIMESTAMP_NS` | 37 → 37 | 22.09 → 22.07 ms |
+| Original `TIMESTAMP` | 6 → 6 | — |
+
+For the ordered week, runtime scanned rows fell from 300,000 to 4,488.
+The native path was faster in all 12 ordered Apply pairs. A broad ordered
+range read 25 of 37 groups. Open ranges kept the wrapped predicate.
+Compiled results matched for nanosecond endpoints, inclusive dates,
+scoped date and category filters, and rolling history.
+
+The engine uses native comparisons for closed, unscoped range predicates
+on the reporting axis of Parquet-backed temporal queries when that axis
+is `TIMESTAMP_NS`. Frame-backed engines, post-filter populations,
+unwindowed reference queries, other timestamp types, and other query
+shapes retain their existing path. Runtime pruning depends on Parquet
+statistics and the layout of the data.
+
+The full suite passed **301 tests** and the million-row benchmark passed.
+Reproduce with `PYTHONPATH=. .venv/bin/python scripts/benchmark_timestamp_ns.py --runs 12`.
+Individual runtime profiles and Apply samples are in the
+[performance results](performance-optimisation-results.json). Cache byte
+budgets, native prepared storage and broader planner changes remain
+deferred pending evidence of a representative bottleneck.
+
 ## Opt-in scatter cap
 
 `ScatterPlot(max_rows=20_000)` caps the chart's filtered observations.
@@ -45,7 +93,7 @@ then select `candidate` and repeat both with `--filtered` for Silver.
 Use `--html` to generate a browser fixture and the script's `browser`
 command to measure it. Run `scripts/benchmark_dashboard.py demand --runs 5`
 with and without `--scatter-cap` for whole-dashboard measurements.
-The separate ordered `TIMESTAMP_NS` experiment follows scatter sign-off.
+See the native nanosecond pruning section above for the follow-up experiment.
 
 ## Performance optimisations
 

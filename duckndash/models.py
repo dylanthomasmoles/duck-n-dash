@@ -85,13 +85,11 @@ def time_bound_ns(value, *, upper=False):
         instant = naive_datetime(value)
     elif isinstance(value, date):
         instant = datetime.combine(value, time())
-        if upper:
-            instant += timedelta(days=1)
     else:
         raise ValueError('Time bounds must be date or timezone-free datetime values')
     delta = instant - datetime(1970, 1, 1)
     result = (delta.days * 86400 + delta.seconds) * 1_000_000_000 + delta.microseconds * 1000
-    return result - (1 if upper and not isinstance(value, datetime) else 0)
+    return result + (86_400_000_000_000 - 1 if upper and not isinstance(value, datetime) else 0)
 
 
 def ns_iso(value):

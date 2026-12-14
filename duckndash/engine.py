@@ -18,6 +18,12 @@ _CALENDAR_UNITS = {'second': 'second', 'minute': 'minute', 'hourly': 'hour', 'da
                    'weekly': 'week', 'monthly': 'month', 'annually': 'year'}
 
 
+# DuckDB accepts INT64_MIN as finite. INT64_MIN + 1 and INT64_MAX
+# represent infinities and cannot be passed to make_timestamp_ns.
+_TIMESTAMP_NS_MIN = -(2**63)
+_TIMESTAMP_NS_MAX = 2**63 - 2
+
+
 class _FrameDataset:
     """An owned, immutable snapshot used by result displays."""
     columns = ()
@@ -345,8 +351,9 @@ class DuckDBEngine(PopulationStages):
                 f"SELECT DISTINCT {c} FROM prepared WHERE {c} IS NOT NULL ORDER BY 1").fetchall())
         return self._cached(("options", column, kind), compute)
 
-    def _where(self, filters):
+    def _where(self, filters, *, native_time_axis=None):
         clauses, params = [], []
+        no_match = False
         for f in filters:
             self._check_filter_column(f.column)
             if f.scope is not None:
@@ -366,6 +373,19 @@ class DuckDBEngine(PopulationStages):
                 temporal = self._columns[f.column].startswith(('DATE', 'TIMESTAMP'))
                 if temporal:
                     self._time_column(f.column)
+                native = (f.column == native_time_axis and low is not None and high is not None)
+                if native:
+                    left = max(time_bound_ns(low), _TIMESTAMP_NS_MIN)
+                    right = min(time_bound_ns(high, upper=True), _TIMESTAMP_NS_MAX)
+                    if left > right:
+                        no_match = True
+                    else:
+                        clauses.extend((f"{c} >= make_timestamp_ns(?)", f"{c} <= make_timestamp_ns(?)"))
+                        params.extend((left, right))
+                        if left == _TIMESTAMP_NS_MIN:
+                            # The negative-infinity sentinel sorts just above INT64_MIN.
+                            clauses.append(f"isfinite({c})")
+                    continue
                 expression = f'epoch_ns(CAST({c} AS TIMESTAMP_NS))' if temporal else c
                 if low is not None:
                     clauses.append(f"{expression} >= ?")
@@ -375,7 +395,7 @@ class DuckDBEngine(PopulationStages):
                     params.append(time_bound_ns(high, upper=True) if temporal else high)
             else:
                 raise ValueError(f"Unsupported predicate: {f.operator}")
-        return " AND ".join(clauses) or "TRUE", params
+        return ("FALSE", []) if no_match else (" AND ".join(clauses) or "TRUE", params)
 
     def _set_scopes(self, filters):
         self._scoped_filters = tuple(f for f in filters if f.scope is not None)
@@ -776,7 +796,12 @@ class DuckDBEngine(PopulationStages):
         if axis in spec.group_by:
             raise ValueError('Time column cannot also be a grouping column')
         unit = _CALENDAR_UNITS[spec.grain]
-        where, params = self._where(spec.filters)
+        # Compare the physical nanosecond axis directly to enable Parquet
+        # pruning. Leave scoped predicates and staged populations unchanged.
+        native_axis = (axis if self._columns[axis] == 'TIMESTAMP_NS'
+                       and not isinstance(self.dataset, _FrameDataset)
+                       and not self.dataset.post_filter_columns and not unwindowed else None)
+        where, params = self._where(spec.filters, native_time_axis=native_axis)
         low_sql = 'min(__de_ns)'
         high_sql = 'max(__de_ns)' + (' + 86400000000000 - 1' if self._columns[axis] == 'DATE' else '')
         if low is not None:
@@ -832,7 +857,10 @@ class DuckDBEngine(PopulationStages):
                         and references.get(name) is not None):
                     selected.append(f'{references[name]} AS {quote(input_name(name))}')
 
-        ctes.insert(0, f'bounds AS (SELECT {low_sql} AS lo, {high_sql} AS hi FROM raw HAVING count(*) >= 0)')
+        # An impossible native source predicate has no reporting grid. Skip
+        # evaluating its unused bounds, which may fall outside BIGINT.
+        having = '> 0' if native_axis is not None and where == 'FALSE' else '>= 0'
+        ctes.insert(0, f'bounds AS (SELECT {low_sql} AS lo, {high_sql} AS hi FROM raw HAVING count(*) {having})')
         if dimension_cte and (unwindowed or cache_inputs):
             ctes.insert(2, dimension_cte[2:])
         if unwindowed:
