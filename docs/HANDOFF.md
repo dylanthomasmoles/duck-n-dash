@@ -1,5 +1,35 @@
 # DuckNDash — project handoff
 
+## Exact bootstrap weight generation
+
+The bootstrap now draws one Dirichlet weight vector per draw using the
+original contribution multiplicities. Every metric and group uses those
+same weights. The evaluator's per-group normalization cancels the common
+scale. Exact compression, observed values, batching and cache keys retain
+their existing behavior.
+
+The Trading benchmark selected **Conversion uncertainty** and applied
+`Direct` after loading `WaddleMarket`. It used 1,000 draws, 40,580 distinct
+contribution vectors, seed 42, a 64 MiB working-memory setting and NumPy
+2.5.4. Five fresh AppTest processes per sampler ran in alternating order.
+The Gamma control substituted raw weights at the sampler call and shared
+the same evaluator and dashboard code.
+
+| Median | Gamma | Dirichlet |
+| --- | ---: | ---: |
+| Weight generation | 422.8 ms | 277.4 ms |
+| Apply | 732.7 ms | 582.1 ms |
+| Return to cached selection | 26.0 ms | 26.0 ms |
+| Process peak RSS through Apply | 408.8 MiB | 409.9 MiB |
+
+Returning to either cached selection generated zero batches. Observed
+values matched exactly. Outputs at the same seed differed by up to
+`2.18e-14` for conversion and `4.92e-12` for average premium on this
+fixture. All draws matched within `1e-12` relative and absolute
+tolerances. Fixed-seed runs with the new sampler were exactly repeatable
+in the regression tests. All **18 bootstrap tests** passed, including
+the identical-Gamma-weight normalization comparison and empty results.
+
 ## Native nanosecond pruning
 
 Wide closed source ranges use the same native comparisons after
