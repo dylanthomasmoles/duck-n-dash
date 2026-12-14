@@ -443,6 +443,11 @@ class Dashboard:
         return settings
 
     def render(self):
+        from .models import _dataset_render
+        with _dataset_render(self.dataset):
+            self._render()
+
+    def _render(self):
         self.validate()
         import streamlit as st
         from .engine import DuckDBEngine

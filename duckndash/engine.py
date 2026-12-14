@@ -276,12 +276,14 @@ class DuckDBEngine(PopulationStages):
             self._connection.close()
 
     def _refresh(self):
-        version = (self.dataset.version(), repr(self.dataset))
+        frame_backed = isinstance(self.dataset, _FrameDataset)
+        manifest = self.dataset.version() if frame_backed else self.dataset._manifest()
+        version = (manifest, repr(self.dataset))
         if version != self._version:
-            if isinstance(self.dataset, _FrameDataset):
+            if frame_backed:
                 self._connection.from_arrow(self.dataset.frame.to_arrow()).create_view("source", replace=True)
             else:
-                self._connection.read_parquet(self.dataset.files(), union_by_name=True).create_view("source", replace=True)
+                self._connection.read_parquet([p for p, _, _ in manifest], union_by_name=True).create_view("source", replace=True)
             sql = self.dataset.preparation_sql
             available = self._connection.sql(sql).columns
             sql = self._append_columns(sql, self.dataset.columns, available)
@@ -297,6 +299,8 @@ class DuckDBEngine(PopulationStages):
 
     def refresh(self):
         with self._lock:
+            if not isinstance(self.dataset, _FrameDataset):
+                self.dataset._invalidate_render_manifest()
             self._version = None
             self._refresh()
 
@@ -726,6 +730,10 @@ class DuckDBEngine(PopulationStages):
 
     def _effective_time_bounds(self, spec):
         axis, low, high = self._time_reporting(spec)
+        if low is not None and high is not None:
+            self._where(spec.filters)
+            return low, high
+
         def compute():
             where, params = self._where(spec.filters)
             t = self._column(axis)
@@ -1276,14 +1284,20 @@ class DuckDBEngine(PopulationStages):
             return self._cached(key, compute).frame.select(columns)
 
     @population_query
-    def explain(self, spec):
+    def explain(self, spec, *, analyze=False):
+        """Compile a source query and optionally execute it for a runtime JSON plan."""
         with self._lock:
             self._metric_registry_key()
             self._refresh()
             sql, params = self._compile(spec)
             sql, params = self._bind(sql, params)
-            return {"sql": sql, "parameters": params,
-                    "plan": self._connection.sql(sql, params=params).explain()}
+            if analyze:
+                import json
+                plan = json.loads(self._connection.sql(
+                    'EXPLAIN (ANALYZE, FORMAT JSON) ' + sql, params=params).fetchall()[0][1])
+            else:
+                plan = self._connection.sql(sql, params=params).explain()
+            return {"sql": sql, "parameters": params, "plan": plan}
 
     @population_query
     def rows(self, columns, *, filters=(), order_by=(), non_null=()):

@@ -1,5 +1,123 @@
 # DuckNDash — project handoff
 
+## Performance optimisations
+
+Implemented section 1 of the [performance plan](performance-optimisation-plan.md)
+against `621d89c` and ran its four follow-up experiments. The measurements in
+[performance results](performance-optimisation-results.json) include commands,
+fixture settings, versions, scans and process RSS.
+
+### Engine and dashboard
+
+- The dashboard pins a lazily resolved manifest for one render, including
+  initialization, Refresh, sidebar, displays and export. Registration uses
+  those same paths, and each file contributes one metadata stat. Added,
+  removed and replaced files invalidate the engine cache on the next render.
+  Explicit Refresh rebuilds and replaces any manifest already resolved
+  during the render. Later work in that render reuses the replacement.
+  Standalone engines still resolve current files. Render scope clears on
+  exceptions and frame-backed engines need no manifest.
+- Closed temporal intervals use their validated endpoints directly. This
+  removes the scalar source bounds query without changing the reporting CTE,
+  calendar grid, rolling history or open-interval lookups.
+- `engine.explain(spec, analyze=True)` profiles compiled, source-backed SQL
+  even when the result is cached. Default explain still returns its textual
+  plan. DuckDB 2.0's operator and row-group measurements are recorded when
+  available. The experiment treats missing counters as unavailable. In
+  particular, the metadata-only `COUNT(*)` probe returned no operator tree.
+
+| Fixture | First load, ms | Apply, ms | Cached return, ms | Export, ms | Manifest resolutions, first / cached |
+| --- | ---: | ---: | ---: | ---: | --- |
+| Trading | 1,579 → 1,616 | 858 → 872 | 103 → 103 | 323 → 326 | 28 / 23 → 1 / 1 |
+| Demand | 423 → 420 | 189 → 187 | 189 → 186 | 498 → 491 | 30 / 17 → 1 / 1 |
+| 32 files, 131,072 rows | 65.0 → 63.3 | 19.3 → 17.9 | 12.5 → 11.1 | 58.6 → 56.7 | 4 / 2 → 1 / 1 |
+
+The server medians use five fresh AppTest sessions for each configuration,
+with a fresh process for each fixture and configuration. DuckDB used its
+2-thread, 512 MB DuckNDash defaults. Plan inspection ran separately from
+latency measurements. Its operator counts describe textual plans.
+Runtime rows and row groups in the experiment profiles come from DuckDB
+runtime JSON. Trading's planned Parquet operators fell from 12 to 11 each
+on first load and Apply, while Demand stayed at 15 and 13. Demand cache
+return and export had zero DuckDB API calls. Trading's cache return and
+export each perform the same Arrow-side work and plan zero Parquet scans.
+The benchmark reports exact query hits, superset hits, cached augmentation
+and source-backed queries separately from other engine cache lookups.
+In the 32-file fixture, the first 7-day rolling and mean-reference toggles
+each planned one Arrow scan and zero Parquet scans. The rolling toggle
+recorded one query augmentation and zero source-backed queries. Their
+medians were 18.7 → 16.4 ms and 19.9 → 16.9 ms, respectively.
+
+Trading and both synthetic fixtures produced matching chart hashes in all
+phases. Demand figures matched except for floating-point reduction order
+in the two DoubleLift prediction series. A paired comparison on load,
+Apply and cached return matched at a 1e-12 tolerance, with maximum absolute
+difference 1.39e-16. The mixed explicit and implicit display test retained
+the **1 / 1 / 0** aggregate materialization sequence and added zero resolved
+aggregate work on export. The combined-memory fallback and standalone OOM
+tests passed. The full suite passed **295 tests**, and the million-row
+benchmark passed.
+
+### Targeted experiments
+
+- **Demand scatter cap. Advance an opt-in follow-up.** The seeded chart-only
+  prototype projects the selected row's x, y, group and hover fields together
+  and ranks them in DuckDB before Polars transfer. The prototype uses a
+  distinct settings-aware cache key, adds a sample label, and exports the
+  same figure. The parity check compares parsed Plotly figures so template
+  key order has no effect. Separate checks cover sample membership,
+  repeatability, and full-resolution standalone data and plot-backed tables.
+  The candidate passed five fresh-process checks each for the default
+  Demand selection and the Silver selection.
+  The default Demand filter returned 191,949 points at 5.20 MB versus 20,000
+  at 0.55 MB. Silver returned 63,983 points at 1.73 MB versus 20,000 at
+  0.55 MB. Cold transfer for the default increased from about 2.4 to 7 ms,
+  while serialization fell from 24 to 3 ms. Both plans scanned one Parquet
+  source and all 18 row groups. Headless Chrome medians across five runs
+  were 3,422 → 402 ms for Plotly render and 1,374 → 146 ms for an x-axis
+  zoom. Whole-dashboard AppTest medians were 420 → 398 ms on load,
+  186 → 160 ms on cached return and 491 → 425 ms on export. The isolated
+  chart process used less peak RSS, while whole-dashboard peak RSS moved
+  from 1.50 to 1.55 GB in this run. Recheck process memory on representative
+  dashboards before release.
+- **Native timestamps. Advance only the selective ordered TIMESTAMP_NS
+  case for follow-up.** The actual compiled predicate rewrite matched
+  DATE, second, millisecond, microsecond and nanosecond axes across
+  bounded, open and inclusive-date intervals, scoped metrics and rolling
+  history. Sub-microsecond bound parameters were checked separately.
+  The ordered selective TIMESTAMP_NS fixture dropped from 64 row groups
+  to 1. Ordinary TIMESTAMP, the shuffled fixture and broad ranges showed
+  no comparable pruning. Leave the existing compiler in production.
+- **Cache retention. Defer a public budget.** Across nine selections and
+  two concurrent sessions, the 2 MiB per-session prototype reduced
+  logical retained bytes from about 18.8 MB to 4.2 MB, with process peak
+  RSS improving from about 297 MB to 278 MB. The estimate includes raw
+  rows, aggregate frames and sidecars, bootstrap contributions and draws.
+  It deduplicates identical Python objects and can count shared buffers
+  more than once when distinct views reference them. Old selections were
+  evicted, recent results were reused, source refresh cleared the cache,
+  and oversized results were returned without retention.
+- **Native prepared storage. Defer an opt-in.** The prototype retained
+  dynamic post-filter expressions and matched the refreshed Parquet
+  result after adding a file and a schema column. On the 131,072-row
+  fixture, ordered Parquet did about the same uncached work as shuffled
+  Parquet, while native prepared storage cut uncached latency from about
+  10 to 6 ms. The roughly 11 ms import and sort cost breaks even at
+  about three uncached changes on this fixture. Refresh similarly paid
+  that import cost. Each session added about 0.8 MB on disk, and two
+  native sessions peaked around 225 MB versus about 217 MB for shuffled
+  Parquet. Both paths processed about 262,000 rows across two scan
+  operators. The native scans read DuckDB tables in place of Parquet.
+  These measurements are too small to establish the deployment
+  memory envelope. Keep Parquet as the default.
+
+Reproduce the dashboard and scan runs with
+`PYTHONPATH=. .venv/bin/python scripts/benchmark_dashboard.py FIXTURE --runs 5`
+and `--runs 1 --inspect-plans` in separate processes. Use `trading`, `demand`,
+`many-files` and `toggles`. For the baseline, run the same harness and fixture
+generator with the engine from `621d89c`. The experiment script emits its
+exact invocation. The prototypes are confined to the benchmark scripts.
+
 ## Dashboard controls follow-up
 
 Implemented the [dashboard controls plan](dashboard-controls-follow-up-plan.md)

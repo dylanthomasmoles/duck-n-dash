@@ -106,6 +106,13 @@ with DuckDBEngine(source, metrics) as engine:
     print(debug["sql"], debug["parameters"], debug["plan"])
 ```
 
+`engine.explain(query, analyze=True)` executes the compiled source-backed
+query and returns DuckDB's runtime JSON as `plan`, with the same `sql` and
+`parameters` keys. It profiles the source path even when `engine.query`
+could reuse cached results. On DuckDB 2.0, runtime fields include operator
+row counts, timings and query-level row-group counts when DuckDB supplies
+them. Some metadata-only plans omit runtime statistics.
+
 - Temporal queries require an explicit nonempty `x`; there is no dataset fallback. For non-time x aggregation, set `x` and leave `grain="overall"`. Overall queries reject start/end; use an explicit date-column range Predicate instead.
 - Grains: `second`, `minute`, `hourly`, `daily`, `weekly`, `monthly`, `annually`, `overall`. Weeks start Monday; months and years use calendar boundaries.
 - `overall` with no x/grouping returns one aggregate row. With `group_by`, it returns one row per combination.

@@ -1,10 +1,25 @@
 """Declarative, Streamlit-independent dashboard specifications."""
 from dataclasses import dataclass, field
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import date, datetime, time, timedelta
 from glob import glob
 from pathlib import Path
 from math import isfinite, isnan
 from typing import Any, Literal
+
+
+_render_manifest = ContextVar('dataset_render_manifest', default=None)
+
+
+@contextmanager
+def _dataset_render(dataset):
+    # Resolve lazily so source I/O runs under the dashboard's spinner.
+    token = _render_manifest.set([dataset, None])
+    try:
+        yield
+    finally:
+        _render_manifest.reset(token)
 
 
 @dataclass(frozen=True)
@@ -183,13 +198,30 @@ class Dataset:
 
     def files(self):
         patterns = (self.paths,) if isinstance(self.paths, str) else self.paths
-        files = sorted({str(Path(p).resolve()) for pattern in patterns for p in glob(pattern)})
+        files = sorted({str(Path(p).resolve(strict=True)) for pattern in patterns for p in glob(pattern)})
         if not files:
             raise FileNotFoundError(f"No Parquet files match {patterns!r}")
         return files
 
     def version(self):
-        return tuple((p, Path(p).stat().st_size, Path(p).stat().st_mtime_ns) for p in self.files())
+        records = []
+        for path in self.files():
+            stat = Path(path).stat()
+            records.append((path, stat.st_size, stat.st_mtime_ns))
+        return tuple(records)
+
+    def _manifest(self):
+        render = _render_manifest.get()
+        if render is None or render[0] != self:
+            return self.version()
+        if render[1] is None:
+            render[1] = self.version()
+        return render[1]
+
+    def _invalidate_render_manifest(self):
+        render = _render_manifest.get()
+        if render is not None and render[0] == self:
+            render[1] = None
 
     def schema(self):
         from .engine import DuckDBEngine
