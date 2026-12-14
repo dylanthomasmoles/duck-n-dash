@@ -6,6 +6,8 @@ class BaseDisplay:
     name: str
     title: str | None = None
     supports_scopes = True
+    # Opt in when chart=True declares a complete replacement for primary data.
+    chart_uses_own_primary = False
 
     def __new__(cls, *args, **kwargs):
         for name, replacement in (
@@ -23,7 +25,7 @@ class BaseDisplay:
         return {}
 
     def prepare_data(self, results, metrics):
-        """Return the primary frame shared by standalone data, charts and tables."""
+        """Return the primary frame used by the requested presentation."""
         return None
 
     def data(self, engine, filters=(), **options):

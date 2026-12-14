@@ -13,7 +13,6 @@ from statistics import median
 import sys
 from tempfile import TemporaryDirectory
 from time import perf_counter
-from unittest.mock import patch
 
 import duckdb
 import polars as pl
@@ -59,121 +58,55 @@ CAP = 20_000
 SEED = 42
 
 
-def scatter_sql(engine, plot, filters):
-    columns = tuple(dict.fromkeys((plot.x, *plot.y, *plot.group_by, *plot.hover_columns)))
-    expressions = ', '.join(map(quote, columns))
-    condition, params = engine._where(filters)
-    full = f'SELECT {expressions} FROM {engine._report_source} WHERE {condition} AND {quote(plot.x)} IS NOT NULL'
-    sample = f'{full} ORDER BY hash({SEED}, {expressions}), {expressions} LIMIT {CAP}'
-    return columns, full, sample, params
-
-
-def sampled_data(view, plot, filters):
-    engine = view.engine
-    with engine._lock:
-        engine._refresh()
-        with engine._population(filters):
-            columns, _, sample, params = scatter_sql(engine, plot, filters)
-            key = ('experimental_scatter', columns, repr(filters), CAP, SEED)
-            return engine._cached(key, lambda: engine._connection.sql(sample, params=params).pl())
-
-
-def sampled_figure(plot, frame, metrics=None):
-    figure = plot.figure_from_data(frame, metrics)
-    return figure.update_layout(title=f'{plot.name} · Sample capped at {CAP:,} rows')
-
-
-def install_sampled_demand(stack):
-    """Benchmark-only hooks. Standalone and table preparation still use raw rows."""
-    from duckndash.views import ViewResults
-    prepare = ViewResults.prepare
-    figure = d.ScatterPlot.figure_from_results
-
-    def prepare_chart(view, plot, filters=(), *, chart=True, **options):
-        if chart and isinstance(plot, d.ScatterPlot) and plot.name == DEMAND_SCATTER:
-            return sampled_data(view, plot, tuple(filters)), {}, view.metrics
-        return prepare(view, plot, filters, chart=chart, **options)
-
-    def present(plot, frame, results, metrics):
-        if plot.name == DEMAND_SCATTER:
-            return sampled_figure(plot, frame, metrics)
-        return figure(plot, frame, results, metrics)
-
-    stack.enter_context(patch.object(ViewResults, 'prepare', prepare_chart))
-    stack.enter_context(patch.object(d.ScatterPlot, 'figure_from_results', present))
-
-
 def scatter(args):
     from demand_dashboard import build_dashboard
+    from duckndash.reports import snapshot
+    from duckndash.views import ViewResults
 
-    dashboard = build_dashboard()
+    cap = CAP if args.configuration == 'candidate' else None
+    dashboard = build_dashboard(scatter_max_rows=cap)
     plot = next(p for p in dashboard.leaf_plots if p.name == DEMAND_SCATTER)
     columns = (plot.x, *plot.y, *plot.group_by, *plot.hover_columns)
     filters = (d.Predicate('evaluation_split', 'eq', 'out_of_time_test'),)
     if args.filtered:
         filters += (d.Predicate('cover_level', 'eq', 'Silver'),)
     with d.DuckDBEngine(dashboard.dataset, dashboard.metrics) as engine:
-        # Reproduce rows() through the same prepared population, then cap before Arrow transfer.
-        engine._refresh()
+        cold, warm, figure_times, json_times = [], [], [], []
+        for _ in range(args.runs):
+            engine._cache.clear()
+            resolver = ViewResults(engine)
+            prepared, elapsed = timed(lambda: resolver.prepare(plot, filters))
+            cold.append(elapsed)
+            cached, elapsed = timed(lambda: ViewResults(engine).prepare(plot, filters))
+            warm.append(elapsed)
+            assert prepared[0].equals(cached[0])
+            figure, elapsed = timed(lambda: plot.figure_from_results(*prepared))
+            figure_times.append(elapsed)
+            payload, elapsed = timed(figure.to_json)
+            json_times.append(elapsed)
+        rss = peak_bytes()
+        report = snapshot('Sample', (plot,), (plot.name,), engine, filters, view_results=resolver)
+        assert json.loads(report.sections[0].content) == json.loads(payload)
+        full = plot.data(engine, filters)
+        table = d.DataTable.from_plot('Uncapped rows', plot)
+        assert table.data(engine, filters).sort(columns).equals(full.sort(columns))
         with engine._population(filters):
-            columns, sql, sample, params = scatter_sql(engine, plot, filters)
-            by_config = {'baseline': sql, 'candidate': sample}
-            selected_sql = by_config[args.configuration]
-            timings = []
-            cold = []
-            warm = []
-            payload = None
-            key = ('experimental_scatter', columns, filters, 20_000, 42, args.configuration)
-            for _ in range(args.runs):
-                engine._cache.pop(key, None)
-
-                def resolve():
-                    return engine._cached(key, lambda: engine._connection.sql(selected_sql, params=params).pl())
-
-                frame, elapsed = timed(resolve)
-                cold.append(elapsed)
-                cached, elapsed = timed(resolve)
-                warm.append(elapsed)
-                assert frame.equals(cached)
-                def build():
-                    return (sampled_figure(plot, frame) if args.configuration == 'candidate'
-                            else plot.figure_from_data(frame))
-
-                figure, figure_time = timed(build)
-                payload, json_time = timed(figure.to_json)
-                timings.append((figure_time, json_time))
-            rss = peak_bytes()
-            plans = {name: profile(engine._connection, query, params) for name, query in by_config.items()}
-            full = engine._connection.sql(sql, params=params).pl()
-            sample_frame = engine._connection.sql(sample, params=params).pl()
-            expected_rows = full.sort(columns)
-            assert expected_rows.equals(plot.data(engine, filters=filters).sort(columns))
-            assert sample_frame.equals(engine._connection.sql(sample, params=params).pl())
-            assert sample_frame.join(full, on=list(columns), how='anti', nulls_equal=True).is_empty()
-            assert len(sample_frame) == min(len(full), 20_000)
-            if args.configuration == 'candidate':
-                from duckndash.reports import snapshot
-                from duckndash.views import ViewResults
-
-                view = ViewResults(engine)
-                from contextlib import ExitStack
-                with ExitStack() as stack:
-                    install_sampled_demand(stack)
-                    stack.enter_context(patch.object(engine, 'rows',
-                        side_effect=AssertionError('full rows requested by chart')))
-                    prepared = view.prepare(plot, filters)
-                    on_screen = plot.figure_from_results(*prepared).to_json()
-                    exported = snapshot('Sample', (plot,), (plot.name,), engine, filters, view_results=view)
-                    assert json.loads(exported.sections[0].content) == json.loads(on_screen) == json.loads(payload)
-                table = d.DataTable.from_plot('Uncapped rows', plot)
-                assert expected_rows.equals(table.data(engine, filters=filters).sort(columns))
-            if args.html:
-                Path(args.html).write_text(figure.to_html(include_plotlyjs=True))
-    return dict(cold_seconds=median(cold), cached_seconds=median(warm),
-                figure_seconds=median(row[0] for row in timings),
-                json_seconds=median(row[1] for row in timings), chart_bytes=len(payload.encode()),
-                rows=len(frame), full_rows=len(full), measurement_peak_rss_bytes=rss, profiles=plans,
-                parity='full standalone data and filtered sample membership, alignment and repeatability checked')
+            plans = {label: profile(engine._connection, *engine._rows_sql(columns, filters, (), (plot.x,), config))
+                     for label, config in (('baseline', None), ('candidate', (CAP, SEED)))}
+        rows = len(full)
+        if cap is not None:
+            sample = prepared[0].head(cap)
+            assert prepared[0].height == min(rows, cap + 1)
+            assert sample.join(full, on=list(columns), how='anti', nulls_equal=True).is_empty()
+            engine._cache.clear()
+            assert prepared[0].equals(ViewResults(engine).prepare(plot, filters)[0])
+            rows = len(sample)
+        if args.html:
+            Path(args.html).write_text(figure.to_html(include_plotlyjs=True))
+    return dict(cold_seconds=median(cold), cached_seconds=median(warm), figure_seconds=median(figure_times),
+                json_seconds=median(json_times), chart_bytes=len(payload.encode()), rows=rows, full_rows=len(full),
+                measurement_peak_rss_bytes=rss, profiles=plans,
+                parity='filtered membership, repeatability, parsed export and full-resolution table checked')
 
 
 def temporal_fixture(folder, ordered, *, files=1, precision="TIMESTAMP"):

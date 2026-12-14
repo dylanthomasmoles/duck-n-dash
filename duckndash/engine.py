@@ -1300,7 +1300,7 @@ class DuckDBEngine(PopulationStages):
             return {"sql": sql, "parameters": params, "plan": plan}
 
     @population_query
-    def rows(self, columns, *, filters=(), order_by=(), non_null=()):
+    def rows(self, columns, *, filters=(), order_by=(), non_null=(), _sample=None):
         """Project selected individual rows after stages; preserve duplicates/null y."""
         if any(f.scope is not None for f in filters):
             raise ValueError('Row queries do not support scoped predicates')
@@ -1311,16 +1311,26 @@ class DuckDBEngine(PopulationStages):
             raise ValueError('Row queries require unique projected columns')
         for column in columns + order_by + non_null:
             self._column(column)
-        key = ('rows', columns, repr(filters), order_by, non_null)
+        key = ('rows', columns, repr(filters), order_by, non_null, _sample)
         def compute():
-            where, params = self._where(filters)
-            for column in non_null:
-                where += f' AND {quote(column)} IS NOT NULL'
-            sql = f'SELECT {", ".join(quote(c) for c in columns)} FROM {self._report_source} WHERE {where}'
-            if order_by:
-                sql += ' ORDER BY ' + ', '.join(quote(c) for c in order_by)
+            sql, params = self._rows_sql(columns, filters, order_by, non_null, _sample)
             return self._connection.sql(sql, params=params).pl()
         return self._cached(key, compute)
+
+    def _rows_sql(self, columns, filters, order_by, non_null, sample):
+        where, params = self._where(filters)
+        for column in non_null:
+            where += f' AND {quote(column)} IS NOT NULL'
+        projection = ', '.join(map(quote, columns))
+        sql = f'SELECT {projection} FROM {self._report_source} WHERE {where}'
+        if sample is not None:
+            cap, seed = sample
+            # One lookahead row distinguishes a capped chart from an exact fit.
+            sql += f' ORDER BY hash(?, {projection}), {projection} LIMIT ?'
+            params.extend((seed, min(cap + 1, 2**63 - 1)))
+        elif order_by:
+            sql += ' ORDER BY ' + ', '.join(map(quote, order_by))
+        return sql, params
 
     @population_query
     def roc(self, actual, prediction, *, weight=None, filters=()):

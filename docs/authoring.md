@@ -353,13 +353,17 @@ then render the app and exercise Apply/Clear and display selection. For rank, ch
 ties and cross-month independence, and verify that changing the scoped competitor
 does not redefine ranks. For model metrics, compare non-null binary pairs.
 
-For a row-level residual view use `dnd.ScatterPlot("Residuals", x="prediction_gbm",
-y="residual")` as in demand_dashboard.py. For an ordered row curve use
+For a row-level residual view with a bounded chart, use
+`dnd.ScatterPlot("Residuals", x="prediction_gbm", y="residual", max_rows=20_000)`.
+The cap samples filtered observations in DuckDB, with one shared sample for
+all y series. A chart and its offline export indicate when rows were omitted.
+The default `max_rows=None` shows every eligible observation. `data()` and
+`DataTable.from_plot(...)` retain the full rows even when the chart is capped.
+For an ordered row curve use
 `dnd.LinePlot("Curve", x="prediction_gbm", y="residual", order_by="quote_id")`.
 These preserve duplicate observations, omit null x and retain null y gaps. They
 do not aggregate by x; use XYPlot/TimeSeriesPlot for aggregation. Both support
-group_by and hover_columns; only required columns reach the browser. Every selected
-row still reaches the browser, so choose filters deliberately. Native histograms
+group_by and hover_columns. Line plots display every eligible row. Native histograms
 remain aggregate-only even when fed a derived column. See the public-extension
 section of the usage guide for a complete dataclass extension example.
 

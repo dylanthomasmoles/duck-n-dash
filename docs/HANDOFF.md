@@ -1,5 +1,52 @@
 # DuckNDash — project handoff
 
+## Opt-in scatter cap
+
+`ScatterPlot(max_rows=20_000)` caps the chart's filtered observations.
+DuckDB drops null x values, then ranks the projected rows using seed 42
+and the projected values as tie-breakers. Each observation keeps its y,
+group and hover values together. Duplicate observations remain eligible.
+The resolver requests at most the cap plus one lookahead row to tell
+whether to add the sample label, without preparing the full frame for
+the chart. `data()`, plot-backed tables, uncapped scatters and ordered
+lines retain full resolution. Demand retains the uncapped default.
+
+The capped chart used one bounded Parquet materialization on cold load.
+Cached chart requests and same-rerun export added zero scans. Parsed
+dashboard and report figures matched both independently and inside a
+subplot group. Tests cover empty, below-cap, exact-cap and over-cap
+populations, repeatability, membership, duplicates and trace alignment.
+
+| Demand scatter | Default, full → capped | Silver, full → capped |
+| --- | ---: | ---: |
+| Observations | 191,949 → 20,000 | 63,983 → 20,000 |
+| Plotly payload | 5.20 → 0.55 MB (89.5% smaller) | 1.73 → 0.55 MB (68.5% smaller) |
+| Cold server preparation | 2.39 → 7.25 ms | 2.35 → 4.42 ms |
+| Cached server preparation | 0.10 → 0.13 ms | 0.10 → 0.12 ms |
+| Headless Chrome render | 3,486 → 386 ms | 1,321 → 405 ms |
+| Headless Chrome zoom | 1,437 → 142 ms | 474 → 146 ms |
+| Fresh-process scatter peak RSS | 284 → 216 MB | 212 → 204 MB |
+
+The table uses five latency samples per configuration. Each server
+configuration ran in a fresh process, and browser measurements ran
+separately. Every capped Chrome render was faster than every corresponding
+full-resolution run. Both plans read the same four selected Parquet row
+groups for each filter.
+
+Whole-dashboard medians on initial load, first Silver Apply, return to
+the cached default and export were 420 → 409, 187 → 180, 187 → 160 and
+492 → 426 ms. Total chart payload on default load was 23.87 → 19.22 MB.
+Fresh-process dashboard peak RSS was 1.526 → 1.512 GB in this run. The
+previous prototype run showed a small increase, so the dashboard memory
+results do not establish a consistent reduction. All **298 tests** passed.
+
+Reproduce with `PYTHONPATH=. .venv/bin/python scripts/benchmark_performance_experiments.py scatter --configuration baseline --runs 5`,
+then select `candidate` and repeat both with `--filtered` for Silver.
+Use `--html` to generate a browser fixture and the script's `browser`
+command to measure it. Run `scripts/benchmark_dashboard.py demand --runs 5`
+with and without `--scatter-cap` for whole-dashboard measurements.
+The separate ordered `TIMESTAMP_NS` experiment follows scatter sign-off.
+
 ## Performance optimisations
 
 Implemented section 1 of the [performance plan](performance-optimisation-plan.md)

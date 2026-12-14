@@ -228,7 +228,7 @@ class ViewResults:
         if key not in self.prepared:
             requests = display.data_requests(chart=chart, **options)
             self._plan(((requests, filters),))
-            if chart:
+            if chart and not display.chart_uses_own_primary:
                 frame, primary, _ = self.prepare(display, filters, chart=False, **options)
                 results = self._presentation_results(requests, primary, frame, filters)
             else:

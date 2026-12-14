@@ -23,7 +23,7 @@ from duckndash import Dataset, DuckDBEngine
 import duckndash as d
 from duckndash.plots.base import BasePlot
 from duckndash.views import ViewResults
-from scripts.benchmark_performance_experiments import install_sampled_demand, temporal_fixture
+from scripts.benchmark_performance_experiments import temporal_fixture
 from streamlit.testing.v1 import AppTest
 
 
@@ -84,10 +84,10 @@ def main():
     parser.add_argument("dashboard", choices=("trading", "demand", "many-files", "toggles"))
     parser.add_argument("--runs", type=int, default=5)
     parser.add_argument("--inspect-plans", action="store_true", help="Count planned scan operators separately from latency runs")
-    parser.add_argument("--scatter-cap-prototype", action="store_true",
-                        help="Use the private 20,000-row Demand scatter experiment")
+    parser.add_argument("--scatter-cap", action="store_true",
+                        help="Use max_rows=20,000 on the Demand scatter")
     args = parser.parse_args()
-    if args.scatter_cap_prototype and args.dashboard != "demand":
+    if args.scatter_cap and args.dashboard != "demand":
         parser.error("the scatter cap prototype only applies to Demand")
     if args.runs < 1:
         parser.error("--runs must be positive")
@@ -165,9 +165,11 @@ def main():
                 tracked.append((cls, "figure_from_results", "figure"))
         for cls, method, label in tracked:
             stack.enter_context(patch.object(cls, method, track(getattr(cls, method), label)))
-        if args.scatter_cap_prototype:
-            install_sampled_demand(stack)
         script = None
+        if args.scatter_cap:
+            script = """from demand_dashboard import main
+main(scatter_max_rows=20_000)
+"""
         fixture = {"name": args.dashboard}
         if args.dashboard in ("many-files", "toggles"):
             tmp = stack.enter_context(TemporaryDirectory())
@@ -187,7 +189,7 @@ d.Dashboard('Fixture', d.Dataset({path!r}),
         for _ in range(args.runs):
             app = (AppTest.from_string(script, default_timeout=120) if script
                    else AppTest.from_file(f"../{args.dashboard}_dashboard.py", default_timeout=120))
-            if script:
+            if args.dashboard in ("many-files", "toggles"):
                 app.session_state["Fixture:plots"] = ["Series", "Daily"]
             samples["first_render"].append(measure(app, app.run))
             if args.dashboard == "trading":
@@ -211,7 +213,7 @@ d.Dashboard('Fixture', d.Dataset({path!r}),
                 app.sidebar.selectbox(key=control.key).select(None)
             samples["apply_previous"].append(measure(
                 app, lambda: app.sidebar.button(key=apply_button.key).click().run()))
-            if script:
+            if args.dashboard in ("many-files", "toggles"):
                 displays = app.sidebar.multiselect(key="Fixture:plots")
                 displays.set_value(["Series", "Daily", "Rolling"])
                 samples["first_rolling"].append(measure(app, displays.run))
@@ -229,7 +231,7 @@ d.Dashboard('Fixture', d.Dataset({path!r}),
         "peak_rss_bytes": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * (1 if sys.platform == "darwin" else 1024),
         "samples_per_phase": args.runs,
         "plan_inspection": args.inspect_plans,
-        "scatter_cap_prototype": args.scatter_cap_prototype,
+        "scatter_cap": args.scatter_cap,
         "versions": {"python": platform.python_version(), "duckdb": duckdb.__version__,
                      "polars": polars.__version__, "plotly": plotly.__version__,
                      "streamlit": streamlit.__version__},
