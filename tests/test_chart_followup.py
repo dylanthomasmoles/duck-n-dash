@@ -16,7 +16,7 @@ from test_observed_periods import scans
 
 METRICS = (d.Metric('quotes', 'SUM(q)'), d.Metric('sales', 'SUM(s)', scope='selected'),
            d.DerivedMetric('conversion', 'sales / NULLIF(quotes, 0)'))
-PERIODS = {date(2026, 1, 10): 'Later', date(2026, 1, 3): 'Launch'}
+PERIODS = {'Later': date(2026, 1, 10), 'Launch': date(2026, 1, 3)}
 
 
 class ChartFollowupTests(unittest.TestCase):
@@ -47,16 +47,59 @@ class ChartFollowupTests(unittest.TestCase):
                     self.assertEqual(reference.textposition, 'top right')
                     self.assertEqual(badge.line.width, 0)
                     self.assertIn('Q', badge.path)
-                    self.assertEqual(badge.xanchor, reference.x[-1])
+                    self.assertEqual(badge.xanchor, reference.x[0])
                     self.assertEqual((badge.xsizemode, badge.ysizemode), ('pixel', 'pixel'))
                     self.assertEqual(badge.layer, 'between')
                     self.assertFalse(badge.showlegend)
                     self.assertEqual(reference.textfont.color, theme.text)
-                    self.assertIn('0.85', badge.fillcolor)
+                    self.assertIn('0.40', badge.fillcolor)
             report = snapshot('Offline', (view,), ('Trend',), engine)
             payload = json.loads(report.sections[0].content)
             self.assertEqual(payload['layout']['shapes'][-1]['type'], 'path')
             self.assertIn("format:'svg'", to_html(report))
+
+    def test_reference_traces_do_not_change_primary_legend_visibility(self):
+        cases = (({}, False),
+                 ({'group_by': 'channel'}, None),
+                 ({'style': d.PlotStyle(legend=d.LegendStyle('top'))}, True),
+                 ({'group_by': 'channel', 'style': d.PlotStyle(legend=d.LegendStyle(False))}, False))
+        with d.DuckDBEngine(self.dataset, METRICS) as engine:
+            for options, expected in cases:
+                with self.subTest(options=options):
+                    plot = d.TimeSeriesPlot('Trend', 'day', 'quotes', **options)
+                    plain = plot.figure(engine)
+                    plot.average_lines = 'mean'
+                    labelled = plot.figure(engine)
+                    self.assertIs(plain.layout.showlegend, expected)
+                    self.assertIs(labelled.layout.showlegend, expected)
+                    self.assertEqual([t.showlegend for t in plain.data],
+                                     [t.showlegend for t in labelled.data if t.meta['role'] != 'reference'])
+                    self.assertTrue(all(t.showlegend is False for t in labelled.data
+                                        if t.meta['role'] == 'reference'))
+
+    def test_reference_labels_and_cards_follow_left_endpoints(self):
+        with d.DuckDBEngine(self.dataset, METRICS) as engine:
+            for options, starts in (
+                ({}, ('2026-01-01',)),
+                ({'reference_periods': PERIODS}, ('2026-01-01', '2026-01-03', '2026-01-10')),
+                ({'start': date(2026, 1, 2), 'end': date(2026, 1, 4)}, ('2026-01-02',)),
+            ):
+                with self.subTest(options=options):
+                    plot = d.TimeSeriesPlot('Trend', 'day', 'quotes', average_lines=True, **options)
+                    figure = plot.figure(engine)
+                    refs = [trace for trace in figure.data if trace.meta['role'] == 'reference']
+                    self.assertEqual(tuple(str(trace.x[0])[:10] for trace in refs), starts)
+                    for reference, badge in zip(refs, figure.layout.shapes, strict=True):
+                        self.assertTrue(reference.text[0])
+                        self.assertEqual(reference.textposition, 'top right')
+                        self.assertEqual((badge.xanchor, badge.yanchor), (reference.x[0], reference.y[0]))
+
+    def test_reference_period_mapping_validates_legacy_and_duplicate_dates(self):
+        with self.assertRaisesRegex(TypeError, r'"Pricing launch": date'):
+            d.TimeSeriesPlot('Trend', 'day', 'quotes', reference_periods={date(2026, 1, 3): 'Launch'})
+        with self.assertRaisesRegex(ValueError, 'duplicate start dates'):
+            d.TimeSeriesPlot('Trend', 'day', 'quotes', reference_periods={
+                'Launch': date(2026, 1, 3), 'Duplicate': date(2026, 1, 3)})
 
     def test_subplots_share_group_identity_and_query_plan(self):
         first = d.TimeSeriesPlot('First', 'day', 'quotes', group_by=('channel',),
@@ -355,10 +398,10 @@ d.Dashboard('Panels', d.Dataset({str(self.path)!r}), (d.Metric('quotes','SUM(q)'
     def test_period_mean_and_overall_distinct_with_no_mean_source_scans(self):
         intervals = lambda chart: [t for t in chart.data if t.meta.get('role') == 'reference']
         mean = d.TimeSeriesPlot('Mean', 'day', 'conversion', average_lines='mean', reference_periods=PERIODS)
-        overall = d.TimeSeriesPlot('Overall', 'day', 'conversion', average_lines='overall',
+        overall = d.TimeSeriesPlot('Overall', 'day', 'conversion', average_lines='period',
                                    reference_periods=PERIODS)
         with_empty = d.TimeSeriesPlot('Empty interval', 'day', 'conversion', average_lines='mean',
-                                    reference_periods={**PERIODS, date(2026, 1, 6): 'Quiet'})
+                                    reference_periods={**PERIODS, 'Quiet': date(2026, 1, 6)})
         warm = d.QuerySpec(('quotes', 'sales', 'conversion'), x='day', grain='daily')
         with d.DuckDBEngine(self.dataset, METRICS) as engine:
             expected_data = mean.data(engine)
@@ -392,12 +435,12 @@ d.Dashboard('Panels', d.Dataset({str(self.path)!r}), (d.Metric('quotes','SUM(q)'
         period = d.TimeSeriesPlot('Scoped', 'day', 'sales', group_by='channel',
             filters=(d.Predicate('channel', 'eq', 'B', scope='selected'),
                      d.Predicate('day', 'range', (date(2026, 1, 2), date(2026, 1, 11)))),
-            average_lines='overall', reference_periods={date(2026, 1, 3): 'Live', date(2026, 1, 5): 'Quiet',
-                                                         date(2026, 1, 10): 'Late'})
+            average_lines='period', reference_periods={'Live': date(2026, 1, 3), 'Quiet': date(2026, 1, 5),
+                                                         'Late': date(2026, 1, 10)})
         with d.DuckDBEngine(self.dataset, METRICS) as engine:
             traces = [t for t in period.figure(engine).data if t.meta['role'] == 'reference']
         self.assertEqual([(t.meta['group']['channel'], t.meta['reference_period'], t.y[0]) for t in traces],
-                         [('B', 'Live', 2), ('B', 'Late', 4)])
+                         [('B', 'Live', 1), ('B', 'Late', 4)])
 
     def test_fixed_bar_angles_apply_to_every_value_label_in_export(self):
         with d.DuckDBEngine(self.dataset, METRICS) as engine:

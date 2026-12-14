@@ -1,5 +1,45 @@
 # DuckNDash — project handoff
 
+## Average line presentation
+
+Time-series legends use the primary traces. A single primary series stays
+legend-free by default, and explicit legend settings and subplot legends
+remain available. Legend toggles control the reference traces and their
+rounded, translucent cards. Reference values and cards follow the left
+endpoint after segment and viewport clipping, facing into the visible area.
+
+`reference_periods` now maps a label to a start date, for example
+`{"Pricing launch": date(2026, 4, 1)}`. The display sorts the starts and
+passes the same boundary pairs to the engine. Duplicate starts and the old
+date-keyed spelling raise errors. Regression checks retain the reference
+values, zero Parquet scans for compatible cached segment means, and the
+existing source-backed scans for segment ratios.
+
+Headless Chrome verified badge geometry, contrasting translucent fills,
+the single-series legend default and linked subplot toggles in the light
+and dark dashboard and in both exported HTML themes. All **312 tests** passed.
+
+## Average line modes
+
+`average_lines=True` now means `"period"`. Both modes use the same
+source-period mean for base metrics. Rolling references resolve the mode
+from their unwindowed source and use its reference grain for means.
+With `"period"`, a `DerivedMetric` is evaluated over the full reporting
+period or segment.
+Use `"mean"` for an additive derived metric when the intended line is a
+daily average. The former `"overall"` spelling gives a migration error.
+The starter now declares planned income per quote as a derived metric.
+
+The regression fixture returned 3 policies per day in both modes and
+£350 per policy as a mean of the defined daily ratios versus £400 per
+policy as a ratio of totals, for both the derived and rolling plots.
+Grouped and segmented references matched
+across the dashboard, standalone plots and export. For two compatible
+base-metric panels, first load and Apply each used one shared Parquet
+materialization and one Arrow reference calculation. Switching modes
+and returning to the cached selection added zero materializations.
+All **309 tests** and the million-row benchmark passed.
+
 ## Exact bootstrap weight generation
 
 The bootstrap now draws one Dirichlet weight vector per draw using the
@@ -316,7 +356,7 @@ results.
   use the same identity, color and toggle as their reference lines and
   badges. Generated palette colors are aligned across panels. Callback
   colors outside the generated palette retain their authored values.
-- TimeSeriesPlot accepts date-keyed `reference_periods`. Boundaries start
+- TimeSeriesPlot accepts label-keyed `reference_periods`. Boundaries start
   their periods, and the surrounding intervals remain included.
   `average_lines` continues to choose the calculation. Aligned means use
   matching cached period values where possible. Overall ratios use

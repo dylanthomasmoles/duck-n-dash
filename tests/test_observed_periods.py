@@ -89,7 +89,7 @@ class ObservedPeriodsTests(unittest.TestCase):
                 assert_frame_equal(warm.time_series_averages(fallback, modes='mean'),
                                    cold.time_series_averages(fallback, modes='mean'))
                 self.assertGreaterEqual(sum(source for source, _ in seen), 2)
-                mixed = {'quotes': 'mean', 'conversion': 'overall'}
+                mixed = {'quotes': 'mean', 'conversion': 'period'}
                 assert_frame_equal(warm.time_series_averages(requested, modes=mixed),
                                    cold.time_series_averages(requested, modes=mixed))
             nulls = warm.query(replace(effective, metrics=('no_sales',)))

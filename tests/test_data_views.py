@@ -93,7 +93,7 @@ weekly = d.DataView("weekly", d.QuerySpec(("quotes", "conversion"),
 same_query = d.DataView("same query", weekly.query)
 bars = tuple(d.BarPlot.from_view(f"Bar {{i}}", weekly, y="conversion",
                                max_categories=None if i == 0 else 1) for i in range(6))
-line = d.TimeSeriesPlot.from_view("Trend", weekly, y="conversion", average_lines="overall",
+line = d.TimeSeriesPlot.from_view("Trend", weekly, y="conversion", average_lines="period",
                                  annotations=d.DateAnnotation("2026-01-12", "Launch"))
 d.Dashboard("Views", d.Dataset({str(path)!r}, post_filter_columns=(d.Column("extra", "sold + 1"),)),
             metrics,
@@ -238,7 +238,7 @@ d.Dashboard('Mixed', d.Dataset({str(path)!r}), metrics,
                    d.RollingMetric("quotes", d.CalendarWindow("weeks", 2), name="rolling"))
         local = (d.Predicate("channel", "eq", "A", scope="sales"),)
         original = d.TimeSeriesPlot("Original", "day", ("rolling", "sales"), grain="weekly",
-                                    filters=local, average_lines={"rolling": "mean", "sales": "overall"})
+                                    filters=local, average_lines={"rolling": "mean", "sales": "period"})
         zoomed = replace(original, name="Zoomed", start=date(2026, 1, 8), end=date(2026, 1, 15))
         with d.DuckDBEngine.from_frame(facts, metrics) as engine:
             resolved = ViewResults(engine)
@@ -249,12 +249,12 @@ d.Dashboard('Mixed', d.Dataset({str(path)!r}), metrics,
                 self.assertEqual(query.call_count, 1)
                 self.assertEqual(full.data[:2], zoom.data[:2])
                 self.assertEqual(list(zoom.data[0].y), [2, 2, 1.5])
-                for full_reference, zoom_reference, value in zip(full.data[2:], zoom.data[2:], (5 / 3, 2)):
+                for full_reference, zoom_reference, value in zip(full.data[2:], zoom.data[2:], (5 / 3, 2 / 3)):
                     self.assertEqual(set(full_reference.y), {value})
                     self.assertEqual(set(zoom_reference.y), {value})
-                    self.assertTrue(zoom_reference.text[-1])
-                    self.assertEqual(zoom_reference.x[-1], zoom.layout.xaxis.range[-1])
-                    self.assertNotEqual(full_reference.x[-1], zoom_reference.x[-1])
+                    self.assertTrue(zoom_reference.text[0])
+                    self.assertEqual(zoom_reference.x[0], zoom.layout.xaxis.range[0])
+                    self.assertNotEqual(full_reference.x[0], zoom_reference.x[0])
                 self.assertEqual(zoom.layout.xaxis.range[0][:10], "2026-01-08")
                 self.assertEqual(zoom.layout.xaxis.range[1][:10], "2026-01-15")
 

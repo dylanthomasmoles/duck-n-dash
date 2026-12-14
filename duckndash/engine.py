@@ -906,11 +906,11 @@ class DuckDBEngine(PopulationStages):
         return sql, params
 
     @population_query
-    def time_series_averages(self, spec, modes='overall'):
+    def time_series_averages(self, spec, modes='period'):
         """Mean source-period or overall reporting-population references per group."""
         from .models import reference_modes
         from functools import reduce
-        selected = reference_modes(modes, spec.metrics)
+        selected = reference_modes(modes, spec.metrics, self.metrics)
         if not selected:
             import polars as pl
             return (self._connection.sql(f'SELECT {", ".join(self._column(g) for g in spec.group_by)} '
@@ -918,11 +918,11 @@ class DuckDBEngine(PopulationStages):
         if self.dataset.post_filter_columns and any(self._has_rolling(n) for n in selected):
             self._compile(replace(spec, metrics=tuple(selected)))  # Preserve rolling-input restrictions.
         frames = []
-        for mode in ('overall', 'mean'):
+        for mode in ('period', 'mean'):
             names = tuple(n for n in selected if selected[n] == mode)
             if names:
                 subset = replace(spec, metrics=names)
-                frames.append(self._overall_references(subset) if mode == 'overall' else self._mean_references(subset))
+                frames.append(self._overall_references(subset) if mode == 'period' else self._mean_references(subset))
         if spec.group_by:
             frame = reduce(lambda a,b: a.join(b, on=list(spec.group_by), how='full', coalesce=True, nulls_equal=True), frames)
             frame = frame.sort(list(spec.group_by), nulls_last=True)
@@ -1185,7 +1185,7 @@ class DuckDBEngine(PopulationStages):
         import polars as pl
         from .models import reference_modes
 
-        selected = reference_modes(modes, spec.metrics)
+        selected = reference_modes(modes, spec.metrics, self.metrics)
         dates = tuple(boundary for boundary, _ in boundaries)
         validate_reference_boundaries(dates, spec.grain)
         for name, mode in selected.items():
@@ -1232,7 +1232,7 @@ class DuckDBEngine(PopulationStages):
                         end_bound = end
                 bounded = replace(spec, start=start_bound, end=end_bound)
                 frames = []
-                for mode in ('mean', 'overall'):
+                for mode in ('mean', 'period'):
                     names = tuple(name for name, choice in selected.items() if choice == mode)
                     if not names:
                         continue

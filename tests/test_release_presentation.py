@@ -40,7 +40,7 @@ class ReleasePresentationTests(unittest.TestCase):
     def test_theme_aware_labels_clip_to_viewport_and_keep_legend_links(self):
         plot = d.TimeSeriesPlot('Events', 'ts', ('total', 'population'),
                                 start=date(2026, 1, 2), end=date(2026, 1, 3),
-                                average_lines={'total': 'mean', 'population': 'overall'},
+                                average_lines={'total': 'mean', 'population': 'period'},
                                 annotations=(d.DateAnnotation('2026-01-01', 'Outside'),
                                              d.DateAnnotation('2026-01-02', 'Top'),
                                              d.DatetimeAnnotation('2026-01-03T00:00:00', 'Bottom',
@@ -58,7 +58,7 @@ class ReleasePresentationTests(unittest.TestCase):
                         self.assertEqual(series.legendgroup, reference.legendgroup)
                         self.assertEqual(reference.line.dash, 'dot')
                         self.assertEqual(reference.textfont.color, theme.text)
-                        self.assertTrue(reference.text[-1])
+                        self.assertTrue(reference.text[0])
                     self.assertEqual(chart.layout.legend.groupclick, 'togglegroup')
 
     def test_inside_bar_labels_leave_angle_to_plotly_and_preserve_readability(self):

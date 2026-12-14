@@ -148,15 +148,17 @@ d.Dashboard('Manifest', d.Dataset({self.dataset.paths!r}), (d.Metric('volume','S
 
         start, end = date(2026, 1, 1), date(2026, 1, 2)
         bounded = replace(SPEC, start=start, end=end)
+        totals = replace(bounded, metrics=('doubled',))
         empty = replace(bounded, filters=(d.Predicate('value', 'eq', -1),))
-        with d.DuckDBEngine(self.dataset, (METRIC,)) as engine, patch.object(
+        with d.DuckDBEngine(self.dataset, (METRIC, d.DerivedMetric('doubled', '2 * volume'))) as engine, patch.object(
                 duckdb.DuckDBPyConnection, 'sql', record):
             expected = (time_bound_ns(start), time_bound_ns(end, upper=True))
             self.assertEqual(engine.time_series_bounds(bounded), expected)
             self.assertEqual(engine.time_series_bounds(
                 replace(SPEC, filters=(d.Predicate('day', 'range', (start, end)),))), expected)
             self.assertEqual(engine.time_series_bounds(empty), expected)
-            self.assertEqual(engine.time_series_averages(bounded)['volume'].to_list(), [8])
+            self.assertEqual(engine.time_series_averages(bounded)['volume'].to_list(), [4])
+            self.assertEqual(engine.time_series_averages(totals)['doubled'].to_list(), [16])
             self.assertEqual(engine.time_series_averages(empty)['volume'].to_list(), [None])
             self.assertEqual(calls, [])
             self.assertEqual(engine.time_series_bounds(replace(bounded, end=None)), expected)

@@ -206,7 +206,7 @@ def main():
             assert traffic.height == 120
             assert traffic['requests'].sum() == args.rows
             reference = engine.time_series_averages(traffic_query)
-            assert reference['requests'][0] == args.rows
+            assert isclose(reference['requests'][0], args.rows / 120)
             assert isclose(reference['failure_rate'][0], ((args.rows+4)//5)/args.rows, rel_tol=1e-10)
             last = time_bound_ns(traffic_query.end, upper=True)
             def failure_window_mean(endpoint):
@@ -225,7 +225,7 @@ def main():
             start = perf_counter()
             assert_frame_equal(engine.query(traffic_query), traffic)
             minute_query = replace(traffic_query, grain='minute')
-            assert_frame_equal(engine.time_series_averages(minute_query), reference)
+            assert_frame_equal(engine.time_series_averages(minute_query,modes={'failure_rate':'period'}), reference.select('failure_rate'))
             intraday = dict(source_rows=args.rows, display_points=traffic.height,
                             query_seconds=round(intraday_seconds,6), cached_seconds=round(perf_counter()-start,6))
 
@@ -240,7 +240,7 @@ def main():
             axis_buckets = int((extended.end - extended.start).total_seconds()) + 1
             active=engine._connection.sql("SELECT date_diff('second',min(ts),max(ts))+1 FROM prepared").fetchall()[0][0]
             source_failures=engine._connection.sql('SELECT SUM(failures) FROM prepared').fetchall()[0][0]
-            means=engine.time_series_averages(extended,modes={'requests':'mean','failures_5s':'mean','failure_rate':'overall'})
+            means=engine.time_series_averages(extended,modes={'requests':'mean','failures_5s':'mean','failure_rate':'period'})
             assert isclose(means['requests'][0],args.rows/active,rel_tol=1e-10)
             assert isclose(means['failures_5s'][0],source_failures/active,rel_tol=1e-10)
             engine.set_metrics(tuple(replace(m,fill='all') if m.name in ('requests','failures_5s') else m for m in traffic_metrics))

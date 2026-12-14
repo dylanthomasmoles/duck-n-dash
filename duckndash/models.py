@@ -406,24 +406,37 @@ def validate_reference_boundaries(boundaries, grain):
             raise ValueError(f"Reference period {boundary} must align to {grain} grain")
 
 
-def reference_modes(value, names):
-    """Normalize the public average_lines/modes contract without guessing SQL semantics."""
+def reference_modes(value, names, metrics=None):
+    """Validate public modes and resolve effective calculations when a registry is available."""
     from collections.abc import Mapping
     if value is False:
         return {}
     if value is True:
-        value = 'overall'
+        value = 'period'
     if isinstance(value, str):
-        if value not in ('mean', 'overall'):
-            raise ValueError('Reference mode must be mean or overall')
-        return dict.fromkeys(names, value)
+        value = dict.fromkeys(names, value)
     if not isinstance(value, Mapping):
-        raise ValueError('average_lines must be False, True, mean, overall, or a metric-to-mode mapping')
+        raise ValueError('average_lines must be False, True, mean, period, or a metric-to-mode mapping')
     if set(value).difference(names):
         raise ValueError(f'Unknown reference metrics: {set(value).difference(names)}')
-    if any(mode not in ('mean', 'overall') for mode in value.values()):
-        raise ValueError('Reference mode must be mean or overall')
-    return {name: value[name] for name in names if name in value}
+    if any(mode == 'overall' for mode in value.values()):
+        raise ValueError("Reference mode 'overall' was removed. Use 'period' for a whole-period derived metric "
+                         "or 'mean' for an average of source periods.")
+    if any(mode not in ('mean', 'period') for mode in value.values()):
+        raise ValueError('Reference mode must be mean or period')
+    selected = {}
+    for name in names:
+        if name not in value:
+            continue
+        mode = value[name]
+        if metrics is not None:
+            source = metrics[name]
+            if isinstance(source, RollingMetric):
+                source = metrics[source.metric]
+            if not isinstance(source, DerivedMetric):
+                mode = 'mean'
+        selected[name] = mode
+    return selected
 
 
 @dataclass(frozen=True)

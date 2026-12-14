@@ -66,8 +66,8 @@ layout.
 
 ## 3. Reference periods independent of annotations
 
-Add an opt-in date-keyed mapping to TimeSeriesPlot. Map each boundary to a
-label for the period beginning at that boundary. Keep `average_lines` for
+Add an opt-in label-keyed mapping to TimeSeriesPlot. Map each period label
+to its start date. Keep `average_lines` for
 the calculation mode.
 
 ```python
@@ -77,8 +77,8 @@ plot = TimeSeriesPlot(
     y="quotes",
     average_lines="mean",
     reference_periods={
-        date(2026, 4, 1): "Pricing launch",
-        date(2026, 5, 1): "Follow-up",
+        "Pricing launch": date(2026, 4, 1),
+        "Follow-up": date(2026, 5, 1),
     },
 )
 ```

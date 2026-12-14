@@ -31,7 +31,8 @@ def build_dashboard():
         nipq,
         RollingMetric("quotes", DurationWindow(seconds=30, column="event_time"), name="quotes_30s"),
         RollingMetric(nipq, CalendarWindow(periods=rolling_days), name="nipq_rolling"),
-        Metric("planned_nipq", "SUM(planned_income) / NULLIF(SUM(quotes), 0)", "Planned income / quote", ".2f"),
+        Metric("planned", "SUM(planned_income)", "Planned income", ",.0f"),
+        DerivedMetric("planned_nipq", "planned / NULLIF(quotes, 0)", "Planned income / quote", ".2f"),
     )
 
     customer_filters = FilterGroup(name="Customer", filters=(Filter("age", label="Age", widget='numeric_range'),), title='Customer Filters')

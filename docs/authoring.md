@@ -96,7 +96,7 @@ quotes = dnd.TimeSeriesPlot(
                                    position="bottom", vertical=True),
 )
 conversion = dnd.TimeSeriesPlot(
-    "Conversion", x="quote_date", y="conversion", average_lines="overall",
+    "Conversion", x="quote_date", y="conversion", average_lines="period",
     style=dnd.PlotStyle(legend=dnd.LegendStyle("right", max_height=72)),
 )
 trends = dnd.PlotGroup("Trends", (quotes, conversion),
@@ -109,12 +109,20 @@ plots, and the explicit legend on Conversion takes precedence. Overflow uses
 Plotly's legend scrolling. A single-metric grouped time series or XY chart
 uses group names in the legend and identifies the metric in hover text.
 
-Use `"mean"` for the average of period values and `"overall"` for the aggregate
-over the reporting population. A mean conversion reference averages period
-ratios. An overall conversion reference divides total sales by total quotes.
-`average_lines=True` retains overall behavior. A metric-to-mode mapping can
-mix the two modes in one plot. Reference traces share the series legend
+Use `"mean"` for the average of period values. A mean conversion
+reference averages the defined period ratios. `"period"` (or
+`average_lines=True`) uses that same mean for base metrics and evaluates
+derived metrics across the reporting period. A period conversion
+reference divides total sales by total quotes. A metric-to-mode mapping
+can mix the modes in one plot. Reference traces share the series legend
 toggle. Annotations support top or bottom placement and vertical text.
+
+The rule follows the declaration. The starter declares `planned_nipq`
+as a `DerivedMetric` over planned income and quotes, so `"period"` gives
+planned income per quote. A ratio authored as a plain `Metric` uses the
+mean in both modes. For an additive `DerivedMetric` such as
+`gross_sales - refunds`, choose `"mean"` for average daily net sales.
+Replace the old `"overall"` spelling with `"period"` or `"mean"`.
 
 ```python
 accounts = dnd.FilterGroup("Portfolio", dnd.Filter(
@@ -168,10 +176,11 @@ available width among its panels. Move displays with unsupported features
 such as secondary axes or colorbars to a separate group, or turn off
 subplots.
 
-Use `reference_periods={date(2026, 4, 1): "Pricing launch"}` on a
+Use `reference_periods={"Pricing launch": date(2026, 4, 1)}` on a
 TimeSeriesPlot to calculate separate references before and after that date.
 Each date belongs to the period it starts and must align with the chart
-grain and the source grain of any rolling mean reference. Add a date
+grain and the source grain of any rolling mean reference. Start dates
+must be unique. Add a date
 annotation separately for a vertical marker. Changing the viewport leaves
 segment values and table rows unchanged.
 
@@ -386,13 +395,13 @@ even if their windows contain earlier observations; select fill="all" to retain
 those tails. Pre-reporting history still contributes within the span.
 Source replacements apply before rolling AVG; all-NULL windows remain NULL.
 
-Choose average_lines="mean" for source-period volume and "overall" for ratios of
-totals. True means overall; mappings select modes per y metric. Rolling references
-unwrap their source rather than averaging rolling points. Means include all
-non-null final source-period values, including zero/nonzero fills, and depend on
-the source window grain for rolling metrics (display grain for raw metrics). Hover identifies source/mode; labels extend inward at the endpoint
-and follow legend toggles. The trading starter demonstrates both modes while
-preserving the author's seven-week windows and pricing-model grouping.
+The same reference rules apply to fills and rolling metrics. Means include
+all non-null source-period values, including zero fills. Rolling references
+unwrap their source before selecting the calculation. In period mode a
+rolling derived ratio uses the same ratio of totals as its source. In
+mean mode it averages the source values at the reference grain. Hover
+identifies the actual calculation, and labels extend inward at the endpoint
+and follow legend toggles.
 
 Prefer trace metadata to parsing labels: `(trace.meta or {}).get("metric")`
 identifies an aggregated metric, `role` distinguishes reference/exposure/row/etc,
