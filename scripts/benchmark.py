@@ -18,8 +18,8 @@ import duckdb
 from polars.testing import assert_frame_equal
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from duckndash import Dataset, DuckDBEngine, Metric, QuerySpec, RollingMetric, CalendarWindow, Control, BinSpec, HistogramPlot, BoxPlot, HeatmapPlot, DoubleLiftPlot, DurationWindow, DerivedMetric, Column, Predicate, ScatterPlot, metrics as metric_helpers
-from duckndash.models import resolve_controls, time_bound_ns
+from duckndash import Dataset, DuckDBEngine, Metric, QuerySpec, RollingMetric, CalendarWindow, BinSpec, HistogramPlot, BoxPlot, HeatmapPlot, DoubleLiftPlot, DurationWindow, DerivedMetric, Column, Predicate, ScatterPlot, metrics as metric_helpers
+from duckndash.models import time_bound_ns
 
 
 def assert_optional_mean(observed, expected):
@@ -65,11 +65,12 @@ def main():
                 warm = perf_counter() - start
                 return dict(query_seconds=round(cold, 4), cached_seconds=round(warm, 4), result_rows=result.height)
 
-        period = Control('period', 'number', 28)
-        configurable = metrics[:2] + (
-            RollingMetric('quotes', CalendarWindow(periods=period), name='quotes_28d'),
-            RollingMetric('nipq', CalendarWindow(periods=period), name='nipq_28d'),
-        )
+        def configurable(period):
+            return metrics[:2] + (
+                RollingMetric('quotes', CalendarWindow(periods=period), name='quotes_28d'),
+                RollingMetric('nipq', CalendarWindow(periods=period), name='nipq_28d'),
+            )
+
         with DuckDBEngine(dataset, metrics) as engine:
             start = perf_counter()
             fixed_result = engine.query(query)
@@ -93,20 +94,20 @@ def main():
                 CROSS JOIN activity GROUP BY first_week, last_week""",
                 params=[first['segment'], query.start, query.end, first['day'], endpoint, endpoint]).fetchall()[0][0]
             assert_optional_mean(first['quotes_mean'], expected)
-        with DuckDBEngine(dataset, resolve_controls(configurable, {'period': 28})) as engine:
+        with DuckDBEngine(dataset, configurable(28)) as engine:
             start = perf_counter()
             configurable_result = engine.query(query)
             configurable_seconds = perf_counter() - start
             assert_frame_equal(fixed_result, configurable_result, rel_tol=1e-10, abs_tol=1e-10)
             connection = engine._connection
             start = perf_counter()
-            engine.set_metrics(resolve_controls(configurable, {'period': 14}))
+            engine.set_metrics(configurable(14))
             update_seconds = perf_counter() - start
             start = perf_counter()
             engine.query(query)
             changed_seconds = perf_counter() - start
             start = perf_counter()
-            engine.set_metrics(resolve_controls(configurable, {'period': 28}))
+            engine.set_metrics(configurable(28))
             assert_frame_equal(engine.query(query), fixed_result, rel_tol=1e-10, abs_tol=1e-10)
             switch_back_seconds = perf_counter() - start
             assert engine._connection is connection

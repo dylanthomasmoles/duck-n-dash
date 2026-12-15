@@ -189,13 +189,13 @@ Dashboard('Tables', Dataset({str(self.path)!r}), (
     def test_plot_derived_table_applied_controls_without_source_render(self):
         script = f'''
 from duckndash import *
-p = Control('period','number',2)
-g = Control('grain','selectbox','daily',options=('daily','weekly'))
+import streamlit as st
+p = st.number_input('period', value=2, min_value=1, key='period')
+g = st.selectbox('grain', ('daily','weekly'), key='grain')
 q = Metric('quotes','SUM(quotes)',null_value=0)
 source = TimeSeriesPlot('Hidden source', y='smooth', grain=g, x='date')
 Dashboard('Derived table', Dataset({str(self.path)!r}),
  (q,RollingMetric(q,CalendarWindow(periods=p),name='smooth')),
- controls=ControlGroup('settings',(p,g)),
  plots=(DataTable.from_plot('Source data',source),)).render()
 '''
         with patch.object(TimeSeriesPlot, 'render_from_results', side_effect=AssertionError('Source rendered')):
@@ -203,8 +203,7 @@ Dashboard('Derived table', Dataset({str(self.path)!r}),
             self.assertFalse(app.exception)
             self.assertEqual(app.multiselect(key='Derived table:plots').options, ['Source data'])
             app.number_input[0].set_value(3)
-            app.selectbox[0].set_value('weekly')
-            app.button[0].click().run()
+            app.selectbox[0].set_value('weekly').run()
         self.assertFalse(app.exception)
         engine = app.session_state['dashboard:Derived table:engine'][1]
         self.assertEqual(engine.metrics['smooth'].window.periods, 3)

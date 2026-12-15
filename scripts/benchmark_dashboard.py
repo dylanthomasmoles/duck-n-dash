@@ -178,11 +178,11 @@ main(scatter_max_rows=20_000)
             fixture.update(files=files, rows=131_072, ordered=True, row_group_size=2048)
             script = f"""
 import duckndash as d
-mean = d.Control('mean', 'selectbox', False, options=(False, 'mean'))
+import streamlit as st
+mean = st.selectbox('Reference', (False, 'mean'), key='mean')
 d.Dashboard('Fixture', d.Dataset({path!r}),
     (d.Metric('volume', 'SUM(amount)'), d.RollingMetric('volume', d.CalendarWindow('days', 7), name='moving')),
     filters=d.FilterGroup('channel', d.Filter('channel', options=(0, 1, 2, 3))),
-    controls=d.ControlGroup('Reference', mean),
     plots=(d.TimeSeriesPlot('Series','ts','volume',average_lines=mean),
            d.TimeSeriesPlot('Daily','ts','volume'), d.TimeSeriesPlot('Rolling','ts','moving'))).render()
 """
@@ -217,9 +217,8 @@ d.Dashboard('Fixture', d.Dataset({path!r}),
                 displays = app.sidebar.multiselect(key="Fixture:plots")
                 displays.set_value(["Series", "Daily", "Rolling"])
                 samples["first_rolling"].append(measure(app, displays.run))
-                app.selectbox(key="Fixture:control:Reference:mean").select("mean")
-                apply = app.button(key="FormSubmitter:Fixture:control:Reference:form-Apply settings")
-                samples["first_mean_reference"].append(measure(app, lambda: apply.click().run()))
+                mean = app.selectbox(key="mean")
+                samples["first_mean_reference"].append(measure(app, lambda: mean.select("mean").run()))
             generate = next(b for b in app.sidebar.button if b.label == "Generate report")
             samples["export"].append(measure(app, lambda: generate.click().run()))
             title = app.main.title[0].value

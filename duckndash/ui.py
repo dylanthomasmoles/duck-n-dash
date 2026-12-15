@@ -4,7 +4,7 @@ from collections import Counter
 from typing import Callable
 from .base import BaseDisplay
 
-from .models import Predicate, Control, resolve_controls, naive_datetime
+from .models import Predicate, naive_datetime
 from .views import ViewResults, display_filters
 from .plots.style import LegendStyle
 from .theme import legend_defaults
@@ -246,45 +246,6 @@ class FilterGroup:
 
 
 @dataclass
-class ControlGroup:
-    name: str
-    controls: Control | list[Control] | tuple[Control, ...]
-    title: str | None = None
-
-    def __post_init__(self):
-        self.controls = _collection(self.controls, Control, "ControlGroup.controls")
-
-    def render(self, *, key):
-        import streamlit as st
-        state_key = f"{key}:applied"
-        if state_key not in st.session_state:
-            st.session_state[state_key] = {c.name: c.default for c in self.controls}
-        st.subheader(self.title or self.name)
-        with st.form(f"{key}:form"):
-            draft = {}
-            for c in self.controls:
-                label = c.label or c.name.replace("_", " ").title()
-                kwargs = dict(key=f"{key}:{c.name}")
-                if c.widget == "selectbox":
-                    options = list(c.options or ())
-                    value = st.selectbox(label, options, index=options.index(c.default) if c.default in options else None, **kwargs)
-                elif c.widget == "multiselect":
-                    value = st.multiselect(label, list(c.options or ()), default=c.default, **kwargs)
-                elif c.widget == "number":
-                    value = st.number_input(label, value=c.default, **kwargs)
-                elif c.widget == "text":
-                    value = st.text_input(label, value=c.default, **kwargs)
-                elif c.widget == "checkbox":
-                    value = st.checkbox(label, value=c.default, **kwargs)
-                else:
-                    raise ValueError(f"Unknown control widget: {c.widget}")
-                draft[c.name] = value
-            if st.form_submit_button("Apply settings"):
-                st.session_state[state_key] = draft
-        return st.session_state[state_key]
-
-
-@dataclass
 class PlotGroup:
     """An ordered set of plots laid out in full-width Streamlit rows."""
     name: str
@@ -331,26 +292,23 @@ class Markdown:
 
 @dataclass(frozen=True, init=False)
 class Row:
-    """Place displays and Markdown blocks side by side."""
-    items: tuple[BaseDisplay | Markdown, ...]
+    """Place displays, Markdown, and widget callables side by side."""
+    items: tuple[BaseDisplay | Markdown | Callable[[], object], ...]
 
     def __init__(self, *elements, items=None):
-        # Dataclass replacement uses the field name when resolving controls.
         children = elements if items is None else tuple(items)
         if elements and items is not None:
             raise TypeError("Pass Row items either positionally or by keyword")
         if not children:
             raise ValueError("Row requires at least one item")
-        if any(not isinstance(item, (BaseDisplay, Markdown)) for item in children):
-            raise TypeError("Row items must be displays or Markdown")
+        if any(not isinstance(item, (BaseDisplay, Markdown)) and not callable(item) for item in children):
+            raise TypeError("Row items must be displays, Markdown, or zero-argument callables")
         object.__setattr__(self, "items", children)
 
 
 def _layout_items(item):
-    if isinstance(item, ControlGroup):
-        return ()
     if isinstance(item, Row):
-        return item.items
+        return tuple(child for entry in item.items for child in _layout_items(entry))
     if isinstance(item, PlotGroup):
         return item.plots
     return (item,)
@@ -361,9 +319,55 @@ def _leaf_plots(layout):
                  if isinstance(child, BaseDisplay))
 
 
+def _plot_groups(layout):
+    return tuple(group for item in layout
+                 for group in (item.items if isinstance(item, Row) else (item,))
+                 if isinstance(group, PlotGroup))
+
+
+def _resolve_layout(layout):
+    """Return concrete report items and the Streamlit slots for rendering them."""
+    import streamlit as st
+
+    def reserve(item, slot):
+        if isinstance(item, (BaseDisplay, Markdown, PlotGroup)) or not callable(item):
+            return item, slot
+        with slot:
+            value = item()
+            if isinstance(value, (BaseDisplay, PlotGroup)):
+                return value, st.container()
+        return None, slot
+
+    resolved, placements = [], []
+    for item in layout:
+        slot = st.container()
+        if isinstance(item, Row) and any(callable(child) for child in item.items):
+            entries = [reserve(child, column)
+                       for child, column in zip(item.items, slot.columns(len(item.items)))]
+            resolved.extend(child for child, _ in entries if child is not None)
+            placements.extend((child_slot, child) for child, child_slot in entries if child is not None)
+        else:
+            child, child_slot = reserve(item, slot)
+            if child is not None:
+                resolved.append(child)
+                placements.append((child_slot, child))
+    return tuple(resolved), placements
+
+
+def _report_value(value):
+    return value() if callable(value) else value
+
+
+def _excluded_names(value):
+    names = (value,) if isinstance(value, str) else tuple(value)
+    if any(not isinstance(name, str) for name in names):
+        raise TypeError("Dashboard.report_exclude must contain display names")
+    return frozenset(names)
+
+
 class Dashboard:
     def __init__(self, name, dataset, metrics, *, filters=(), plots=(), layout=None,
-                 controls=(), engine_options=None):
+                 report_exclude=(), report_settings=None, engine_options=None):
         self.name, self.dataset = name, dataset
         self.metrics = tuple(metrics)
         self.filters = _collection(filters, FilterGroup, "Dashboard.filters")
@@ -371,55 +375,72 @@ class Dashboard:
         if layout is not None and self.plots:
             raise ValueError("Pass either Dashboard.layout or Dashboard.plots")
         self.layout = tuple(layout) if layout is not None else None
-        self.controls = _collection(controls, ControlGroup, "Dashboard.controls")
+        self.report_exclude = report_exclude if callable(report_exclude) else _excluded_names(report_exclude)
+        self.report_settings = report_settings
         self.engine_options = engine_options or {}
         self.validate()
 
     @property
     def leaf_plots(self):
-        """Plots in author order, regardless of their layout container."""
+        """Statically declared displays in author order."""
         return _leaf_plots(self._page_items)
 
     @property
     def _page_items(self):
         return self.plots if self.layout is None else self.layout
 
-    @property
-    def _control_groups(self):
-        return self.controls + tuple(item for item in self._page_items if isinstance(item, ControlGroup))
-
     def validate(self):
         for item in self._page_items:
             if self.layout is None:
                 if not isinstance(item, (BaseDisplay, PlotGroup)):
                     raise TypeError("Dashboard.plots must contain BaseDisplay or PlotGroup instances")
-            elif not isinstance(item, (BaseDisplay, Markdown, Row, PlotGroup, ControlGroup)):
-                raise TypeError("Dashboard.layout must contain displays, Markdown, Row, PlotGroup, or ControlGroup")
-            if isinstance(item, PlotGroup):
-                item.validate()
-        for kind, definitions in (("filter group", self.filters), ("plot", self.leaf_plots),
-                                  ("plot group", tuple(p for p in self._page_items if isinstance(p, PlotGroup))),
-                                  ("control group", self._control_groups),
-                                  ("control", tuple(c for g in self._control_groups for c in g.controls))):
+            elif not isinstance(item, (BaseDisplay, Markdown, Row, PlotGroup)) and not callable(item):
+                raise TypeError("Dashboard.layout must contain displays, Markdown, Row, PlotGroup, or zero-argument callables")
+        self._validate_layout(self._page_items)
+
+    def _validate_layout(self, layout):
+        groups = _plot_groups(layout)
+        for group in groups:
+            group.validate()
+        for kind, definitions in (("filter group", self.filters), ("plot", _leaf_plots(layout)),
+                                  ("plot group", groups)):
             if any(not isinstance(d.name, str) or not d.name.strip() for d in definitions):
                 raise ValueError(f"Every {kind} requires a nonempty name")
             duplicates = sorted(name for name, count in Counter(d.name.strip() for d in definitions).items() if count > 1)
             if duplicates:
                 raise ValueError(f"Duplicate {kind} names: {', '.join(duplicates)}. Use a unique name for each {kind}.")
 
-    def _report_settings(self, values):
-        entries = [(group.name, control.name, control.label or control.name) for group in self._control_groups
-                   for control in group.controls if control.name in values]
-        counts = Counter(label for _, _, label in entries)
-        group_counts = Counter((group, label) for group, _, label in entries)
-        settings = []
-        for group, name, label in entries:
-            if group_counts[group, label] > 1:
-                label = f"{group} / {label} ({name})"
-            elif counts[label] > 1:
-                label = f"{group} / {label}"
-            settings.append((label, values[name]))
-        return settings
+    def _report_options(self):
+        from collections.abc import Mapping
+        excluded = self.report_exclude
+        if callable(excluded):
+            excluded = _excluded_names(excluded())
+        settings = _report_value(self.report_settings)
+        if settings is None:
+            settings = {}
+        if not isinstance(settings, Mapping) or any(not isinstance(name, str) for name in settings):
+            raise TypeError("Dashboard.report_settings must map names to values")
+        return excluded, tuple((name, _report_value(value)) for name, value in settings.items())
+
+    def _select_displays(self, names):
+        import streamlit as st
+
+        # The widget options vary as callables return or omit displays. Keep
+        # viewer preferences outside the widget so absent options survive.
+        key = f"{self.name}:plots"
+        preferences_key = f"{key}:preferences"
+        hidden = st.session_state.get(preferences_key)
+        if hidden is None:
+            hidden = set(names) - set(st.session_state.get(key, names))
+            st.session_state[preferences_key] = hidden
+        selection = [name for name in names if name not in hidden]
+        if st.session_state.get(key) != selection:
+            st.session_state[key] = selection
+
+        def remember():
+            st.session_state[preferences_key] = (hidden - set(names)) | (set(names) - set(st.session_state[key]))
+
+        return st.multiselect("Displays", names, key=key, on_change=remember)
 
     def render(self):
         from .models import _dataset_render
@@ -433,20 +454,9 @@ class Dashboard:
 
         st.title(self.name)
         status = st.container()
-        values = {}
-        if self.controls:
-            with st.expander("Analysis settings", expanded=False):
-                for group in self.controls:
-                    values.update(group.render(key=f"{self.name}:control:{group.name}"))
-        items, slots = [], []
-        for item in self._page_items:
-            slot = st.container()
-            if isinstance(item, ControlGroup):
-                with slot:
-                    values.update(item.render(key=f"{self.name}:control:{item.name}"))
-            else:
-                items.append(item)
-                slots.append(slot)
+        layout, placements = _resolve_layout(self._page_items)
+        self._validate_layout(layout)
+        excluded, settings = self._report_options()
 
         # Cache per browser session, never share mutable DuckDB connections across viewers.
         resource_key = f"dashboard:{self.name}:engine"
@@ -479,8 +489,7 @@ class Dashboard:
 
         try:
             with status, busy:
-                metrics = resolve_controls(self.metrics, values)
-                layout = resolve_controls(tuple(items), values)
+                metrics = self.metrics
                 plots = _leaf_plots(layout)
 
                 if initializing:
@@ -496,7 +505,7 @@ class Dashboard:
                     applied = tuple(p for group in self.filters for p in group._render(
                         engine, key=f"{self.name}:filter:{group.name}", on_submit=filter_action))
                     names = [p.name for p in plots]
-                    selected = st.multiselect("Displays", names, default=names, key=f"{self.name}:plots")
+                    selected = self._select_displays(names)
                 from collections import OrderedDict
                 failures_key = f'{resource_key}:batch_failures'
                 failures = st.session_state.get(failures_key)
@@ -517,7 +526,7 @@ class Dashboard:
                     else:
                         render_plot(item)
 
-                for slot, item in zip(slots, layout):
+                for slot, item in placements:
                     with slot:
                         if isinstance(item, PlotGroup):
                             item.render(render_plot, selected=selected)
@@ -537,23 +546,23 @@ class Dashboard:
         from .theme import current_report_theme
         export_theme = current_report_theme()
         report_key = f"{resource_key}:report"
+        report_selected = tuple(name for name in selected if name not in excluded)
         report_signature = state_signature((signature, id(engine), engine._version, metrics, layout,
-                                            applied, values, selected, export_theme))
+                                            applied, settings, selected, tuple(sorted(excluded)), export_theme))
         previous = st.session_state.get(report_key)
         if refreshed or (previous and previous[0] != report_signature):
             st.session_state.pop(report_key, None)
         with st.sidebar:
             st.subheader("Export report")
             st.caption("Download an offline HTML report, then open it and choose Print / Save as PDF. Includes complete output tables.")
-            if st.button("Generate report", key=f"{self.name}:generate_report", disabled=not selected,
+            if st.button("Generate report", key=f"{self.name}:generate_report", disabled=not report_selected,
                          on_click=export_action):
                 st.session_state.pop(report_key, None)
                 try:
                     with st.spinner("Generating report…"):
                         labels = {(f.column, f.scope): f.label or f.column.replace('_', ' ').title()
                                   for group in self.filters for f in group.filters}
-                        settings = self._report_settings(values)
-                        report = snapshot(self.name, layout, selected, engine, applied, settings, labels,
+                        report = snapshot(self.name, layout, report_selected, engine, applied, settings, labels,
                                           theme=export_theme, view_results=view_results)
                         html = to_html(report).encode('utf-8')
                         st.session_state[report_key] = (report_signature, html)

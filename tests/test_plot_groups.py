@@ -117,20 +117,19 @@ Dashboard('Mixed', Dataset('data/quotes.parquet'),
     def test_hidden_grouped_one_way_is_not_queried_and_widgets_keep_keys(self):
         script = '''
 from duckndash import *
-others = Control('others', 'checkbox', True)
+import streamlit as st
+others = st.checkbox('others', value=True, key='others')
 Dashboard('Widgets', Dataset('data/quotes.parquet'), (Metric('quotes', 'SUM(quotes)'),),
- controls=ControlGroup('display', others),
  plots=(PlotGroup('oneways', (
     OneWayPlot('A', x='product', bar='quotes', display_others=others),
     OneWayPlot('B', x='channel', bar='quotes', display_others=others),
  )) ,)).render()
 '''
         app = AppTest.from_string(script).run()
-        app.checkbox(key='Widgets:control:display:others').set_value(False)
-        app.button(key='FormSubmitter:Widgets:control:display:form-Apply settings').click().run()
+        app.checkbox(key='others').set_value(False).run()
         app.multiselect(key='Widgets:plots').set_value(['B']).run()
         self.assertFalse(app.exception)
-        self.assertFalse(app.checkbox(key='Widgets:control:display:others').value)
+        self.assertFalse(app.checkbox(key='others').value)
         self.assert_layout(app, [1])
         with patch.object(DuckDBEngine, 'one_way', side_effect=AssertionError('Hidden one-way queried')):
             app.multiselect(key='Widgets:plots').set_value([]).run()

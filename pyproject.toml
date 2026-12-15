@@ -22,7 +22,7 @@ dependencies = [
 ]
 
 [project.urls]
-Documentation = "https://github.com/dylanthomasmoles/duck-n-dash/blob/826b2af89b4ec90ed470b59478b94fea85169c48/docs/authoring.md"
+Documentation = "https://github.com/dylanthomasmoles/duck-n-dash/blob/main/docs/authoring.md#native-streamlit-layout-recipes"
 
 [dependency-groups]
 dashboard = ["google-cloud-bigquery"]

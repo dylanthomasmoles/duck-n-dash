@@ -22,53 +22,6 @@ def _dataset_render(dataset):
         _render_manifest.reset(token)
 
 
-@dataclass(frozen=True)
-class Control:
-    """An author variable exposed as a dashboard input."""
-    name: str
-    widget: str
-    default: Any
-    label: str | None = None
-    options: tuple | None = None
-
-
-def resolve_controls(value, values):
-    """Copy definitions and preserve shared display dependencies."""
-    from dataclasses import fields, is_dataclass, replace
-
-    copies = {}
-
-    def resolve(item):
-        if isinstance(item, Control):
-            if item.name not in values:
-                raise ValueError(f"Unregistered control: {item.name}")
-            return values[item.name]
-        if is_dataclass(item) and not isinstance(item, type):
-            key = id(item)
-            if key not in copies:
-                copies[key] = replace(item, **{f.name: resolve(getattr(item, f.name))
-                                               for f in fields(item) if f.init})
-            return copies[key]
-        if isinstance(item, tuple):
-            return tuple(resolve(v) for v in item)
-        if isinstance(item, list):
-            return [resolve(v) for v in item]
-        return item
-
-    return resolve(value)
-
-
-def has_control(value):
-    from dataclasses import fields, is_dataclass
-    if isinstance(value, Control):
-        return True
-    if is_dataclass(value):
-        return any(has_control(getattr(value, f.name)) for f in fields(value))
-    if isinstance(value, (tuple, list)):
-        return any(has_control(v) for v in value)
-    return False
-
-
 def naive_datetime(value):
     import re
     if isinstance(value, str):
@@ -147,9 +100,9 @@ class DatetimeAnnotation:
 
 @dataclass(frozen=True)
 class DurationWindow:
-    seconds: int | Control | None = None
-    minutes: int | Control | None = None
-    hours: int | Control | None = None
+    seconds: int | None = None
+    minutes: int | None = None
+    hours: int | None = None
     column: str | None = None
 
     def __post_init__(self):
@@ -157,7 +110,7 @@ class DurationWindow:
         if len(selected) != 1:
             raise ValueError('DurationWindow requires exactly one of seconds, minutes or hours')
         value = selected[0]
-        if not isinstance(value, Control) and (isinstance(value, bool) or not isinstance(value, int) or value <= 0):
+        if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
             raise ValueError('Duration must be a positive integer')
 
     @property
@@ -244,7 +197,7 @@ class Metric:
     format: str | None = None  # Plotly/D3 tick and hover format
     null_value: float | None = None
     scope: str | None = None
-    fill: Literal['activity', 'all'] | Control = 'activity'
+    fill: Literal['activity', 'all'] = 'activity'
     exclude_group_by: tuple[str, ...] = field(default=(), kw_only=True)
 
     def __post_init__(self):
@@ -252,7 +205,7 @@ class Metric:
             raise ValueError("Metric name must be nonempty and cannot start with __de_")
         if self.null_value is not None and not isfinite(self.null_value):
             raise ValueError("null_value must be finite")
-        if not isinstance(self.fill, Control) and self.fill not in ('activity', 'all'):
+        if self.fill not in ('activity', 'all'):
             raise ValueError('fill must be activity or all')
         groups = ((self.exclude_group_by,) if isinstance(self.exclude_group_by, str)
                   else tuple(self.exclude_group_by))
@@ -281,13 +234,11 @@ class DerivedMetric(Metric):
 
 @dataclass(frozen=True)
 class CalendarWindow:
-    grain: Literal["days", "weeks", "months", "years"] | Control = "days"
-    periods: int | Control | None = None
+    grain: Literal["days", "weeks", "months", "years"] = "days"
+    periods: int | None = None
     column: str | None = None
 
     def __post_init__(self):
-        if has_control(self):
-            return
         defaults = {"days": 7, "weeks": 4, "months": 3, "years": 2}
         if self.grain not in defaults:
             raise ValueError("CalendarWindow grain must be days, weeks, months or years")
@@ -299,12 +250,10 @@ class CalendarWindow:
 
 @dataclass(frozen=True)
 class NumericWindow:
-    width: float | Control
+    width: float
     column: str | None = None
 
     def __post_init__(self):
-        if has_control(self):
-            return
         if isinstance(self.width, bool) or not isfinite(self.width) or self.width <= 0:
             raise ValueError("NumericWindow width must be positive and finite")
 
@@ -316,21 +265,16 @@ class RollingMetric:
     name: str | None = None
     alias: str | None = None
     format: str | None = None
-    fill: Literal['activity', 'all'] | Control | None = None
+    fill: Literal['activity', 'all'] | None = None
 
     def __post_init__(self):
-        if self.fill is not None and not isinstance(self.fill, Control) and self.fill not in ('activity', 'all'):
+        if self.fill is not None and self.fill not in ('activity', 'all'):
             raise ValueError('fill must be activity or all')
         if not isinstance(self.metric, (Metric, str)) or isinstance(self.metric, str) and not self.metric:
             raise ValueError("RollingMetric source must be a Metric, DerivedMetric or registered name")
         if not isinstance(self.window, (CalendarWindow, NumericWindow, DurationWindow)):
             raise ValueError("RollingMetric requires a CalendarWindow, DurationWindow or NumericWindow")
         source = self.metric.name if isinstance(self.metric, Metric) else self.metric
-        if has_control(self.window):
-            if self.name is None:
-                raise ValueError("Configurable rolling metrics require an explicit name")
-            Metric(self.name, "")
-            return
         suffix = (f"{self.window.periods}{self.window.grain[0]}" if isinstance(self.window, CalendarWindow)
                   else (f"{self.window.periods}{dict(seconds='s', minutes='min', hours='h')[self.window.unit]}"
                         if isinstance(self.window, DurationWindow) else f"range{self.window.width:g}"))

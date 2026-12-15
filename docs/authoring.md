@@ -1,8 +1,8 @@
 # DuckNDash authoring manual
 
 Use `import duckndash as dnd`. Start with one source grain, define reusable columns
-and metrics, then choose displays and applied filter/control groups. Keep analyses
-inside the public API rather than reproducing aggregation in callbacks.
+and metrics, then choose displays, applied filter groups, and native Streamlit
+widgets. Use the public API to run analyses from callbacks.
 
 ## Explicit time axes
 
@@ -18,15 +18,15 @@ Start with the [page layout example](../examples/page_layout.py) when assembling
 a dashboard. Define reusable plots, tables, and KPI cards first, then place them
 in `Dashboard(layout=(...))` in the order they should appear. Each item gets its
 own full-width slot. Use `dnd.Row(a, b)` for side-by-side placement and
-`dnd.Markdown(...)` for headings and text, including inside a row. Hidden displays
-leave room for the remaining row items to expand. Filters live in the sidebar,
-and controls live in the Analysis settings expander at the top.
+`dnd.Markdown(...)` for headings and text, including inside a row. Static rows
+repack when a display is hidden. Rows with widget callables keep their columns
+so the widgets stay in place. Filters live in the sidebar.
 
 ```sh
 uv run --locked python -m streamlit run examples/page_layout.py
 ```
 
-Try moving `quotes_over_time` below the channel row in the layout. Only its
+Try moving `trend` below the channel row in the layout. Only its
 placement changes. Apply a region filter to see the cards, trend, and channel
 breakdown follow the same selection. HTML reports follow the authored order,
 flatten rows, and include Markdown blocks as plain text.
@@ -35,7 +35,7 @@ The four root-level starters are complete runnable scripts over committed data:
 
 Demand also includes a GBM confusion heatmap and matching 2×2 table at
 `CLASSIFICATION_THRESHOLD = 0.5`. Edit that author variable to change the cutoff;
-it is not an exposed Control. Rows are actual classes and columns are predicted
+it is a concrete metric setting. Rows are actual classes and columns are predicted
 classes, with prediction >= cutoff treated as Purchased. Both displays follow
 the applied evaluation filters and exclude missing/invalid pairs. Small public
 HeatmapPlot/DataTable subclasses complete absent classes with zero counts and
@@ -147,19 +147,66 @@ cover = dnd.Filter("cover", widget="selectbox", options=(7, 10), default=7,
                    format_func=lambda value: f"£{value}k")
 ```
 
-Place a `ControlGroup` in `Dashboard.layout` immediately before the display
-it configures. **Apply settings** updates the dependent chart in the same
-rerun. Inline groups can coexist with central `Dashboard.controls`, and
-report exports record their applied settings. Reports prefix repeated
-control labels with the group name.
+## Native Streamlit layout recipes
+
+Pass a zero-argument function in `Dashboard.layout` or as a `Row` child. The
+function draws widgets in that slot and can return a display directly below
+them. It runs once per rerun, including when a viewer generates a report. Use
+stable widget keys and unique display names.
 
 ```python
-grain = dnd.Control("trend_grain", "selectbox", "daily",
-                    options=("daily", "weekly"), label="Period")
-trend = dnd.TimeSeriesPlot("Quotes", x="quote_date", y="quotes", grain=grain)
-dashboard = dnd.Dashboard("Quotes", dataset, metrics,
-                          layout=(dnd.ControlGroup("Trend settings", grain), trend))
+import streamlit as st
+
+def trend():
+    if st.toggle("Show trend", value=True, key="show_trend"):
+        return dnd.TimeSeriesPlot("Quotes", x="quote_datetime", y="quotes")
+
+dashboard = dnd.Dashboard(
+    "Quotes", dataset, metrics,
+    layout=(
+        dnd.Row(lambda: st.toggle("Include trend in report", value=True, key="include_trend"),
+                trend),
+    ),
+    report_exclude=lambda: () if st.session_state.include_trend else ("Quotes",),
+    report_settings={"Trend enabled": lambda: st.session_state.show_trend},
+)
 ```
+
+A widget return value or `None` uses the slot for widgets alone. A conditional
+display keeps its last **Displays** selection when its toggle is off. The
+[runnable page layout example](../examples/page_layout.py) also shows two
+selectboxes that exclude each other's selection, a standalone report note field,
+and an export inclusion toggle. The two-model histogram overlays the selected
+distributions by filtering the nested histogram on `pricing_model`. It shares
+one grouped `BootstrapSpec` with the difference histogram, so changing the pair
+can reuse the same draws.
+
+### Apply settings together with a form
+
+Put related presentation settings in a form inside a layout callable and
+build the display using the submitted values. This replaces inline
+`ControlGroup` forms.
+
+```python
+def trend_settings():
+    with st.form("trend_settings"):
+        grain = st.selectbox("Period", ("daily", "weekly", "monthly"), key="trend_grain")
+        labels = st.checkbox("Show point labels", key="trend_labels")
+        st.form_submit_button("Apply settings")
+    return dnd.TimeSeriesPlot("Quotes", x="quote_datetime", y="quotes",
+                              grain=grain, point_labels=labels)
+
+dashboard = dnd.Dashboard(
+    "Quotes", dataset, metrics, layout=(trend_settings,),
+    report_settings={"Trend / Period": lambda: st.session_state.trend_grain},
+)
+```
+
+If a setting changes the metric registry, read the widget or form in the
+dashboard factory before constructing the registry. For example, pass the
+integer returned by `st.number_input("Rolling days", min_value=1, value=7)`
+to `CalendarWindow(periods=days)` and keep a stable name on the rolling metric.
+See the [dashboard API and migration guide](dashboard-engine.md#native-layout-callables-and-report-options).
 
 A `PlotGroup` lays out selected charts in author order. Its legend
 style supplies defaults to each chart, and export includes each chart
@@ -243,9 +290,8 @@ history.
 
 ## Custom display requests and results
 
-Subclass `BasePlot` for Plotly or `BaseDisplay` for native widgets. Use a
-dataclass if your definition contains Controls. Dashboard rendering, standalone
-calls and report export use these hooks.
+Subclass `BasePlot` for Plotly or `BaseDisplay` for custom display output.
+Dashboard rendering, standalone calls and report export use these hooks.
 
 | Hook | Purpose |
 |---|---|
@@ -427,8 +473,7 @@ dependency chain. Numeric literals can appear in formulas, such as
 `100 * sales / NULLIF(quotes, 0)`. Use a presentation setting for a fixed
 target value.
 Keep custom SQL for bespoke measures. Row-level ScatterPlot/LinePlot differ from
-aggregating XYPlot/TimeSeriesPlot. Custom displays inherit BaseDisplay/BasePlot
-and should be dataclasses if their definition fields contain Controls.
+aggregating XYPlot/TimeSeriesPlot. Custom displays inherit BaseDisplay/BasePlot.
 
 The runner displays expected configuration/data errors and logs unexpected errors.
 Supply application-specific missing-data instructions. It preserves stop/rerun,

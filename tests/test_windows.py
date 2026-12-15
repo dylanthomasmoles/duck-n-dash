@@ -160,9 +160,10 @@ class WindowTests(unittest.TestCase):
         script = f"""
 from duckndash import *
 q = Metric('quotes', 'SUM(quotes)', null_value=0)
-grain = Control('grain', 'selectbox', 'daily', options=('daily', 'weekly'))
+import streamlit as st
+grain = st.selectbox('grain', ('daily', 'weekly'), key='grain')
 Dashboard('Rolling UI', Dataset({str(self.path)!r}),
-    (q, RollingMetric(q)), controls=ControlGroup('display', grain), plots=(
+    (q, RollingMetric(q)), plots=(
         TimeSeriesPlot('Raw', y='quotes', grain=grain, x='quote_date'),
         TimeSeriesPlot('Smoothed', y='quotes_7d', grain='daily', x='quote_date'),
     )).render()
@@ -173,17 +174,14 @@ Dashboard('Rolling UI', Dataset({str(self.path)!r}),
         self.assertEqual(len(app.number_input), 0)
         self.assertEqual(len(calls), 1)
         self.assertEqual(calls[0].metrics, ('quotes', 'quotes_7d'))
-        app.selectbox[0].set_value('weekly')
-        app.button[0].click().run()
+        app.selectbox[0].set_value('weekly').run()
         self.assertFalse(app.exception)
 
     def test_example_plot_and_no_plot_wide_rolling(self):
         from main import build_dashboard
-        from duckndash.models import resolve_controls
         dashboard = build_dashboard()
-        values = {c.name: c.default for g in dashboard.controls for c in g.controls}
-        with DuckDBEngine(dashboard.dataset, resolve_controls(dashboard.metrics, values)) as engine:
-            figure = resolve_controls(dashboard.leaf_plots[1], values).figure(engine)
+        with DuckDBEngine(dashboard.dataset, dashboard.metrics) as engine:
+            figure = dashboard.leaf_plots[1].figure(engine)
             self.assertEqual([t.mode for t in figure.data], ['lines+markers', 'lines'])
             self.assertEqual(figure.data[1].line.shape, 'spline')
             self.assertNotEqual(figure.data[0].name, figure.data[1].name)

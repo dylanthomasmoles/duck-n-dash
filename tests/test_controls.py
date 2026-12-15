@@ -8,13 +8,12 @@ import polars as pl
 from streamlit.testing.v1 import AppTest
 
 from duckndash import (
-    BinSpec, CalendarWindow, Control, ControlGroup, Dashboard, Dataset, DuckDBEngine,
+    BinSpec, CalendarWindow, Dashboard, Dataset, DuckDBEngine,
     Metric, NumericWindow, QuerySpec, RollingMetric, TimeSeriesPlot, XYPlot,
 )
-from duckndash.models import resolve_controls
 
 
-class ControlTests(unittest.TestCase):
+class NativeSettingsTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.path = Path(self.temp.name) / 'controls.parquet'
@@ -27,39 +26,9 @@ class ControlTests(unittest.TestCase):
     def tearDown(self):
         self.temp.cleanup()
 
-    def test_resolution_names_and_groups(self):
-        period = Control('period', 'number', 2)
-        grain = Control('unit', 'selectbox', 'days', options=('days', 'weeks'))
-        definition = RollingMetric(self.q, CalendarWindow(grain=grain, periods=period), name='smooth')
-        resolved = resolve_controls(definition, {'period': 3, 'unit': 'weeks'})
-        self.assertEqual(resolved.window, CalendarWindow('weeks', 3))
-        self.assertIs(definition.window.periods, period)
-        self.assertEqual(resolve_controls(NumericWindow(period), {'period': 10}), NumericWindow(10))
-        self.assertEqual(resolve_controls(CalendarWindow(grain=grain), {'unit': 'months'}).periods, 3)
-        self.assertEqual(resolve_controls(CalendarWindow(periods=7), {}), CalendarWindow(periods=7))
-        with self.assertRaisesRegex(ValueError, 'explicit name'):
-            RollingMetric(self.q, CalendarWindow(periods=period))
-        with self.assertRaisesRegex(ValueError, 'Unregistered control'):
-            resolve_controls(definition, {})
-        with self.assertRaisesRegex(ValueError, 'positive integer'):
-            resolve_controls(definition, {'period': -2, 'unit': 'days'})
-        for controls in (period, [period], (period,)):
-            group = ControlGroup('window', controls)
-            self.assertEqual(group.controls, (period,))
-            for groups in (group, [group], (group,)):
-                self.assertEqual(Dashboard('Demo', self.dataset, (), controls=groups).controls, (group,))
-        with self.assertRaisesRegex(ValueError, 'Duplicate control names'):
-            Dashboard('Demo', self.dataset, (), controls=(ControlGroup('one', period), ControlGroup('two', period)))
-        with self.assertRaisesRegex(ValueError, 'Duplicate control group'):
-            Dashboard('Demo', self.dataset, (), controls=(ControlGroup('one', period), ControlGroup('one', ())))
-        with self.assertRaises(TypeError):
-            ControlGroup('bad', ['period'])
-
     def test_metric_update_retains_resources_and_cached_results(self):
-        period = Control('period', 'number', 1)
-        definition = (self.q, RollingMetric(self.q, CalendarWindow(periods=period), name='smooth'))
-        first = resolve_controls(definition, {'period': 1})
-        second = resolve_controls(definition, {'period': 2})
+        first, second = ((self.q, RollingMetric(self.q, CalendarWindow(periods=period), name='smooth'))
+                         for period in (1, 2))
         spec = QuerySpec(('smooth',), grain='daily', x='day')
         with DuckDBEngine(self.dataset, first) as engine:
             connection = engine._connection
@@ -112,20 +81,27 @@ class ControlTests(unittest.TestCase):
 
     def script(self):
         return f'''
+import streamlit as st
 from duckndash import *
-period = Control('period', 'number', 1)
-grain = Control('grain', 'selectbox', 'daily', options=('daily', 'weekly', 'monthly'))
+with st.form('window'):
+    period = st.number_input('Rolling days', value=1, min_value=1)
+    st.form_submit_button('Apply settings')
 q = Metric('quotes', 'SUM(quotes)', null_value=0)
+def trend():
+    with st.form('display'):
+        grain = st.selectbox('Period', ('daily', 'weekly', 'monthly'), key='grain')
+        st.form_submit_button('Apply settings')
+    return TimeSeriesPlot('Trend', y=('quotes', 'smooth'), grain=grain, x='day')
 Dashboard('Controls', Dataset({str(self.path)!r}),
     (q, RollingMetric(q, CalendarWindow(periods=period), name='smooth')),
-    controls=(ControlGroup('window', period), ControlGroup('display', grain)),
     filters=FilterGroup('products', Filter('product')),
-    plots=(TimeSeriesPlot('Trend', y=('quotes', 'smooth'), grain=grain, x='day'),)).render()
+    layout=(trend,),
+    report_settings=lambda: {{'Rolling days': period, 'Period': st.session_state.grain}}).render()
 '''
 
     @staticmethod
     def apply(app, group):
-        return app.button(key=f'FormSubmitter:Controls:control:{group}:form-Apply settings').click().run()
+        return app.button(key=f'FormSubmitter:{group}-Apply settings').click().run()
 
     @staticmethod
     def engine(app):
@@ -134,7 +110,6 @@ Dashboard('Controls', Dataset({str(self.path)!r}),
     def test_groups_drafts_filters_sessions_and_engine_lifetime(self):
         app = AppTest.from_string(self.script()).run()
         self.assertFalse(app.exception)
-        self.assertFalse(app.expander[0].proto.expanded)
         engine = self.engine(app)
         connection = engine._connection
         app.number_input[0].set_value(2)
@@ -152,16 +127,16 @@ Dashboard('Controls', Dataset({str(self.path)!r}),
         self.assertIs(self.engine(app), engine)
         self.assertIs(engine._connection, connection)
         self.assertEqual(engine.metrics['smooth'].window.periods, 2)
-        self.assertEqual(app.session_state['Controls:control:display:applied']['grain'], 'daily')
+        self.assertEqual(app.selectbox(key='grain').value, 'daily')
         app.selectbox[0].set_value('weekly')
         self.apply(app, 'display')
-        self.assertEqual(app.session_state['Controls:control:display:applied']['grain'], 'weekly')
+        self.assertEqual(app.selectbox(key='grain').value, 'weekly')
         self.assertEqual(engine.metrics['smooth'].window.periods, 2)
         # Filter Apply and Clear do not change analysis settings.
         app.multiselect[0].set_value(['A'])
         app.button(key='FormSubmitter:Controls:filter:products:form-Apply filters').click().run()
         app.button(key='FormSubmitter:Controls:filter:products:form-Reset filters').click().run()
-        self.assertEqual(app.session_state['Controls:control:window:applied']['period'], 2)
+        self.assertEqual(app.number_input[0].value, 2)
         other = AppTest.from_string(self.script()).run()
         self.assertFalse(other.exception)
         self.assertIsNot(self.engine(other), engine)
@@ -169,42 +144,21 @@ Dashboard('Controls', Dataset({str(self.path)!r}),
         self.assertEqual(app.number_input[0].value, 2)
         self.assertFalse(app.exception)
 
-    def test_failed_apply_can_be_corrected_without_recreating_engine(self):
-        # Match the demo's error boundary while leaving the settings form visible.
-        script = self.script().replace("Dashboard('Controls'", "dashboard = Dashboard('Controls'").replace(
-            ")).render()", "))\ntry:\n    dashboard.render()\nexcept ValueError as error:\n    import streamlit as st\n    st.error(str(error))")
-        app = AppTest.from_string(script).run()
+    def test_window_change_return_and_export_reuse(self):
+        app = AppTest.from_string(self.script()).run()
         self.assertFalse(app.exception)
         engine = self.engine(app)
-        app.number_input[0].set_value(0)
+        self.addCleanup(engine.close)
+        app.number_input[0].set_value(2)
         self.apply(app, 'window')
         self.assertFalse(app.exception)
-        self.assertTrue(app.error)
-        self.assertEqual(app.session_state['Controls:control:window:applied']['period'], 0)
-        app.number_input[0].set_value(3)
-        self.apply(app, 'window')
+        app.number_input[0].set_value(1)
+        with patch.object(engine, '_compile', side_effect=AssertionError('Cached window recompiled')):
+            self.apply(app, 'window')
+            app.button(key='Controls:generate_report').click().run()
+        self.assertFalse(app.exception)
         self.assertFalse(app.error)
-        self.assertIs(self.engine(app), engine)
-        self.assertEqual(engine.metrics['smooth'].window.periods, 3)
-
-    def test_all_widget_types(self):
-        app = AppTest.from_string('''
-from duckndash import Control, ControlGroup
-ControlGroup('inputs', (
-    Control('choice', 'selectbox', 'A', options=('A', 'B')),
-    Control('many', 'multiselect', ('A',), options=('A', 'B')),
-    Control('number', 'number', 7),
-    Control('text', 'text', 'hello'),
-    Control('flag', 'checkbox', True),
-)).render(key='inputs')
-''').run()
-        self.assertFalse(app.exception)
-        app.text_input[0].set_value('changed')
-        app.checkbox[0].set_value(False)
-        app.multiselect[0].set_value(['B'])
-        app.button[0].click().run()
-        self.assertEqual(app.session_state['inputs:applied'],
-                         {'choice': 'A', 'many': ['B'], 'number': 7, 'text': 'changed', 'flag': False})
+        self.assertIn(b'Rolling days: 1; Period: daily', app.session_state['dashboard:Controls:engine:report'][1])
 
     def test_engine_replaced_for_dataset_or_options_changes(self):
         script = f'''

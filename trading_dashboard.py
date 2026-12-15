@@ -1,9 +1,9 @@
 """Trading starter: uv run --locked streamlit run trading_dashboard.py."""
 from duckndash import CalendarWindow
 from pathlib import Path
+import streamlit as st
 
 import duckndash as dnd
-# import streamlit
 
 DATA_DIR = Path(__file__).resolve().parent / "data" / "duck_and_cover"
 
@@ -21,8 +21,7 @@ def build_dashboard(data_dir=DATA_DIR):
         dnd.RollingMetric("quotes", CalendarWindow(grain='weeks', periods=7), name='quotes_rolling', alias='Quotes per week · 7-week rolling average'),
         dnd.RollingMetric("conversion", CalendarWindow(grain='weeks', periods=7), name='conversion_rolling')
     )
-    grain = dnd.Control("grain", "selectbox", "weekly", label="Trend grain",
-                        options=("daily", "weekly", "monthly"))
+    grain = st.selectbox("Trend grain", ("weekly", "daily", "monthly"))
 
     bootstrap = dnd.BootstrapSpec(
         ("conversion", "average_premium", "premium_per_quote"),
@@ -39,7 +38,7 @@ def build_dashboard(data_dir=DATA_DIR):
             dnd.FilterGroup("customers", (dnd.Filter("channel"), dnd.Filter("breed"),
                                          dnd.Filter("region")), title="Customers"),
         ),
-        controls=dnd.ControlGroup("display", grain, title="Display"),
+        report_settings={"Trend grain": grain},
         plots=(
             dnd.PlotGroup("Headline", (
                 dnd.KPICard("Quote count", "quotes"),
