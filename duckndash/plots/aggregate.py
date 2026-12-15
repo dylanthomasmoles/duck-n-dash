@@ -1,7 +1,7 @@
 """Aggregated XY, calendar, one-way and bar plots."""
 from dataclasses import field, dataclass, replace
 from datetime import date, datetime
-from typing import Callable, Mapping
+from typing import Callable, Iterable, Mapping
 from .ordering import order_frame
 from .style import PlotStyle, AxisStyle, HeatmapStyle, finish
 
@@ -18,6 +18,28 @@ from .base import (BasePlot, _metric_names, _layout, _group_columns, _group_labe
 
 _PERIOD_OFFSETS = {'second': '1s', 'minute': '1m', 'hourly': '1h', 'daily': '1d',
                    'weekly': '1w', 'monthly': '1mo', 'annually': '1y'}
+
+_Annotation = DateAnnotation | DatetimeAnnotation
+_Events = Mapping[date | datetime, str] | Iterable[_Annotation]
+
+
+def _event_annotations(events, name):
+    if isinstance(events, Mapping):
+        if any(not isinstance(at, date) or not isinstance(label, str) for at, label in events.items()):
+            raise TypeError(f'{name} must map dates or datetimes to labels, for example '
+                            '{date(2026, 4, 1): "Pricing launch"}')
+        return tuple((DatetimeAnnotation if isinstance(at, datetime) else DateAnnotation)(at, label)
+                     for at, label in events.items())
+    if isinstance(events, _Annotation):
+        return (events,)
+    message = f'{name} must contain DateAnnotation or DatetimeAnnotation objects'
+    try:
+        entries = tuple(events)
+    except TypeError as error:
+        raise TypeError(message) from error
+    if any(not isinstance(event, _Annotation) for event in entries):
+        raise TypeError(message)
+    return entries
 
 
 def _reference_description(source, mode, grain, metrics):
@@ -128,20 +150,15 @@ class TimeSeriesPlot(BasePlot):
     secondary_y_axis: AxisStyle | None = field(default=None, kw_only=True)
     height: int | None = field(default=None, kw_only=True)
     point_labels: bool = field(default=False, kw_only=True)
-    annotations: tuple[DateAnnotation | DatetimeAnnotation, ...] = ()
+    annotations: _Events | _Annotation = ()
     average_lines: bool | str | dict[str, str] | Control = False
-    reference_periods: Mapping[str, date] | None = field(default=None, kw_only=True)
+    reference_periods: _Events | None = field(default=None, kw_only=True)
     _data_view: DataView | None = field(default=None, kw_only=True)
 
     def __post_init__(self):
         if not isinstance(self.x, str) or not self.x.strip():
             raise ValueError('TimeSeriesPlot requires an explicit x column')
-        if isinstance(self.annotations, (DateAnnotation, DatetimeAnnotation)):
-            self.annotations = (self.annotations,)
-        else:
-            self.annotations = tuple(self.annotations)
-        if any(not isinstance(a, (DateAnnotation, DatetimeAnnotation)) for a in self.annotations):
-            raise TypeError('Annotations must be DateAnnotation or DatetimeAnnotation objects')
+        self.annotations = _event_annotations(self.annotations, 'annotations')
         low = time_bound_ns(self.start) if self.start is not None and not isinstance(self.start, Control) else None
         high = time_bound_ns(self.end, upper=True) if self.end is not None and not isinstance(self.end, Control) else None
         if low is not None and high is not None and low > high:
@@ -149,14 +166,10 @@ class TimeSeriesPlot(BasePlot):
         self.y = _metric_names(self.y, required=True)
         self.group_by = _group_columns(self.group_by)
         if self.reference_periods is not None:
-            if not isinstance(self.reference_periods, Mapping) or any(
-                    not isinstance(label, str) or type(boundary) is not date
-                    for label, boundary in self.reference_periods.items()):
-                raise TypeError('reference_periods must map labels to start dates, for example '
-                                '{"Pricing launch": date(2026, 4, 1)}')
-            self.reference_periods = dict(sorted(self.reference_periods.items(), key=lambda item: item[1]))
-            dates = tuple(self.reference_periods.values())
-            if len(set(dates)) != len(dates):
+            events = _event_annotations(self.reference_periods, 'reference_periods')
+            self.reference_periods = tuple(sorted(events, key=lambda event: time_bound_ns(event.at)))
+            dates = tuple(event.at for event in self.reference_periods)
+            if len({time_bound_ns(at) for at in dates}) != len(dates):
                 raise ValueError('reference_periods contains duplicate start dates. Give each period a unique date.')
             if not isinstance(self.grain, Control):
                 validate_reference_boundaries(dates, self.grain)
@@ -195,7 +208,7 @@ class TimeSeriesPlot(BasePlot):
                 selected = {name: modes[name] for name in names}
                 if self.reference_periods:
                     requests['reference_segments'] = operation('time_series_reference_periods', reference,
-                        modes=selected, boundaries=tuple((start, label) for label, start in self.reference_periods.items()))
+                        modes=selected, boundaries=tuple((event.at, event.text) for event in self.reference_periods))
                 else:
                     requests['references'] = operation('time_series_averages', reference, modes=selected)
             if self.annotations:

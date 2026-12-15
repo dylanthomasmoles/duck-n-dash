@@ -35,40 +35,15 @@ themes. Check click, double-click isolation, zoom, reset, resize, and a referenc
 at a viewport edge. The line and badge hide and reappear together. Verify the
 dashboard, offline report and print output. No extra analytical queries.
 
-## 2. Opt-in subplots with one legend
+## 2. Plot groups
 
-Add `PlotGroup(..., as_subplots=True)`. The default uses the existing
-independent chart layout. With the flag enabled, the entire group renders as
-one Plotly figure. Use `max_columns` for its layout, preserve panel titles
-and per-panel axes, and use the group legend setting at figure level.
-
-Start with TimeSeriesPlot and XYPlot panels. Set an explicit supported set
-and test every member of the authored group, including currently hidden plots.
-Reject unsupported types or panel features the compositor cannot preserve.
-The error should name the offending displays and advise turning off
-`as_subplots` or moving them to another PlotGroup. A group must never render
-some members as subplots and others as independent charts.
-
-Match grouped series by grouping column names and values, using trace metadata
-rather than displayed legend labels or trace order. Give matching series the
-same color and legend group, show one entry, and include each panel's companion
-reference traces and value badges in the visibility change. Keep groups with
-unrelated identities independent. Compose prepared figures through the shared
-rendering flow, preserving axes, annotations, and supported styling. Export
-the group as one interactive chart with one legend.
-
-**Acceptance.** Use small multiples with some missing group values in one
-panel and different discovery orders in another. Verify color and legend
-identity, single click, double-click isolation, titles and axes, reference
-badges, selected panels, and dashboard/export behavior. Test unsupported
-members, including hidden ones. Check query counts against the independent
-layout.
+To migrate an old group, delete `as_subplots=True`. Each chart renders and
+exports separately, with the group's legend style as its default.
 
 ## 3. Reference periods independent of annotations
 
-Add an opt-in label-keyed mapping to TimeSeriesPlot. Map each period label
-to its start date. Keep `average_lines` for
-the calculation mode.
+Use a date-or-datetime-to-label mapping or a tuple of annotation objects
+for reference starts. Keep `average_lines` for the calculation mode.
 
 ```python
 plot = TimeSeriesPlot(
@@ -77,8 +52,8 @@ plot = TimeSeriesPlot(
     y="quotes",
     average_lines="mean",
     reference_periods={
-        "Pricing launch": date(2026, 4, 1),
-        "Follow-up": date(2026, 5, 1),
+        date(2026, 4, 1): "Pricing launch",
+        date(2026, 5, 1): "Follow-up",
     },
 )
 ```
@@ -122,9 +97,6 @@ dashboard and offline report.
 
 ## Verification and handover
 
-Prototype the rounded badge and subplot composition first, with browser checks
-on both surfaces. Ship the orientation setting independently if useful.
-Validate segmented reference semantics separately from badge rendering.
-Run focused tests and the full suite. Record query counts for subplot and
-reference cases, visual verification results, the supported subplot set,
-and any known limitations in the project handoff.
+Verify the rounded badge in the dashboard and offline report. Run
+focused tests and the full suite. Record query counts for reference cases
+and visual verification results in the project handoff.

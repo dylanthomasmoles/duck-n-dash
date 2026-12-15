@@ -1134,12 +1134,23 @@ The immutable DateAnnotation accepts Python date or strictly yyyy-mm-dd strings,
 rejecting datetime values and timestamp strings. DatetimeAnnotation accepts naive
 Python datetime or ISO timestamps with a space/T separator and required time;
 timezones are rejected and Python-supported fractional seconds are retained.
-A single annotation or mixed collection is accepted.
+A single annotation or an iterable of annotation objects is accepted. Both `annotations` and
+`reference_periods` also accept mappings with date or timezone-free
+datetime keys and label values. Mapping entries use default marker styling.
+Reference starts can also be supplied as annotation objects. Their marker
+styles apply only when those objects are passed to `annotations`.
+
+Reference starts are sorted and define exact half-open intervals
+`[start, stop)`. A date means midnight, and the reporting intervals
+before the first start and after the last are included. Starts must align
+with the chart grain and the source grain of rolling means. For example,
+14:30 is valid on a minute chart. Duplicate starts are rejected, including
+a date and a datetime at midnight on the same day. Labels may repeat.
 
 Date markers sit at midnight; datetime markers keep their timestamps across all
 grains. Entries sharing a coordinate (including date plus midnight datetime) form
-one neutral dashed vertical line with labels joined in author order above the
-plot. Markers outside effective reporting bounds are omitted and do not expand
+one neutral dashed vertical line. Labels with the same placement and styling
+are joined in author order. Markers outside effective reporting bounds are omitted and do not expand
 the axis. There are no shaded periods or point callouts. customise runs last.
 
 ### Aggregate reference lines

@@ -292,7 +292,6 @@ class PlotGroup:
     max_columns: int = 2
     title: str | None = None
     legend: LegendStyle | None = field(default=None, kw_only=True)
-    as_subplots: bool = field(default=False, kw_only=True)
 
     def __post_init__(self):
         self.plots = (self.plots,) if isinstance(self.plots, BaseDisplay) else tuple(self.plots)
@@ -303,31 +302,11 @@ class PlotGroup:
             raise TypeError("PlotGroup.legend must be a LegendStyle")
         if isinstance(self.max_columns, bool) or not isinstance(self.max_columns, int) or self.max_columns < 1:
             raise ValueError("PlotGroup.max_columns must be a positive integer")
-        if not isinstance(self.as_subplots, bool):
-            raise TypeError("PlotGroup.as_subplots must be boolean")
-        if self.as_subplots:
-            from .plots.subplots import validate_members
-            validate_members(self.plots)
-        elif any(not isinstance(p, BaseDisplay) for p in self.plots):
+        if any(not isinstance(p, BaseDisplay) for p in self.plots):
             raise TypeError("PlotGroup.plots must contain only supported plot objects; nested groups are not supported")
 
-    def subplot_figure(self, selected, resolver, filters):
-        from .plots.subplots import compose
-        self.validate()
-        panels = [(plot, plot.figure_from_results(*resolver.prepare(plot, display_filters(plot, filters))))
-                  for plot in self.plots if plot.name in selected]
-        return compose(self, panels, resolver.metrics) if panels else None
-
-    def render(self, render_plot, *, selected, resolver=None, filters=(), key=None):
+    def render(self, render_plot, *, selected):
         import streamlit as st
-        if self.as_subplots:
-            if resolver is None:
-                raise TypeError("PlotGroup with as_subplots requires resolved display inputs")
-            figure = self.subplot_figure(selected, resolver, filters)
-            if figure is not None:
-                st.subheader(self.title or self.name)
-                st.plotly_chart(figure, key=key)
-            return
         visible = [plot for plot in self.plots if plot.name in selected]
         if not visible:
             return
@@ -541,8 +520,7 @@ class Dashboard:
                 for slot, item in zip(slots, layout):
                     with slot:
                         if isinstance(item, PlotGroup):
-                            item.render(render_plot, selected=selected, resolver=view_results, filters=applied,
-                                        key=f"{self.name}:group:{item.name}")
+                            item.render(render_plot, selected=selected)
                         elif isinstance(item, Row):
                             visible_items = [child for child in item.items
                                              if isinstance(child, Markdown) or child.name in selected]

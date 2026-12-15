@@ -42,9 +42,9 @@ metrics = (d.Metric('policies','SUM(count)'), d.Metric('premium','SUM(income)'),
         code = self.setup + """
 metrics += (d.RollingMetric('per_policy', d.CalendarWindow('days', 2), name='rolling_per_policy'),)
 plots = (d.TimeSeriesPlot('Mean', 'day', ('policies','per_policy','rolling_per_policy'), group_by='channel',
-                         average_lines='mean', reference_periods={'Later': date(2026, 1, 4)}),
+                         average_lines='mean', reference_periods={date(2026, 1, 4): 'Later'}),
          d.TimeSeriesPlot('Period', 'day', ('policies','per_policy','rolling_per_policy'), group_by='channel',
-                          average_lines=True, reference_periods={'Later': date(2026, 1, 4)}))
+                          average_lines=True, reference_periods={date(2026, 1, 4): 'Later'}))
 d.Dashboard('References',dataset,metrics,plots=plots).render()
 """
         reports = []
@@ -125,3 +125,101 @@ d.Dashboard('References',dataset,metrics,plots=plots,
         with d.DuckDBEngine(d.Dataset(str(self.path)), metrics) as engine:
             mean = engine.time_series_averages(spec, modes={'plain_ratio': 'period', 'net': 'mean'})
             self.assertEqual(mean.filter(pl.col('channel') == 'A').select('plain_ratio', 'net').row(0), (350, 1197))
+
+    def test_timestamp_mapping_and_tuples_share_values_and_query_counts(self):
+        from datetime import datetime
+        from duckndash.views import ViewResults
+
+        starts = (date(2026, 1, 4), datetime(2026, 1, 2))
+        events = dict(zip(starts, ('Update', 'Update')))
+        defaults = (d.DateAnnotation(starts[0], 'Update'), d.DatetimeAnnotation(starts[1], 'Update'))
+        styled = (d.DateAnnotation(starts[0], 'Update', position='bottom', vertical=True), defaults[1])
+        figures = []
+        measured = []
+        for annotations in (events, defaults, styled):
+            plot = d.TimeSeriesPlot('Trend', 'day', 'sales', average_lines='mean',
+                                    annotations=annotations, reference_periods=annotations)
+            scans_seen = []
+            with d.DuckDBEngine(d.Dataset(str(self.path)), (d.Metric('sales', 'SUM(income)'),)) as engine:
+                resolver = ViewResults(engine)
+                with scans(scans_seen):
+                    figures.append(plot.figure_from_results(*resolver.prepare(plot)))
+                    scanned = scans_seen.copy()
+                    report = snapshot('Events', (plot,), (plot.name,), engine, view_results=resolver)
+                    self.assertEqual(scans_seen, scanned)
+                self.assertEqual(references(json.loads(report.sections[0].content)),
+                                 references(json.loads(figures[-1].to_json())))
+            measured.append(scans_seen)
+        self.assertEqual(json.loads(figures[0].to_json()), json.loads(figures[1].to_json()))
+        self.assertEqual(measured[0], measured[1])
+        self.assertEqual(measured[1], measured[2])
+        self.assertEqual(measured[0], [(1, 0), (0, 1), (0, 1), (0, 1)])
+        self.assertEqual(figures[2].layout.annotations[0].textangle, -90)
+        for figure in figures:
+            refs = [trace for trace in figure.data if trace.meta['role'] == 'reference']
+            self.assertEqual([trace.meta['reference_period'] for trace in refs], [None, 'Update', 'Update'])
+            self.assertEqual([trace.y[0] for trace in refs], [0, 2700, 1800])
+
+    def test_intraday_boundaries_preserve_the_nanosecond_before_the_split(self):
+        from datetime import datetime, timedelta
+        from duckndash.models import time_bound_ns
+
+        boundary = datetime(2026, 1, 1, 14, 30)
+        ns = time_bound_ns(boundary)
+        source = self.path.with_name('intraday.parquet')
+        pl.DataFrame({'ts': pl.Series([ns - 1, ns, ns + 60_000_000_000], dtype=pl.Datetime('ns')),
+                      'amount': [2, 8, 12]}).write_parquet(source)
+        metrics = (d.Metric('volume', 'SUM(amount)'), d.Metric('n', 'COUNT(*)'),
+                   d.DerivedMetric('ratio', 'volume / n'),
+                   d.RollingMetric('volume', d.DurationWindow(minutes=1), name='rolling'))
+        spec = d.QuerySpec(('volume', 'ratio', 'rolling'), x='ts', grain='second')
+        boundaries = ((boundary, 'Switch'),)
+        dataset = d.Dataset(str(source))
+        for modes, expected in (('mean', [[(2, 2, 2)], [(10, 10, 10)]]),
+                                ({'ratio': 'period'}, [[(2,)], [(10,)]])):
+            with self.subTest(modes=modes), d.DuckDBEngine(dataset, metrics) as engine:
+                cold_scans = []
+                with scans(cold_scans):
+                    cold = engine.time_series_reference_periods(spec, modes=modes, boundaries=boundaries)
+                self.assertGreater(sum(source for source, _ in cold_scans), 0)
+                self.assertEqual([part[-1].rows() for part in cold], expected)
+            with d.DuckDBEngine(dataset, metrics) as engine:
+                engine.query(d.QuerySpec(('volume', 'ratio', 'n'), x='ts', grain='second'))
+                engine.query(d.QuerySpec(('volume',), x='ts', grain='minute'))
+                warm_scans = []
+                with scans(warm_scans):
+                    warm = engine.time_series_reference_periods(spec, modes=modes, boundaries=boundaries)
+                self.assertEqual([part[-1].rows() for part in warm], expected)
+                if modes == 'mean':
+                    self.assertEqual(sum(source for source, _ in warm_scans), 0)
+        with self.assertRaisesRegex(ValueError, 'align to hourly'):
+            d.TimeSeriesPlot('Hourly', 'ts', 'volume', grain='hourly', reference_periods={boundary: 'Switch'})
+        bad = datetime(2026, 1, 1, 14, 30, 1)
+        with d.DuckDBEngine(dataset, metrics) as engine:
+            plot = d.TimeSeriesPlot('Rolling', 'ts', 'rolling', grain='second', average_lines='mean',
+                                    reference_periods={bad: 'Switch'})
+            with self.assertRaisesRegex(ValueError, 'align to minute'):
+                plot.figure(engine)
+            minute = d.TimeSeriesPlot('Minute', 'ts', 'volume', grain='minute',
+                                      annotations={bad: 'Between buckets'})
+            self.assertEqual(minute.figure(engine).layout.annotations[0].text, 'Between buckets')
+
+            view = d.DataView('Observed', d.QuerySpec(('volume',), x='ts', grain='second'))
+            full = d.TimeSeriesPlot.from_view('Full', view, y='volume', average_lines='mean',
+                                             reference_periods={boundary: 'Switch'})
+            zoom = d.TimeSeriesPlot.from_view('Zoom', view, y='volume', average_lines='mean',
+                                             reference_periods={boundary: 'Switch'},
+                                             start=boundary + timedelta(seconds=20))
+            engine.query(view.query)
+            group = d.PlotGroup('Panels', (full, zoom))
+            seen = []
+            with scans(seen):
+                report = snapshot('Zoom', (group,), ('Full', 'Zoom'), engine)
+            full_refs, zoom_refs = [references(json.loads(section.content)) for section in report.sections]
+            self.assertEqual(full_refs['volume', None, None][0], 2)
+            self.assertEqual(full_refs['volume', None, 'Switch'][0], 10)
+            self.assertEqual(zoom_refs, {('volume', None, 'Switch'): full_refs['volume', None, 'Switch']})
+            zoom_chart = json.loads(report.sections[1].content)
+            reference = next(t for t in zoom_chart['data'] if t['meta']['role'] == 'reference')
+            self.assertTrue(reference['x'][0].startswith('2026-01-01T14:30:20'))
+            self.assertEqual(sum(source for source, _ in seen), 0)

@@ -5,7 +5,7 @@ from threading import RLock
 
 import duckdb
 
-from .models import BinSpec, Dataset, DerivedMetric, Metric, QuerySpec, RollingMetric, CalendarWindow, NumericWindow, DurationWindow, reference_grain, time_bound_ns, validate_reference_boundaries
+from .models import BinSpec, Dataset, DerivedMetric, Metric, QuerySpec, RollingMetric, CalendarWindow, NumericWindow, DurationWindow, _NanosecondBound, reference_grain, time_bound_ns, validate_reference_boundaries
 from dataclasses import replace
 import sqlglot
 from sqlglot import exp
@@ -1104,7 +1104,7 @@ class DuckDBEngine(PopulationStages):
                 import polars as pl
                 groups = list(spec.group_by)
                 population_groups = periods.select(groups).unique() if groups else None
-                axis = pl.col(spec.x).cast(pl.Date)
+                axis = pl.col(spec.x).cast(pl.Datetime('ns')).cast(pl.Int64)
                 start, stop = segment
                 if start is not None:
                     periods = periods.filter(axis >= start)
@@ -1181,7 +1181,6 @@ class DuckDBEngine(PopulationStages):
 
     def time_series_reference_periods(self, spec, *, modes, boundaries):
         """Resolve opted-in references over half-open, grain-aligned intervals."""
-        from datetime import timedelta
         import polars as pl
         from .models import reference_modes
 
@@ -1203,33 +1202,34 @@ class DuckDBEngine(PopulationStages):
             # whether a boundary falls before or after the reporting interval.
             primary = next((entry.frame for key, entry in reversed(self._cache.items())
                             if key[:3] == shape and entry.frame.height), None)
-            first = time_bound_ns(primary[spec.x].min()) if primary is not None else None
-            last = time_bound_ns(primary[spec.x].max()) if primary is not None else None
-            observed_dates = primary[spec.x].cast(pl.Date) if primary is not None else None
+            observed = primary[spec.x].cast(pl.Datetime('ns')).cast(pl.Int64) if primary is not None else None
+            first = observed.min() if observed is not None else None
+            last = observed.max() if observed is not None else None
             for start, stop, label in zip(starts, stops, labels):
-                end = stop - timedelta(days=1) if stop is not None else None
-                if ((start is not None and high is not None and time_bound_ns(start) > high)
-                        or (end is not None and low is not None and time_bound_ns(end, upper=True) < low)):
+                start_ns = time_bound_ns(start) if start is not None else None
+                stop_ns = time_bound_ns(stop) if stop is not None else None
+                if ((start_ns is not None and high is not None and start_ns > high)
+                        or (stop_ns is not None and low is not None and stop_ns <= low)):
                     continue
-                if ((high is None and last is not None and start is not None and time_bound_ns(start) > last)
-                        or (low is None and first is not None and stop is not None and time_bound_ns(stop) <= first)):
+                if ((high is None and last is not None and start_ns is not None and start_ns > last)
+                        or (low is None and first is not None and stop_ns is not None and stop_ns <= first)):
                     continue
-                if observed_dates is not None:
-                    within = observed_dates
-                    if start is not None:
-                        within = within.filter(within >= start)
-                    if stop is not None:
-                        within = within.filter(within < stop)
+                if observed is not None:
+                    within = observed
+                    if start_ns is not None:
+                        within = within.filter(within >= start_ns)
+                    if stop_ns is not None:
+                        within = within.filter(within < stop_ns)
                     if not len(within):
                         continue
                 start_bound = spec.start
-                if start is not None and (low is None or time_bound_ns(start) > low):
-                    if low is not None or first is None or time_bound_ns(start) > first:
-                        start_bound = start
+                if start_ns is not None and (low is None or start_ns > low):
+                    if low is not None or first is None or start_ns > first:
+                        start_bound = _NanosecondBound(start_ns)
                 end_bound = spec.end
-                if end is not None and (high is None or time_bound_ns(end, upper=True) < high):
-                    if high is not None or last is None or time_bound_ns(stop) <= last:
-                        end_bound = end
+                if stop_ns is not None and (high is None or stop_ns - 1 < high):
+                    if high is not None or last is None or stop_ns <= last:
+                        end_bound = _NanosecondBound(stop_ns - 1)
                 bounded = replace(spec, start=start_bound, end=end_bound)
                 frames = []
                 for mode in ('mean', 'period'):
@@ -1241,7 +1241,7 @@ class DuckDBEngine(PopulationStages):
                         frames.append(self.time_series_averages(subset, modes=mode))
                     else:
                         with self._population(subset.filters, subset):
-                            frames.append(self._mean_references(subset, cached_spec=spec, segment=(start, stop))
+                            frames.append(self._mean_references(subset, cached_spec=spec, segment=(start_ns, stop_ns))
                                           if mode == 'mean' else self._overall_references(subset))
                 if frames:
                     reference = self._merge_references(replace(spec, metrics=tuple(selected)), frames)

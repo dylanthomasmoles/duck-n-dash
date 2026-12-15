@@ -5,6 +5,8 @@ from unittest.mock import patch
 from streamlit.testing.v1 import AppTest
 
 from duckndash import Dashboard, Dataset, DuckDBEngine, PlotGroup, TimeSeriesPlot, XYPlot
+from duckndash.reports import snapshot
+from test_observed_periods import scans
 
 
 class PlotGroupTests(unittest.TestCase):
@@ -88,6 +90,29 @@ Dashboard('Mixed', Dataset('data/quotes.parquet'),
         app.multiselect(key='Mixed:plots').set_value(['After', 'Between', 'Before']).run()
         self.assertEqual(self.titles(app), ['Before', 'Between', 'After'])
         self.assertEqual([h.value for h in app.main.subheader], ['last'])
+
+    def test_selected_charts_export_separately_and_share_one_source_query(self):
+        app = AppTest.from_string(self.script())
+        app.session_state['Grid:plots'] = ['Plot 4', 'Plot 1']
+        seen = []
+        reports = []
+
+        def capture(*args, **kwargs):
+            report = snapshot(*args, **kwargs)
+            reports.append(report)
+            return report
+
+        with scans(seen), patch('duckndash.reports.snapshot', side_effect=capture):
+            app.run()
+            self.assertFalse(app.exception)
+            self.addCleanup(app.session_state['dashboard:Grid:engine'][1].close)
+            self.assertEqual(self.titles(app), ['Plot 1', 'Plot 4'])
+            self.assertEqual(seen, [(1, 0)])
+            app.button(key='Grid:generate_report').click().run()
+            self.assertFalse(app.exception or app.error)
+            self.assertEqual(seen, [(1, 0)])
+        self.assertEqual([(s.title, s.kind, s.group) for s in reports[0].sections],
+                         [('Plot 1', 'chart', 'Grouped charts'), ('Plot 4', 'chart', 'Grouped charts')])
 
     def test_hidden_grouped_one_way_is_not_queried_and_widgets_keep_keys(self):
         script = '''

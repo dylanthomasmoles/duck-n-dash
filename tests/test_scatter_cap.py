@@ -68,43 +68,41 @@ class ScatterCapTests(unittest.TestCase):
     def test_dashboard_export_reuses_one_bounded_materialization(self):
         from duckndash.reports import snapshot
 
-        for subplots in (False, True):
-            with self.subTest(subplots=subplots):
-                app = AppTest.from_string(f"""
+        app = AppTest.from_string(f"""
 import duckndash as d
 plot = d.ScatterPlot('Rows', 'x', 'y', max_rows=2)
-group = d.PlotGroup('Group', (plot,), as_subplots={subplots!r})
+group = d.PlotGroup('Group', (plot,))
 d.Dashboard('Cap', d.Dataset({str(self.path)!r}), (), plots=(group,)).render()
 """)
-                queries = []
-                reports = []
-                row_requests = []
-                rows = d.DuckDBEngine.rows
+        queries = []
+        reports = []
+        row_requests = []
+        rows = d.DuckDBEngine.rows
 
-                def record_rows(engine, *args, **kwargs):
-                    row_requests.append(kwargs['_sample'])
-                    return rows(engine, *args, **kwargs)
+        def record_rows(engine, *args, **kwargs):
+            row_requests.append(kwargs['_sample'])
+            return rows(engine, *args, **kwargs)
 
-                def capture(*args, **kwargs):
-                    result = snapshot(*args, **kwargs)
-                    reports.append(result)
-                    return result
+        def capture(*args, **kwargs):
+            result = snapshot(*args, **kwargs)
+            reports.append(result)
+            return result
 
-                with (scans(queries), patch('duckndash.theme._in_streamlit', return_value=False),
-                      patch('duckndash.theme.current_report_theme', return_value=None),
-                      patch.object(d.DuckDBEngine, 'rows', record_rows),
-                      patch('duckndash.reports.snapshot', side_effect=capture)):
-                    app.run()
-                    self.assertFalse(app.exception)
-                    engine = app.session_state['dashboard:Cap:engine'][1]
-                    self.addCleanup(engine.close)
-                    self.assertEqual(queries, [(1, 0)])
-                    raw = json.loads(app.get('plotly_chart')[0].proto.spec)
-                    self.assertIn('Sample of 2', str(raw['layout']))
-                    self.assertEqual([value.height for key, value in engine._cache.items()
-                                      if key[0] == 'rows'], [3])
-                    app.button(key='Cap:generate_report').click().run()
-                    self.assertFalse(app.error)
-                    self.assertEqual(queries, [(1, 0)])
-                    self.assertEqual(row_requests, [(2, 42), (2, 42)])
-                    self.assertEqual(json.loads(reports[0].sections[0].content), raw)
+        with (scans(queries), patch('duckndash.theme._in_streamlit', return_value=False),
+              patch('duckndash.theme.current_report_theme', return_value=None),
+              patch.object(d.DuckDBEngine, 'rows', record_rows),
+              patch('duckndash.reports.snapshot', side_effect=capture)):
+            app.run()
+            self.assertFalse(app.exception)
+            engine = app.session_state['dashboard:Cap:engine'][1]
+            self.addCleanup(engine.close)
+            self.assertEqual(queries, [(1, 0)])
+            raw = json.loads(app.get('plotly_chart')[0].proto.spec)
+            self.assertIn('Sample of 2', str(raw['layout']))
+            self.assertEqual([value.height for key, value in engine._cache.items()
+                              if key[0] == 'rows'], [3])
+            app.button(key='Cap:generate_report').click().run()
+            self.assertFalse(app.error)
+            self.assertEqual(queries, [(1, 0)])
+            self.assertEqual(row_requests, [(2, 42), (2, 42)])
+            self.assertEqual(json.loads(reports[0].sections[0].content), raw)

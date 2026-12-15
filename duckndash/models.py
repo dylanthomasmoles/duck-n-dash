@@ -80,7 +80,16 @@ def naive_datetime(value):
     return value
 
 
+@dataclass(frozen=True)
+class _NanosecondBound:
+    """An exact, inclusive internal query bound."""
+
+    value: int
+
+
 def time_bound_ns(value, *, upper=False):
+    if isinstance(value, _NanosecondBound):
+        return value.value
     if isinstance(value, datetime):
         instant = naive_datetime(value)
     elif isinstance(value, date):
@@ -399,7 +408,11 @@ def reference_grain(metric, grain):
 
 def validate_reference_boundaries(boundaries, grain):
     for boundary in boundaries:
-        aligned = ((grain != 'weekly' or boundary.weekday() == 0)
+        ns = time_bound_ns(boundary)
+        quantum = {'second': 1_000_000_000, 'minute': 60_000_000_000,
+                   'hourly': 3_600_000_000_000}.get(grain, 86_400_000_000_000)
+        aligned = (ns % quantum == 0
+                   and (grain != 'weekly' or boundary.weekday() == 0)
                    and (grain != 'monthly' or boundary.day == 1)
                    and (grain != 'annually' or (boundary.month, boundary.day) == (1, 1)))
         if not aligned:

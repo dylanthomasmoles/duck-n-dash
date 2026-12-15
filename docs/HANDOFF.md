@@ -1,23 +1,51 @@
 # DuckNDash — project handoff
 
+## Plot group simplification
+
+Delete `as_subplots=True` to migrate a PlotGroup. Selected charts render
+and export independently in author order. Group legend styling still
+supplies defaults to each chart, and compatible displays share the same
+query plan. The selection fixture used one Parquet materialization for
+two charts and added zero on export.
+
+## Shared event inputs for time series
+
+`annotations` and `reference_periods` accept date-or-datetime-to-label
+mappings or tuples of annotation objects. Markers retain their individual
+styles. Reference periods use only timestamps and labels, sort starts
+chronologically, and allow repeated labels. Duplicate starts, including
+a date paired with its midnight datetime, receive a validation error.
+The former label-to-date mapping receives an error with the new syntax.
+
+The source, cached and staged paths use exact nanosecond bounds for
+half-open intervals. The intraday regression kept the row one nanosecond
+before the split in the old interval and assigned the boundary row to the
+new interval. A rolling mean used minute source values on a second-grain
+chart. Compatible cached means added zero Parquet scans. A zoomed DataView
+chart in exported HTML preserved its value while clipping its geometry.
+
+Equivalent mappings and annotation tuples produced identical values and
+query counts. Cold rendering used one Parquet frame materialization and
+three Arrow segment calculations, and export reused the resolved results.
+The dashboard and export showed matching grouped segment references.
+All **314 tests** passed.
+
 ## Average line presentation
 
 Time-series legends use the primary traces. A single primary series stays
-legend-free by default, and explicit legend settings and subplot legends
-remain available. Legend toggles control the reference traces and their
+legend-free by default. Explicit legend settings remain available. Legend toggles control the reference traces and their
 rounded, translucent cards. Reference values and cards follow the left
 endpoint after segment and viewport clipping, facing into the visible area.
 
-`reference_periods` now maps a label to a start date, for example
-`{"Pricing launch": date(2026, 4, 1)}`. The display sorts the starts and
-passes the same boundary pairs to the engine. Duplicate starts and the old
-date-keyed spelling raise errors. Regression checks retain the reference
+`reference_periods` accepts the same event inputs as `annotations`.
+The display sorts the starts before passing the boundary pairs to the
+engine. Regression checks retain the reference
 values, zero Parquet scans for compatible cached segment means, and the
 existing source-backed scans for segment ratios.
 
 Headless Chrome verified badge geometry, contrasting translucent fills,
-the single-series legend default and linked subplot toggles in the light
-and dark dashboard and in both exported HTML themes. All **312 tests** passed.
+and the single-series legend default in the light and dark dashboard
+and in both exported HTML themes. All **312 tests** passed.
 
 ## Average line modes
 
@@ -131,8 +159,7 @@ lines retain full resolution. Demand retains the uncapped default.
 
 The capped chart used one bounded Parquet materialization on cold load.
 Cached chart requests and same-rerun export added zero scans. Parsed
-dashboard and report figures matched both independently and inside a
-subplot group. Tests cover empty, below-cap, exact-cap and over-cap
+dashboard and report figures matched for individual charts in a group. Tests cover empty, below-cap, exact-cap and over-cap
 populations, repeatability, membership, duplicates and trace alignment.
 
 | Demand scatter | Default, full → capped | Silver, full → capped |
@@ -338,25 +365,7 @@ results.
   legend group, without extra legend entries. The report's print button
   takes a fresh SVG from the interactive figure, including its visibility
   state. A browser print shortcut uses the initially prepared SVG.
-- `PlotGroup(as_subplots=True)` composes finished single-axis Cartesian
-  figures, including custom plots and compatible `customise` callbacks.
-  Panel titles, primary axes, annotations, bar labels and reference badges
-  keep their panel coordinates. The group owns the outer sizing, margins
-  and legend. Secondary axes, nested layouts, colorbars and conflicting
-  figure-wide settings such as incompatible bar modes are rejected. Errors
-  identify the affected displays and feature. Validation compares effective
-  panel settings, including Plotly template defaults. All authored members
-  receive configuration checks. Only selected panels resolve data and build
-  figures, so a callback-created incompatibility or a conflict between
-  figures surfaces when the panel is selected. Dashboard and report pack
-  selected panels in authored order and distribute incomplete rows across
-  the full available width.
-- Single-metric panels share legend entries by group. Multi-metric panels
-  qualify each metric by group, and matching series in neighboring panels
-  use the same identity, color and toggle as their reference lines and
-  badges. Generated palette colors are aligned across panels. Callback
-  colors outside the generated palette retain their authored values.
-- TimeSeriesPlot accepts label-keyed `reference_periods`. Boundaries start
+- TimeSeriesPlot accepts date-or-datetime-keyed `reference_periods`. Boundaries start
   their periods, and the surrounding intervals remain included.
   `average_lines` continues to choose the calculation. Aligned means use
   matching cached period values where possible. Overall ratios use
@@ -368,27 +377,6 @@ results.
 
 ### Verification
 
-All **282 tests** passed with `python -m unittest discover -s tests`
-in the project environment. All 16 focused chart presentation tests passed.
-
-Selection tests confirm zero queries or callbacks for hidden panels in
-fully and partially hidden groups. A cold visible time series used one
-Parquet materialization, and revealing an incompatible XY panel added only
-that panel's materialization before rejecting the group. Unified hover
-conflicts with the default closest hover when both panels are selected.
-Layout tests cover a full-width third panel and two equally spaced final
-panels in a five-panel export, with one shared materialization and zero
-additional materializations after changing selection.
-
-The AppTest subplot fixture makes one temporal series Parquet
-materialization for three compatible panels, including a line-dash and
-axis-title callback, and adds zero on export. The
-standalone comparison with a temporal union, an annotation and a separate
-XY query recorded two Parquet frame materializations in each layout.
-The mixed BarPlot, ScatterPlot and LinePlot fixture recorded three initial
-Parquet frame materializations in either layout and zero for a repeat
-export. The multi-metric time-series fixture used one initial shared
-Parquet frame materialization across three panels.
 Annotation bounds are separate scalar metadata work. The segmented fixture
 recorded zero added Parquet frame scans for three cached interval means,
 including the empty-interval variant, and three source-backed aggregate
@@ -398,17 +386,6 @@ returned zero for the absent channel with full fill and NULL with activity
 fill in both segments, with two cold Parquet materializations and zero
 warm Parquet materializations. The warm calculation used two cached Arrow
 materializations.
-
-Headless Chrome rendered the offline report with five Cartesian panels,
-bar paths and vertically rotated labels, raw scatter points, raw lines
-and badge paths. It also rendered the callback's axis title, purple line
-color and dotted dash. A legend click hid the matching sales traces across panels and their badges
-while keeping quotes visible. The print button regenerated the SVG from
-the current figure state. Live dashboard appearance, dark-theme badge
-legibility, browser zoom and resize, and the final printed page remain
-unverified. AppTest covers dashboard
-composition and export reuse. Badge text sizing approximates monospace
-glyph width, so browser font fallback can affect padding.
 
 ## Next-release build
 
