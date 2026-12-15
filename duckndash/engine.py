@@ -5,7 +5,7 @@ from threading import RLock
 
 import duckdb
 
-from .models import BinSpec, Dataset, DerivedMetric, Metric, QuerySpec, RollingMetric, CalendarWindow, NumericWindow, DurationWindow, reference_grain, time_bound_ns, validate_reference_boundaries
+from .models import BinSpec, Dataset, DerivedMetric, Metric, QuerySpec, RollingMetric, CalendarWindow, NumericWindow, DurationWindow, _NanosecondBound, reference_grain, time_bound_ns, validate_reference_boundaries
 from dataclasses import replace
 import sqlglot
 from sqlglot import exp
@@ -16,6 +16,12 @@ from .cached_metrics import ACTIVE, GROUP_COUNT, CachedQuery, augment, input_nam
 
 _CALENDAR_UNITS = {'second': 'second', 'minute': 'minute', 'hourly': 'hour', 'daily': 'day',
                    'weekly': 'week', 'monthly': 'month', 'annually': 'year'}
+
+
+# DuckDB accepts INT64_MIN as finite. INT64_MIN + 1 and INT64_MAX
+# represent infinities and cannot be passed to make_timestamp_ns.
+_TIMESTAMP_NS_MIN = -(2**63)
+_TIMESTAMP_NS_MAX = 2**63 - 2
 
 
 class _FrameDataset:
@@ -276,12 +282,14 @@ class DuckDBEngine(PopulationStages):
             self._connection.close()
 
     def _refresh(self):
-        version = (self.dataset.version(), repr(self.dataset))
+        frame_backed = isinstance(self.dataset, _FrameDataset)
+        manifest = self.dataset.version() if frame_backed else self.dataset._manifest()
+        version = (manifest, repr(self.dataset))
         if version != self._version:
-            if isinstance(self.dataset, _FrameDataset):
+            if frame_backed:
                 self._connection.from_arrow(self.dataset.frame.to_arrow()).create_view("source", replace=True)
             else:
-                self._connection.read_parquet(self.dataset.files(), union_by_name=True).create_view("source", replace=True)
+                self._connection.read_parquet([p for p, _, _ in manifest], union_by_name=True).create_view("source", replace=True)
             sql = self.dataset.preparation_sql
             available = self._connection.sql(sql).columns
             sql = self._append_columns(sql, self.dataset.columns, available)
@@ -297,6 +305,8 @@ class DuckDBEngine(PopulationStages):
 
     def refresh(self):
         with self._lock:
+            if not isinstance(self.dataset, _FrameDataset):
+                self.dataset._invalidate_render_manifest()
             self._version = None
             self._refresh()
 
@@ -341,8 +351,9 @@ class DuckDBEngine(PopulationStages):
                 f"SELECT DISTINCT {c} FROM prepared WHERE {c} IS NOT NULL ORDER BY 1").fetchall())
         return self._cached(("options", column, kind), compute)
 
-    def _where(self, filters):
+    def _where(self, filters, *, native_time_axis=None):
         clauses, params = [], []
+        no_match = False
         for f in filters:
             self._check_filter_column(f.column)
             if f.scope is not None:
@@ -362,6 +373,19 @@ class DuckDBEngine(PopulationStages):
                 temporal = self._columns[f.column].startswith(('DATE', 'TIMESTAMP'))
                 if temporal:
                     self._time_column(f.column)
+                native = (f.column == native_time_axis and low is not None and high is not None)
+                if native:
+                    left = max(time_bound_ns(low), _TIMESTAMP_NS_MIN)
+                    right = min(time_bound_ns(high, upper=True), _TIMESTAMP_NS_MAX)
+                    if left > right:
+                        no_match = True
+                    else:
+                        clauses.extend((f"{c} >= make_timestamp_ns(?)", f"{c} <= make_timestamp_ns(?)"))
+                        params.extend((left, right))
+                        if left == _TIMESTAMP_NS_MIN:
+                            # The negative-infinity sentinel sorts just above INT64_MIN.
+                            clauses.append(f"isfinite({c})")
+                    continue
                 expression = f'epoch_ns(CAST({c} AS TIMESTAMP_NS))' if temporal else c
                 if low is not None:
                     clauses.append(f"{expression} >= ?")
@@ -371,7 +395,7 @@ class DuckDBEngine(PopulationStages):
                     params.append(time_bound_ns(high, upper=True) if temporal else high)
             else:
                 raise ValueError(f"Unsupported predicate: {f.operator}")
-        return " AND ".join(clauses) or "TRUE", params
+        return ("FALSE", []) if no_match else (" AND ".join(clauses) or "TRUE", params)
 
     def _set_scopes(self, filters):
         self._scoped_filters = tuple(f for f in filters if f.scope is not None)
@@ -726,6 +750,10 @@ class DuckDBEngine(PopulationStages):
 
     def _effective_time_bounds(self, spec):
         axis, low, high = self._time_reporting(spec)
+        if low is not None and high is not None:
+            self._where(spec.filters)
+            return low, high
+
         def compute():
             where, params = self._where(spec.filters)
             t = self._column(axis)
@@ -768,7 +796,12 @@ class DuckDBEngine(PopulationStages):
         if axis in spec.group_by:
             raise ValueError('Time column cannot also be a grouping column')
         unit = _CALENDAR_UNITS[spec.grain]
-        where, params = self._where(spec.filters)
+        # Compare the physical nanosecond axis directly to enable Parquet
+        # pruning. Leave scoped predicates and staged populations unchanged.
+        native_axis = (axis if self._columns[axis] == 'TIMESTAMP_NS'
+                       and not isinstance(self.dataset, _FrameDataset)
+                       and not self.dataset.post_filter_columns and not unwindowed else None)
+        where, params = self._where(spec.filters, native_time_axis=native_axis)
         low_sql = 'min(__de_ns)'
         high_sql = 'max(__de_ns)' + (' + 86400000000000 - 1' if self._columns[axis] == 'DATE' else '')
         if low is not None:
@@ -824,7 +857,10 @@ class DuckDBEngine(PopulationStages):
                         and references.get(name) is not None):
                     selected.append(f'{references[name]} AS {quote(input_name(name))}')
 
-        ctes.insert(0, f'bounds AS (SELECT {low_sql} AS lo, {high_sql} AS hi FROM raw HAVING count(*) >= 0)')
+        # An impossible native source predicate has no reporting grid. Skip
+        # evaluating its unused bounds, which may fall outside BIGINT.
+        having = '> 0' if native_axis is not None and where == 'FALSE' else '>= 0'
+        ctes.insert(0, f'bounds AS (SELECT {low_sql} AS lo, {high_sql} AS hi FROM raw HAVING count(*) {having})')
         if dimension_cte and (unwindowed or cache_inputs):
             ctes.insert(2, dimension_cte[2:])
         if unwindowed:
@@ -870,11 +906,11 @@ class DuckDBEngine(PopulationStages):
         return sql, params
 
     @population_query
-    def time_series_averages(self, spec, modes='overall'):
+    def time_series_averages(self, spec, modes='period'):
         """Mean source-period or overall reporting-population references per group."""
         from .models import reference_modes
         from functools import reduce
-        selected = reference_modes(modes, spec.metrics)
+        selected = reference_modes(modes, spec.metrics, self.metrics)
         if not selected:
             import polars as pl
             return (self._connection.sql(f'SELECT {", ".join(self._column(g) for g in spec.group_by)} '
@@ -882,11 +918,11 @@ class DuckDBEngine(PopulationStages):
         if self.dataset.post_filter_columns and any(self._has_rolling(n) for n in selected):
             self._compile(replace(spec, metrics=tuple(selected)))  # Preserve rolling-input restrictions.
         frames = []
-        for mode in ('overall', 'mean'):
+        for mode in ('period', 'mean'):
             names = tuple(n for n in selected if selected[n] == mode)
             if names:
                 subset = replace(spec, metrics=names)
-                frames.append(self._overall_references(subset) if mode == 'overall' else self._mean_references(subset))
+                frames.append(self._overall_references(subset) if mode == 'period' else self._mean_references(subset))
         if spec.group_by:
             frame = reduce(lambda a,b: a.join(b, on=list(spec.group_by), how='full', coalesce=True, nulls_equal=True), frames)
             frame = frame.sort(list(spec.group_by), nulls_last=True)
@@ -1068,7 +1104,7 @@ class DuckDBEngine(PopulationStages):
                 import polars as pl
                 groups = list(spec.group_by)
                 population_groups = periods.select(groups).unique() if groups else None
-                axis = pl.col(spec.x).cast(pl.Date)
+                axis = pl.col(spec.x).cast(pl.Datetime('ns')).cast(pl.Int64)
                 start, stop = segment
                 if start is not None:
                     periods = periods.filter(axis >= start)
@@ -1145,11 +1181,10 @@ class DuckDBEngine(PopulationStages):
 
     def time_series_reference_periods(self, spec, *, modes, boundaries):
         """Resolve opted-in references over half-open, grain-aligned intervals."""
-        from datetime import timedelta
         import polars as pl
         from .models import reference_modes
 
-        selected = reference_modes(modes, spec.metrics)
+        selected = reference_modes(modes, spec.metrics, self.metrics)
         dates = tuple(boundary for boundary, _ in boundaries)
         validate_reference_boundaries(dates, spec.grain)
         for name, mode in selected.items():
@@ -1167,36 +1202,37 @@ class DuckDBEngine(PopulationStages):
             # whether a boundary falls before or after the reporting interval.
             primary = next((entry.frame for key, entry in reversed(self._cache.items())
                             if key[:3] == shape and entry.frame.height), None)
-            first = time_bound_ns(primary[spec.x].min()) if primary is not None else None
-            last = time_bound_ns(primary[spec.x].max()) if primary is not None else None
-            observed_dates = primary[spec.x].cast(pl.Date) if primary is not None else None
+            observed = primary[spec.x].cast(pl.Datetime('ns')).cast(pl.Int64) if primary is not None else None
+            first = observed.min() if observed is not None else None
+            last = observed.max() if observed is not None else None
             for start, stop, label in zip(starts, stops, labels):
-                end = stop - timedelta(days=1) if stop is not None else None
-                if ((start is not None and high is not None and time_bound_ns(start) > high)
-                        or (end is not None and low is not None and time_bound_ns(end, upper=True) < low)):
+                start_ns = time_bound_ns(start) if start is not None else None
+                stop_ns = time_bound_ns(stop) if stop is not None else None
+                if ((start_ns is not None and high is not None and start_ns > high)
+                        or (stop_ns is not None and low is not None and stop_ns <= low)):
                     continue
-                if ((high is None and last is not None and start is not None and time_bound_ns(start) > last)
-                        or (low is None and first is not None and stop is not None and time_bound_ns(stop) <= first)):
+                if ((high is None and last is not None and start_ns is not None and start_ns > last)
+                        or (low is None and first is not None and stop_ns is not None and stop_ns <= first)):
                     continue
-                if observed_dates is not None:
-                    within = observed_dates
-                    if start is not None:
-                        within = within.filter(within >= start)
-                    if stop is not None:
-                        within = within.filter(within < stop)
+                if observed is not None:
+                    within = observed
+                    if start_ns is not None:
+                        within = within.filter(within >= start_ns)
+                    if stop_ns is not None:
+                        within = within.filter(within < stop_ns)
                     if not len(within):
                         continue
                 start_bound = spec.start
-                if start is not None and (low is None or time_bound_ns(start) > low):
-                    if low is not None or first is None or time_bound_ns(start) > first:
-                        start_bound = start
+                if start_ns is not None and (low is None or start_ns > low):
+                    if low is not None or first is None or start_ns > first:
+                        start_bound = _NanosecondBound(start_ns)
                 end_bound = spec.end
-                if end is not None and (high is None or time_bound_ns(end, upper=True) < high):
-                    if high is not None or last is None or time_bound_ns(stop) <= last:
-                        end_bound = end
+                if stop_ns is not None and (high is None or stop_ns - 1 < high):
+                    if high is not None or last is None or stop_ns <= last:
+                        end_bound = _NanosecondBound(stop_ns - 1)
                 bounded = replace(spec, start=start_bound, end=end_bound)
                 frames = []
-                for mode in ('mean', 'overall'):
+                for mode in ('mean', 'period'):
                     names = tuple(name for name, choice in selected.items() if choice == mode)
                     if not names:
                         continue
@@ -1205,7 +1241,7 @@ class DuckDBEngine(PopulationStages):
                         frames.append(self.time_series_averages(subset, modes=mode))
                     else:
                         with self._population(subset.filters, subset):
-                            frames.append(self._mean_references(subset, cached_spec=spec, segment=(start, stop))
+                            frames.append(self._mean_references(subset, cached_spec=spec, segment=(start_ns, stop_ns))
                                           if mode == 'mean' else self._overall_references(subset))
                 if frames:
                     reference = self._merge_references(replace(spec, metrics=tuple(selected)), frames)
@@ -1276,17 +1312,23 @@ class DuckDBEngine(PopulationStages):
             return self._cached(key, compute).frame.select(columns)
 
     @population_query
-    def explain(self, spec):
+    def explain(self, spec, *, analyze=False):
+        """Compile a source query and optionally execute it for a runtime JSON plan."""
         with self._lock:
             self._metric_registry_key()
             self._refresh()
             sql, params = self._compile(spec)
             sql, params = self._bind(sql, params)
-            return {"sql": sql, "parameters": params,
-                    "plan": self._connection.sql(sql, params=params).explain()}
+            if analyze:
+                import json
+                plan = json.loads(self._connection.sql(
+                    'EXPLAIN (ANALYZE, FORMAT JSON) ' + sql, params=params).fetchall()[0][1])
+            else:
+                plan = self._connection.sql(sql, params=params).explain()
+            return {"sql": sql, "parameters": params, "plan": plan}
 
     @population_query
-    def rows(self, columns, *, filters=(), order_by=(), non_null=()):
+    def rows(self, columns, *, filters=(), order_by=(), non_null=(), _sample=None):
         """Project selected individual rows after stages; preserve duplicates/null y."""
         if any(f.scope is not None for f in filters):
             raise ValueError('Row queries do not support scoped predicates')
@@ -1297,16 +1339,26 @@ class DuckDBEngine(PopulationStages):
             raise ValueError('Row queries require unique projected columns')
         for column in columns + order_by + non_null:
             self._column(column)
-        key = ('rows', columns, repr(filters), order_by, non_null)
+        key = ('rows', columns, repr(filters), order_by, non_null, _sample)
         def compute():
-            where, params = self._where(filters)
-            for column in non_null:
-                where += f' AND {quote(column)} IS NOT NULL'
-            sql = f'SELECT {", ".join(quote(c) for c in columns)} FROM {self._report_source} WHERE {where}'
-            if order_by:
-                sql += ' ORDER BY ' + ', '.join(quote(c) for c in order_by)
+            sql, params = self._rows_sql(columns, filters, order_by, non_null, _sample)
             return self._connection.sql(sql, params=params).pl()
         return self._cached(key, compute)
+
+    def _rows_sql(self, columns, filters, order_by, non_null, sample):
+        where, params = self._where(filters)
+        for column in non_null:
+            where += f' AND {quote(column)} IS NOT NULL'
+        projection = ', '.join(map(quote, columns))
+        sql = f'SELECT {projection} FROM {self._report_source} WHERE {where}'
+        if sample is not None:
+            cap, seed = sample
+            # One lookahead row distinguishes a capped chart from an exact fit.
+            sql += f' ORDER BY hash(?, {projection}), {projection} LIMIT ?'
+            params.extend((seed, min(cap + 1, 2**63 - 1)))
+        elif order_by:
+            sql += ' ORDER BY ' + ', '.join(map(quote, order_by))
+        return sql, params
 
     @population_query
     def roc(self, actual, prediction, *, weight=None, filters=()):

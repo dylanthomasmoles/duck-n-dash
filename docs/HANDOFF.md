@@ -1,5 +1,315 @@
 # DuckNDash — project handoff
 
+## Plot group simplification
+
+Delete `as_subplots=True` to migrate a PlotGroup. Selected charts render
+and export independently in author order. Group legend styling still
+supplies defaults to each chart, and compatible displays share the same
+query plan. The selection fixture used one Parquet materialization for
+two charts and added zero on export.
+
+## Shared event inputs for time series
+
+`annotations` and `reference_periods` accept date-or-datetime-to-label
+mappings or tuples of annotation objects. Markers retain their individual
+styles. Reference periods use only timestamps and labels, sort starts
+chronologically, and allow repeated labels. Duplicate starts, including
+a date paired with its midnight datetime, receive a validation error.
+The former label-to-date mapping receives an error with the new syntax.
+
+The source, cached and staged paths use exact nanosecond bounds for
+half-open intervals. The intraday regression kept the row one nanosecond
+before the split in the old interval and assigned the boundary row to the
+new interval. A rolling mean used minute source values on a second-grain
+chart. Compatible cached means added zero Parquet scans. A zoomed DataView
+chart in exported HTML preserved its value while clipping its geometry.
+
+Equivalent mappings and annotation tuples produced identical values and
+query counts. Cold rendering used one Parquet frame materialization and
+three Arrow segment calculations, and export reused the resolved results.
+The dashboard and export showed matching grouped segment references.
+All **314 tests** passed.
+
+## Average line presentation
+
+Time-series legends use the primary traces. A single primary series stays
+legend-free by default. Explicit legend settings remain available. Legend toggles control the reference traces and their
+rounded, translucent cards. Reference values and cards follow the left
+endpoint after segment and viewport clipping, facing into the visible area.
+
+`reference_periods` accepts the same event inputs as `annotations`.
+The display sorts the starts before passing the boundary pairs to the
+engine. Regression checks retain the reference
+values, zero Parquet scans for compatible cached segment means, and the
+existing source-backed scans for segment ratios.
+
+Headless Chrome verified badge geometry, contrasting translucent fills,
+and the single-series legend default in the light and dark dashboard
+and in both exported HTML themes. All **312 tests** passed.
+
+## Average line modes
+
+`average_lines=True` now means `"period"`. Both modes use the same
+source-period mean for base metrics. Rolling references resolve the mode
+from their unwindowed source and use its reference grain for means.
+With `"period"`, a `DerivedMetric` is evaluated over the full reporting
+period or segment.
+Use `"mean"` for an additive derived metric when the intended line is a
+daily average. The former `"overall"` spelling gives a migration error.
+The starter now declares planned income per quote as a derived metric.
+
+The regression fixture returned 3 policies per day in both modes and
+£350 per policy as a mean of the defined daily ratios versus £400 per
+policy as a ratio of totals, for both the derived and rolling plots.
+Grouped and segmented references matched
+across the dashboard, standalone plots and export. For two compatible
+base-metric panels, first load and Apply each used one shared Parquet
+materialization and one Arrow reference calculation. Switching modes
+and returning to the cached selection added zero materializations.
+All **309 tests** and the million-row benchmark passed.
+
+## Exact bootstrap weight generation
+
+The bootstrap now draws one Dirichlet weight vector per draw using the
+original contribution multiplicities. Every metric and group uses those
+same weights. The evaluator's per-group normalization cancels the common
+scale. Exact compression, observed values, batching and cache keys retain
+their existing behavior.
+
+The Trading benchmark selected **Conversion uncertainty** and applied
+`Direct` after loading `WaddleMarket`. It used 1,000 draws, 40,580 distinct
+contribution vectors, seed 42, a 64 MiB working-memory setting and NumPy
+2.5.4. Five fresh AppTest processes per sampler ran in alternating order.
+The Gamma control substituted raw weights at the sampler call and shared
+the same evaluator and dashboard code.
+
+| Median | Gamma | Dirichlet |
+| --- | ---: | ---: |
+| Weight generation | 422.8 ms | 277.4 ms |
+| Apply | 732.7 ms | 582.1 ms |
+| Return to cached selection | 26.0 ms | 26.0 ms |
+| Process peak RSS through Apply | 408.8 MiB | 409.9 MiB |
+
+Returning to either cached selection generated zero batches. Observed
+values matched exactly. Outputs at the same seed differed by up to
+`2.18e-14` for conversion and `4.92e-12` for average premium on this
+fixture. All draws matched within `1e-12` relative and absolute
+tolerances. Fixed-seed runs with the new sampler were exactly repeatable
+in the regression tests. All **18 bootstrap tests** passed, including
+the identical-Gamma-weight normalization comparison and empty results.
+
+## Native nanosecond pruning
+
+Wide closed source ranges use the same native comparisons after
+intersection with DuckDB's finite nanosecond range
+(`-9223372036854775808` through `9223372036854775806`). A disjoint
+source predicate returns no rows. A lower clamp explicitly excludes
+negative infinity, whose sentinel sorts just above the finite minimum.
+Nulls and positive infinity remain excluded. Reporting bounds and
+rolling history keep their existing rules. With a narrower reporting
+window, year-9999 and year-1 source endpoints matched the wrapped
+predicate, including cached results. All **304 tests** passed. The
+ordered Trading rerun confirmed output parity and **1 of 37** row groups
+read, compared with 37 for the wrapped predicate. Median Apply over 12
+pairs was 21.65 ms wrapped and 20.21 ms native.
+
+The scatter cap was already committed and pushed as `2d20493` before
+this experiment. The Trading benchmark uses all 300,000 real fixture
+observations, an upfront premium column, grouped temporal metrics and a
+rolling series. It compares the original microsecond Parquet file with
+ordered and shuffled copies stored as `TIMESTAMP_NS`. The copies add a
+deterministic sub-microsecond offset and use 8,192-row Parquet groups.
+
+| Trading input | Selective week, runtime row groups read | Apply median over 12 cold pairs |
+| --- | ---: | ---: |
+| Ordered `TIMESTAMP_NS` | 37 → 1 | 21.62 → 20.14 ms |
+| Shuffled `TIMESTAMP_NS` | 37 → 37 | 22.09 → 22.07 ms |
+| Original `TIMESTAMP` | 6 → 6 | — |
+
+For the ordered week, runtime scanned rows fell from 300,000 to 4,488.
+The native path was faster in all 12 ordered Apply pairs. A broad ordered
+range read 25 of 37 groups. Open ranges kept the wrapped predicate.
+Compiled results matched for nanosecond endpoints, inclusive dates,
+scoped date and category filters, and rolling history.
+
+The engine uses native comparisons for closed, unscoped range predicates
+on the reporting axis of Parquet-backed temporal queries when that axis
+is `TIMESTAMP_NS`. Frame-backed engines, post-filter populations,
+unwindowed reference queries, other timestamp types, and other query
+shapes retain their existing path. Runtime pruning depends on Parquet
+statistics and the layout of the data.
+
+The full suite passed **301 tests** and the million-row benchmark passed.
+Reproduce with `PYTHONPATH=. .venv/bin/python scripts/benchmark_timestamp_ns.py --runs 12`.
+Individual runtime profiles and Apply samples are in the
+[performance results](performance-optimisation-results.json). Cache byte
+budgets, native prepared storage and broader planner changes remain
+deferred pending evidence of a representative bottleneck.
+
+## Opt-in scatter cap
+
+`ScatterPlot(max_rows=20_000)` caps the chart's filtered observations.
+DuckDB drops null x values, then ranks the projected rows using seed 42
+and the projected values as tie-breakers. Each observation keeps its y,
+group and hover values together. Duplicate observations remain eligible.
+The resolver requests at most the cap plus one lookahead row to tell
+whether to add the sample label, without preparing the full frame for
+the chart. `data()`, plot-backed tables, uncapped scatters and ordered
+lines retain full resolution. Demand retains the uncapped default.
+
+The capped chart used one bounded Parquet materialization on cold load.
+Cached chart requests and same-rerun export added zero scans. Parsed
+dashboard and report figures matched for individual charts in a group. Tests cover empty, below-cap, exact-cap and over-cap
+populations, repeatability, membership, duplicates and trace alignment.
+
+| Demand scatter | Default, full → capped | Silver, full → capped |
+| --- | ---: | ---: |
+| Observations | 191,949 → 20,000 | 63,983 → 20,000 |
+| Plotly payload | 5.20 → 0.55 MB (89.5% smaller) | 1.73 → 0.55 MB (68.5% smaller) |
+| Cold server preparation | 2.39 → 7.25 ms | 2.35 → 4.42 ms |
+| Cached server preparation | 0.10 → 0.13 ms | 0.10 → 0.12 ms |
+| Headless Chrome render | 3,486 → 386 ms | 1,321 → 405 ms |
+| Headless Chrome zoom | 1,437 → 142 ms | 474 → 146 ms |
+| Fresh-process scatter peak RSS | 284 → 216 MB | 212 → 204 MB |
+
+The table uses five latency samples per configuration. Each server
+configuration ran in a fresh process, and browser measurements ran
+separately. Every capped Chrome render was faster than every corresponding
+full-resolution run. Both plans read the same four selected Parquet row
+groups for each filter.
+
+Whole-dashboard medians on initial load, first Silver Apply, return to
+the cached default and export were 420 → 409, 187 → 180, 187 → 160 and
+492 → 426 ms. Total chart payload on default load was 23.87 → 19.22 MB.
+Fresh-process dashboard peak RSS was 1.526 → 1.512 GB in this run. The
+previous prototype run showed a small increase, so the dashboard memory
+results do not establish a consistent reduction. All **298 tests** passed.
+
+Reproduce with `PYTHONPATH=. .venv/bin/python scripts/benchmark_performance_experiments.py scatter --configuration baseline --runs 5`,
+then select `candidate` and repeat both with `--filtered` for Silver.
+Use `--html` to generate a browser fixture and the script's `browser`
+command to measure it. Run `scripts/benchmark_dashboard.py demand --runs 5`
+with and without `--scatter-cap` for whole-dashboard measurements.
+See the native nanosecond pruning section above for the follow-up experiment.
+
+## Performance optimisations
+
+Implemented section 1 of the [performance plan](performance-optimisation-plan.md)
+against `621d89c` and ran its four follow-up experiments. The measurements in
+[performance results](performance-optimisation-results.json) include commands,
+fixture settings, versions, scans and process RSS.
+
+### Engine and dashboard
+
+- The dashboard pins a lazily resolved manifest for one render, including
+  initialization, Refresh, sidebar, displays and export. Registration uses
+  those same paths, and each file contributes one metadata stat. Added,
+  removed and replaced files invalidate the engine cache on the next render.
+  Explicit Refresh rebuilds and replaces any manifest already resolved
+  during the render. Later work in that render reuses the replacement.
+  Standalone engines still resolve current files. Render scope clears on
+  exceptions and frame-backed engines need no manifest.
+- Closed temporal intervals use their validated endpoints directly. This
+  removes the scalar source bounds query without changing the reporting CTE,
+  calendar grid, rolling history or open-interval lookups.
+- `engine.explain(spec, analyze=True)` profiles compiled, source-backed SQL
+  even when the result is cached. Default explain still returns its textual
+  plan. DuckDB 2.0's operator and row-group measurements are recorded when
+  available. The experiment treats missing counters as unavailable. In
+  particular, the metadata-only `COUNT(*)` probe returned no operator tree.
+
+| Fixture | First load, ms | Apply, ms | Cached return, ms | Export, ms | Manifest resolutions, first / cached |
+| --- | ---: | ---: | ---: | ---: | --- |
+| Trading | 1,579 → 1,616 | 858 → 872 | 103 → 103 | 323 → 326 | 28 / 23 → 1 / 1 |
+| Demand | 423 → 420 | 189 → 187 | 189 → 186 | 498 → 491 | 30 / 17 → 1 / 1 |
+| 32 files, 131,072 rows | 65.0 → 63.3 | 19.3 → 17.9 | 12.5 → 11.1 | 58.6 → 56.7 | 4 / 2 → 1 / 1 |
+
+The server medians use five fresh AppTest sessions for each configuration,
+with a fresh process for each fixture and configuration. DuckDB used its
+2-thread, 512 MB DuckNDash defaults. Plan inspection ran separately from
+latency measurements. Its operator counts describe textual plans.
+Runtime rows and row groups in the experiment profiles come from DuckDB
+runtime JSON. Trading's planned Parquet operators fell from 12 to 11 each
+on first load and Apply, while Demand stayed at 15 and 13. Demand cache
+return and export had zero DuckDB API calls. Trading's cache return and
+export each perform the same Arrow-side work and plan zero Parquet scans.
+The benchmark reports exact query hits, superset hits, cached augmentation
+and source-backed queries separately from other engine cache lookups.
+In the 32-file fixture, the first 7-day rolling and mean-reference toggles
+each planned one Arrow scan and zero Parquet scans. The rolling toggle
+recorded one query augmentation and zero source-backed queries. Their
+medians were 18.7 → 16.4 ms and 19.9 → 16.9 ms, respectively.
+
+Trading and both synthetic fixtures produced matching chart hashes in all
+phases. Demand figures matched except for floating-point reduction order
+in the two DoubleLift prediction series. A paired comparison on load,
+Apply and cached return matched at a 1e-12 tolerance, with maximum absolute
+difference 1.39e-16. The mixed explicit and implicit display test retained
+the **1 / 1 / 0** aggregate materialization sequence and added zero resolved
+aggregate work on export. The combined-memory fallback and standalone OOM
+tests passed. The full suite passed **295 tests**, and the million-row
+benchmark passed.
+
+### Targeted experiments
+
+- **Demand scatter cap. Advance an opt-in follow-up.** The seeded chart-only
+  prototype projects the selected row's x, y, group and hover fields together
+  and ranks them in DuckDB before Polars transfer. The prototype uses a
+  distinct settings-aware cache key, adds a sample label, and exports the
+  same figure. The parity check compares parsed Plotly figures so template
+  key order has no effect. Separate checks cover sample membership,
+  repeatability, and full-resolution standalone data and plot-backed tables.
+  The candidate passed five fresh-process checks each for the default
+  Demand selection and the Silver selection.
+  The default Demand filter returned 191,949 points at 5.20 MB versus 20,000
+  at 0.55 MB. Silver returned 63,983 points at 1.73 MB versus 20,000 at
+  0.55 MB. Cold transfer for the default increased from about 2.4 to 7 ms,
+  while serialization fell from 24 to 3 ms. Both plans scanned one Parquet
+  source and all 18 row groups. Headless Chrome medians across five runs
+  were 3,422 → 402 ms for Plotly render and 1,374 → 146 ms for an x-axis
+  zoom. Whole-dashboard AppTest medians were 420 → 398 ms on load,
+  186 → 160 ms on cached return and 491 → 425 ms on export. The isolated
+  chart process used less peak RSS, while whole-dashboard peak RSS moved
+  from 1.50 to 1.55 GB in this run. Recheck process memory on representative
+  dashboards before release.
+- **Native timestamps. Advance only the selective ordered TIMESTAMP_NS
+  case for follow-up.** The actual compiled predicate rewrite matched
+  DATE, second, millisecond, microsecond and nanosecond axes across
+  bounded, open and inclusive-date intervals, scoped metrics and rolling
+  history. Sub-microsecond bound parameters were checked separately.
+  The ordered selective TIMESTAMP_NS fixture dropped from 64 row groups
+  to 1. Ordinary TIMESTAMP, the shuffled fixture and broad ranges showed
+  no comparable pruning. Leave the existing compiler in production.
+- **Cache retention. Defer a public budget.** Across nine selections and
+  two concurrent sessions, the 2 MiB per-session prototype reduced
+  logical retained bytes from about 18.8 MB to 4.2 MB, with process peak
+  RSS improving from about 297 MB to 278 MB. The estimate includes raw
+  rows, aggregate frames and sidecars, bootstrap contributions and draws.
+  It deduplicates identical Python objects and can count shared buffers
+  more than once when distinct views reference them. Old selections were
+  evicted, recent results were reused, source refresh cleared the cache,
+  and oversized results were returned without retention.
+- **Native prepared storage. Defer an opt-in.** The prototype retained
+  dynamic post-filter expressions and matched the refreshed Parquet
+  result after adding a file and a schema column. On the 131,072-row
+  fixture, ordered Parquet did about the same uncached work as shuffled
+  Parquet, while native prepared storage cut uncached latency from about
+  10 to 6 ms. The roughly 11 ms import and sort cost breaks even at
+  about three uncached changes on this fixture. Refresh similarly paid
+  that import cost. Each session added about 0.8 MB on disk, and two
+  native sessions peaked around 225 MB versus about 217 MB for shuffled
+  Parquet. Both paths processed about 262,000 rows across two scan
+  operators. The native scans read DuckDB tables in place of Parquet.
+  These measurements are too small to establish the deployment
+  memory envelope. Keep Parquet as the default.
+
+Reproduce the dashboard and scan runs with
+`PYTHONPATH=. .venv/bin/python scripts/benchmark_dashboard.py FIXTURE --runs 5`
+and `--runs 1 --inspect-plans` in separate processes. Use `trading`, `demand`,
+`many-files` and `toggles`. For the baseline, run the same harness and fixture
+generator with the engine from `621d89c`. The experiment script emits its
+exact invocation. The prototypes are confined to the benchmark scripts.
+
 ## Dashboard controls follow-up
 
 Implemented the [dashboard controls plan](dashboard-controls-follow-up-plan.md)
@@ -55,25 +365,7 @@ results.
   legend group, without extra legend entries. The report's print button
   takes a fresh SVG from the interactive figure, including its visibility
   state. A browser print shortcut uses the initially prepared SVG.
-- `PlotGroup(as_subplots=True)` composes finished single-axis Cartesian
-  figures, including custom plots and compatible `customise` callbacks.
-  Panel titles, primary axes, annotations, bar labels and reference badges
-  keep their panel coordinates. The group owns the outer sizing, margins
-  and legend. Secondary axes, nested layouts, colorbars and conflicting
-  figure-wide settings such as incompatible bar modes are rejected. Errors
-  identify the affected displays and feature. Validation compares effective
-  panel settings, including Plotly template defaults. All authored members
-  receive configuration checks. Only selected panels resolve data and build
-  figures, so a callback-created incompatibility or a conflict between
-  figures surfaces when the panel is selected. Dashboard and report pack
-  selected panels in authored order and distribute incomplete rows across
-  the full available width.
-- Single-metric panels share legend entries by group. Multi-metric panels
-  qualify each metric by group, and matching series in neighboring panels
-  use the same identity, color and toggle as their reference lines and
-  badges. Generated palette colors are aligned across panels. Callback
-  colors outside the generated palette retain their authored values.
-- TimeSeriesPlot accepts date-keyed `reference_periods`. Boundaries start
+- TimeSeriesPlot accepts date-or-datetime-keyed `reference_periods`. Boundaries start
   their periods, and the surrounding intervals remain included.
   `average_lines` continues to choose the calculation. Aligned means use
   matching cached period values where possible. Overall ratios use
@@ -85,27 +377,6 @@ results.
 
 ### Verification
 
-All **282 tests** passed with `python -m unittest discover -s tests`
-in the project environment. All 16 focused chart presentation tests passed.
-
-Selection tests confirm zero queries or callbacks for hidden panels in
-fully and partially hidden groups. A cold visible time series used one
-Parquet materialization, and revealing an incompatible XY panel added only
-that panel's materialization before rejecting the group. Unified hover
-conflicts with the default closest hover when both panels are selected.
-Layout tests cover a full-width third panel and two equally spaced final
-panels in a five-panel export, with one shared materialization and zero
-additional materializations after changing selection.
-
-The AppTest subplot fixture makes one temporal series Parquet
-materialization for three compatible panels, including a line-dash and
-axis-title callback, and adds zero on export. The
-standalone comparison with a temporal union, an annotation and a separate
-XY query recorded two Parquet frame materializations in each layout.
-The mixed BarPlot, ScatterPlot and LinePlot fixture recorded three initial
-Parquet frame materializations in either layout and zero for a repeat
-export. The multi-metric time-series fixture used one initial shared
-Parquet frame materialization across three panels.
 Annotation bounds are separate scalar metadata work. The segmented fixture
 recorded zero added Parquet frame scans for three cached interval means,
 including the empty-interval variant, and three source-backed aggregate
@@ -115,17 +386,6 @@ returned zero for the absent channel with full fill and NULL with activity
 fill in both segments, with two cold Parquet materializations and zero
 warm Parquet materializations. The warm calculation used two cached Arrow
 materializations.
-
-Headless Chrome rendered the offline report with five Cartesian panels,
-bar paths and vertically rotated labels, raw scatter points, raw lines
-and badge paths. It also rendered the callback's axis title, purple line
-color and dotted dash. A legend click hid the matching sales traces across panels and their badges
-while keeping quotes visible. The print button regenerated the SVG from
-the current figure state. Live dashboard appearance, dark-theme badge
-legibility, browser zoom and resize, and the final printed page remain
-unverified. AppTest covers dashboard
-composition and export reuse. Badge text sizing approximates monospace
-glyph width, so browser font fallback can affect padding.
 
 ## Next-release build
 

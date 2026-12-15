@@ -106,6 +106,13 @@ with DuckDBEngine(source, metrics) as engine:
     print(debug["sql"], debug["parameters"], debug["plan"])
 ```
 
+`engine.explain(query, analyze=True)` executes the compiled source-backed
+query and returns DuckDB's runtime JSON as `plan`, with the same `sql` and
+`parameters` keys. It profiles the source path even when `engine.query`
+could reuse cached results. On DuckDB 2.0, runtime fields include operator
+row counts, timings and query-level row-group counts when DuckDB supplies
+them. Some metadata-only plans omit runtime statistics.
+
 - Temporal queries require an explicit nonempty `x`; there is no dataset fallback. For non-time x aggregation, set `x` and leave `grain="overall"`. Overall queries reject start/end; use an explicit date-column range Predicate instead.
 - Grains: `second`, `minute`, `hourly`, `daily`, `weekly`, `monthly`, `annually`, `overall`. Weeks start Monday; months and years use calendar boundaries.
 - `overall` with no x/grouping returns one aggregate row. With `group_by`, it returns one row per combination.
@@ -1127,62 +1134,80 @@ The immutable DateAnnotation accepts Python date or strictly yyyy-mm-dd strings,
 rejecting datetime values and timestamp strings. DatetimeAnnotation accepts naive
 Python datetime or ISO timestamps with a space/T separator and required time;
 timezones are rejected and Python-supported fractional seconds are retained.
-A single annotation or mixed collection is accepted.
+A single annotation or an iterable of annotation objects is accepted. Both `annotations` and
+`reference_periods` also accept mappings with date or timezone-free
+datetime keys and label values. Mapping entries use default marker styling.
+Reference starts can also be supplied as annotation objects. Their marker
+styles apply only when those objects are passed to `annotations`.
+
+Reference starts are sorted and define exact half-open intervals
+`[start, stop)`. A date means midnight, and the reporting intervals
+before the first start and after the last are included. Starts must align
+with the chart grain and the source grain of rolling means. For example,
+14:30 is valid on a minute chart. Duplicate starts are rejected, including
+a date and a datetime at midnight on the same day. Labels may repeat.
 
 Date markers sit at midnight; datetime markers keep their timestamps across all
 grains. Entries sharing a coordinate (including date plus midnight datetime) form
-one neutral dashed vertical line with labels joined in author order above the
-plot. Markers outside effective reporting bounds are omitted and do not expand
+one neutral dashed vertical line. Labels with the same placement and styling
+are joined in author order. Markers outside effective reporting bounds are omitted and do not expand
 the axis. There are no shaded periods or point callouts. customise runs last.
 
 ### Aggregate reference lines
 
 ```python
 TimeSeriesPlot("Weekly volume", y="quotes", grain="weekly", average_lines="mean", x="date")
-TimeSeriesPlot("Conversion", y="conversion", grain="weekly", average_lines="overall", x="date")
+TimeSeriesPlot("Conversion", y="conversion", grain="weekly", average_lines="period", x="date")
 TimeSeriesPlot("Mixed", y=("quotes", "conversion"), grain="monthly",
-               average_lines={"quotes": "mean", "conversion": "overall"}, x="date")
+               average_lines={"quotes": "mean", "conversion": "period"}, x="date")
 ```
 
-`average_lines=False` disables references. `True` remains an alias for `"overall"`.
-A mapping enables only its listed y metrics; unknown metric names/modes are errors.
-The same setting can be bound to an applied Control.
+`average_lines=False` disables references and `True` is shorthand for
+`"period"`. A mapping enables only its listed y metrics. The same setting
+can be bound to an applied Control. Replace the old `"overall"` spelling
+with `"period"` for a reporting-period calculation on a derived metric or
+`"mean"` for an average of source periods.
 
-- `"mean"` averages final source-period values at the display grain, including
-  every non-null observed or filled value (zero and nonzero replacements included).
-  Null periods are excluded. This is an unweighted mean of period values.
-- `"overall"` recalculates the metric over all reporting observations under the
-  same shared/static filters, groups and metric scopes. For conversion this is
-  the ratio of total sales to total quotes, rather than a mean of period ratios.
-  For a SUM/COUNT volume it is a reporting total, not an average volume.
+- `"mean"` averages final source-period values at the display grain,
+  including zero and other non-null fill values. Undefined ratios are
+  skipped.
+- `"period"` uses the same mean for base metrics. For a
+  `DerivedMetric`, it evaluates the declaration over the reporting
+  observations under the same filters, groups, scopes and reference
+  segments. An authored ratio of sales to quotes gives total sales
+  divided by total quotes. Additive derived metrics such as
+  `gross_sales - refunds` can use `"mean"` for a daily average.
 
-Neither mode infers denominators or weighting from author SQL. For RollingMetric,
-references use the unwindowed source. Derived expressions recursively unwrap
-rolling dependencies while retaining their expression and scopes. For mean, that
-source expression is evaluated at its window grain for rolling metrics (display
-grain for raw metrics), using the source null/fill settings; plotted rolling points are never averaged. A seven-
-week rolling quote line therefore has a mean **weekly source volume** at weekly
-resolution, not a mean seven-week volume. Hover/name and reference metadata identify
-mode and source grain. Metric formats and series colours are preserved.
+The declaration determines the calculation. The starter's
+`planned_nipq` is a derived ratio of planned income to quotes. A ratio
+written as a plain `Metric` averages its period values in both modes.
+Rolling references in either mode unwrap the source before selecting the
+calculation. Rolling means average the unwindowed source at its reference
+grain. A derived source in period mode is evaluated across the reporting
+period. Derived expressions recursively unwrap rolling dependencies.
+The hover text describes the effective calculation.
+Viewport bounds change the visible geometry and leave the reference
+calculation intact.
 
 Each metric/group has its own reference. Endpoints remain the first/last non-null
 primary-series points, including legitimate filled values and valid rolling tails.
 Null references and all-null series are omitted. Singletons get only a label.
-Text is positioned **top left at the right endpoint**, extending inward. Trace
-text/line share the primary legend group and toggle together. Customisation runs
-last. There are no translucent label boxes or automatic collision/overlap handling.
+The value and translucent rounded card are anchored at the **visible left
+endpoint** and face into the plot. The line, text and card share the primary
+series' legend toggle. A single primary trace stays legend-free by default.
+Customisation runs last. Label positions do not account for other labels.
 
-`engine.time_series_averages(spec, modes="overall")` returns one row per group with
-requested reference metric columns. Modes accepts mean, overall, True/False or
+`engine.time_series_averages(spec, modes="period")` returns one row per group with
+requested reference metric columns. Modes accepts mean, period, True/False or
 an explicit metric-to-mode mapping. Mapping frames contain only selected metrics;
 an empty mapping returns an empty group-schema frame. The active metric registry
 is never changed. Mean cache keys include display grain, reporting population,
-scopes and resolved definitions; overall results retain reuse across grains for
-identical populations. Primary-query batching is unchanged.
+scopes and resolved definitions. Derived period results can be reused across
+grains for identical populations. Primary-query batching is unchanged.
 
 Prepared `figure_from_data(..., average_frame=...)` still requires the auxiliary
-reference frame whenever references are enabled. Supply it using the engine and
-the same modes; do not derive overall/source references from plotted points.
+reference frame whenever references are enabled. Supply it using the engine
+with the same modes and reporting population.
 For annotation figures pass `reporting_bounds=engine.time_series_bounds(spec)`
 for exact inclusive nanosecond bounds. Date/datetime bound pairs are also accepted;
 without bounds, rendering uses query bounds or the primary frame's extent.

@@ -296,7 +296,7 @@ def _prepare(engine, spec, filters):
 
 
 def _evaluate(engine, compiler, group_frame, counts, matrices, sizes, weights, start, observed=False):
-    """Apply supplied (possibly aggregated) Gamma weights; also used in exact tests."""
+    """Apply shared draw weights, with normalization within each group."""
     from .engine import quote
     frames = []
     batch = len(weights)
@@ -368,7 +368,9 @@ def bootstrap(engine, spec, filters):
         frames = []
         for start in range(0, spec.draws, batch_size):
             size = min(batch_size, spec.draws-start)
-            weights = rng.gamma(shape=counts, scale=1., size=(size, len(counts)))
+            # Dirichlet weights are normalized Gamma draws. The evaluator
+            # cancels that common scale separately for each group.
+            weights = rng.dirichlet(counts, size=size)
             frames.append(_evaluate(engine, compiler, groups, counts, matrices, sizes, weights, start))
         draws = pl.concat(frames).sort('draw', *spec.group_by)
         diagnostics = dict(sampling_units=int(counts.sum()),

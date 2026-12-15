@@ -67,6 +67,7 @@ class ViewResults:
         self.prepared = {}
         self.planned = {}
         self.reference_plans = {}
+        self._reference_mode_cache = {}
         self.failures = failures if failures is not None else OrderedDict()
 
     @property
@@ -92,7 +93,7 @@ class ViewResults:
                 if not isinstance(request, Operation) or request.method != 'time_series_averages':
                     continue
                 spec = self.effective(request.args[0], applied)
-                for name, mode in reference_modes(request.options.get('modes', 'overall'), spec.metrics).items():
+                for name, mode in self._reference_modes(spec, request.options.get('modes', 'period')).items():
                     key = (repr(replace(spec, metrics=())), mode)
                     self.reference_plans.setdefault(key, {})[name] = None
 
@@ -160,10 +161,15 @@ class ViewResults:
             f"Narrow its metrics, date range, or grouping. {error}"
         ) from error
 
-    def _references(self, spec, modes):
-        selected = reference_modes(modes, spec.metrics)
+    def _reference_modes(self, spec, modes):
+        key = (spec.metrics, repr(modes))
+        if key not in self._reference_mode_cache:
+            self._reference_mode_cache[key] = reference_modes(modes, spec.metrics, self.metrics)
+        return self._reference_mode_cache[key]
+
+    def _references(self, spec, selected):
         frames = []
-        for mode in ('mean', 'overall'):
+        for mode in ('mean', 'period'):
             names = tuple(name for name in selected if selected[name] == mode)
             if not names:
                 continue
@@ -196,10 +202,11 @@ class ViewResults:
             args = (self.effective(args[0], filters), *args[1:])
         else:
             options['filters'] = tuple(filters) + tuple(options.get('filters', ()))
-        if request.method == 'time_series_averages':
-            modes = options.get('modes', 'overall')
-            if reference_modes(modes, args[0].metrics):
+        if request.method in ('time_series_averages', 'time_series_reference_periods'):
+            modes = self._reference_modes(args[0], options.get('modes', 'period'))
+            if request.method == 'time_series_averages' and modes:
                 return self._references(args[0], modes)
+            options['modes'] = modes
         key = (request.method, repr(args), repr(sorted(options.items())))
         if key not in self.frames:
             self.frames[key] = getattr(self.engine, request.method)(*args, **options)
@@ -228,7 +235,7 @@ class ViewResults:
         if key not in self.prepared:
             requests = display.data_requests(chart=chart, **options)
             self._plan(((requests, filters),))
-            if chart:
+            if chart and not display.chart_uses_own_primary:
                 frame, primary, _ = self.prepare(display, filters, chart=False, **options)
                 results = self._presentation_results(requests, primary, frame, filters)
             else:

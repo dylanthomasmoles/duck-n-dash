@@ -1,10 +1,25 @@
 """Declarative, Streamlit-independent dashboard specifications."""
 from dataclasses import dataclass, field
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import date, datetime, time, timedelta
 from glob import glob
 from pathlib import Path
 from math import isfinite, isnan
 from typing import Any, Literal
+
+
+_render_manifest = ContextVar('dataset_render_manifest', default=None)
+
+
+@contextmanager
+def _dataset_render(dataset):
+    # Resolve lazily so source I/O runs under the dashboard's spinner.
+    token = _render_manifest.set([dataset, None])
+    try:
+        yield
+    finally:
+        _render_manifest.reset(token)
 
 
 @dataclass(frozen=True)
@@ -65,18 +80,25 @@ def naive_datetime(value):
     return value
 
 
+@dataclass(frozen=True)
+class _NanosecondBound:
+    """An exact, inclusive internal query bound."""
+
+    value: int
+
+
 def time_bound_ns(value, *, upper=False):
+    if isinstance(value, _NanosecondBound):
+        return value.value
     if isinstance(value, datetime):
         instant = naive_datetime(value)
     elif isinstance(value, date):
         instant = datetime.combine(value, time())
-        if upper:
-            instant += timedelta(days=1)
     else:
         raise ValueError('Time bounds must be date or timezone-free datetime values')
     delta = instant - datetime(1970, 1, 1)
     result = (delta.days * 86400 + delta.seconds) * 1_000_000_000 + delta.microseconds * 1000
-    return result - (1 if upper and not isinstance(value, datetime) else 0)
+    return result + (86_400_000_000_000 - 1 if upper and not isinstance(value, datetime) else 0)
 
 
 def ns_iso(value):
@@ -183,13 +205,30 @@ class Dataset:
 
     def files(self):
         patterns = (self.paths,) if isinstance(self.paths, str) else self.paths
-        files = sorted({str(Path(p).resolve()) for pattern in patterns for p in glob(pattern)})
+        files = sorted({str(Path(p).resolve(strict=True)) for pattern in patterns for p in glob(pattern)})
         if not files:
             raise FileNotFoundError(f"No Parquet files match {patterns!r}")
         return files
 
     def version(self):
-        return tuple((p, Path(p).stat().st_size, Path(p).stat().st_mtime_ns) for p in self.files())
+        records = []
+        for path in self.files():
+            stat = Path(path).stat()
+            records.append((path, stat.st_size, stat.st_mtime_ns))
+        return tuple(records)
+
+    def _manifest(self):
+        render = _render_manifest.get()
+        if render is None or render[0] != self:
+            return self.version()
+        if render[1] is None:
+            render[1] = self.version()
+        return render[1]
+
+    def _invalidate_render_manifest(self):
+        render = _render_manifest.get()
+        if render is not None and render[0] == self:
+            render[1] = None
 
     def schema(self):
         from .engine import DuckDBEngine
@@ -369,31 +408,48 @@ def reference_grain(metric, grain):
 
 def validate_reference_boundaries(boundaries, grain):
     for boundary in boundaries:
-        aligned = ((grain != 'weekly' or boundary.weekday() == 0)
+        ns = time_bound_ns(boundary)
+        quantum = {'second': 1_000_000_000, 'minute': 60_000_000_000,
+                   'hourly': 3_600_000_000_000}.get(grain, 86_400_000_000_000)
+        aligned = (ns % quantum == 0
+                   and (grain != 'weekly' or boundary.weekday() == 0)
                    and (grain != 'monthly' or boundary.day == 1)
                    and (grain != 'annually' or (boundary.month, boundary.day) == (1, 1)))
         if not aligned:
             raise ValueError(f"Reference period {boundary} must align to {grain} grain")
 
 
-def reference_modes(value, names):
-    """Normalize the public average_lines/modes contract without guessing SQL semantics."""
+def reference_modes(value, names, metrics=None):
+    """Validate public modes and resolve effective calculations when a registry is available."""
     from collections.abc import Mapping
     if value is False:
         return {}
     if value is True:
-        value = 'overall'
+        value = 'period'
     if isinstance(value, str):
-        if value not in ('mean', 'overall'):
-            raise ValueError('Reference mode must be mean or overall')
-        return dict.fromkeys(names, value)
+        value = dict.fromkeys(names, value)
     if not isinstance(value, Mapping):
-        raise ValueError('average_lines must be False, True, mean, overall, or a metric-to-mode mapping')
+        raise ValueError('average_lines must be False, True, mean, period, or a metric-to-mode mapping')
     if set(value).difference(names):
         raise ValueError(f'Unknown reference metrics: {set(value).difference(names)}')
-    if any(mode not in ('mean', 'overall') for mode in value.values()):
-        raise ValueError('Reference mode must be mean or overall')
-    return {name: value[name] for name in names if name in value}
+    if any(mode == 'overall' for mode in value.values()):
+        raise ValueError("Reference mode 'overall' was removed. Use 'period' for a whole-period derived metric "
+                         "or 'mean' for an average of source periods.")
+    if any(mode not in ('mean', 'period') for mode in value.values()):
+        raise ValueError('Reference mode must be mean or period')
+    selected = {}
+    for name in names:
+        if name not in value:
+            continue
+        mode = value[name]
+        if metrics is not None:
+            source = metrics[name]
+            if isinstance(source, RollingMetric):
+                source = metrics[source.metric]
+            if not isinstance(source, DerivedMetric):
+                mode = 'mean'
+        selected[name] = mode
+    return selected
 
 
 @dataclass(frozen=True)

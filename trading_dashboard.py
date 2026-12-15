@@ -52,7 +52,7 @@ def build_dashboard(data_dir=DATA_DIR):
                     metric="quotes_rolling", role="metric",
                     line=dnd.LineStyle(shape="spline"),
                     marker=dnd.MarkerStyle(show=False)),))),
-                dnd.TimeSeriesPlot("Conversion", y="conversion", grain=grain, group_by='pricing_model', average_lines="overall",
+                dnd.TimeSeriesPlot("Conversion", y="conversion", grain=grain, group_by='pricing_model', average_lines="period",
                                    annotations=(dnd.DateAnnotation("2026-04-01", "Rural flock demand shift"),), x='quote_datetime'),
                 dnd.TimeSeriesPlot("Rolling Conversion", y="conversion_rolling", grain=grain, group_by='pricing_model',
                                    annotations=(dnd.DateAnnotation("2026-04-01", "Rural flock demand shift"),), x='quote_datetime'),

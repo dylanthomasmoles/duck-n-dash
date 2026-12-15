@@ -59,12 +59,6 @@ def snapshot(title, layout, selected, engine, filters=(), settings=None, filter_
     with report_theme(theme):
         for item in layout:
             group = item.title or item.name if isinstance(item, PlotGroup) else None
-            if isinstance(item, PlotGroup) and item.as_subplots:
-                figure = item.subplot_figure(selected, view_results, filters)
-                if figure is not None:
-                    sections.append(ReportSection(item.title or item.name, 'chart', figure.to_json()))
-                    has_display_sections = True
-                continue
             with legend_defaults(item.legend if isinstance(item, PlotGroup) else None):
                 for display in _layout_items(item):
                     if isinstance(display, Markdown):

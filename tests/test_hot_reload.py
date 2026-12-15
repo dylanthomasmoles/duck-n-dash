@@ -35,7 +35,7 @@ class HotReloadTests(unittest.TestCase):
                      d.RollingMetric('conversion', d.CalendarWindow(), name='smooth')),
                     filters=d.FilterGroup('products', d.Filter('product')),
                     plots=(d.KPICard('Conversion', 'conversion'),
-                           d.TimeSeriesPlot('Rolling', y='smooth', average_lines='overall',
+                           d.TimeSeriesPlot('Rolling', y='smooth', average_lines='period',
                                annotations=d.DateAnnotation('2026-01-01', 'Before edit'), x='day')),
                 ))
                 """

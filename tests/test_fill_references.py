@@ -107,9 +107,9 @@ class FillReferenceTests(unittest.TestCase):
             self.assertEqual(a['unfilled'],4)
             self.assertAlmostEqual(a['override'],21.75/5)
             self.assertAlmostEqual(a['ratio'],.375)
-            overall=self.a(e.time_series_averages(q,modes='overall')).row(0,named=True)
-            self.assertEqual(overall['q'],12);self.assertAlmostEqual(overall['ratio'],1/3)
-            mixed=self.a(e.time_series_averages(q,modes={'q':'mean','ratio':'overall'}))
+            overall=self.a(e.time_series_averages(q,modes='period')).row(0,named=True)
+            self.assertEqual(overall['q'],12/5);self.assertAlmostEqual(overall['ratio'],1/3)
+            mixed=self.a(e.time_series_averages(q,modes={'q':'mean','ratio':'period'}))
             self.assertEqual(mixed.columns,['g','q','ratio'])
             self.assertAlmostEqual(mixed['q'][0],12/5);self.assertAlmostEqual(mixed['ratio'][0],1/3)
 
@@ -129,9 +129,9 @@ class FillReferenceTests(unittest.TestCase):
     def test_partial_buckets_grain_cache_reuse_and_fill_cache_sensitivity(self):
         with d.DuckDBEngine(self.ds,self.metrics) as e:
             q=replace(self.spec,metrics=('q','ratio'))
-            overall=e.time_series_averages(q);cache=len(e._cache)
+            overall=e.time_series_averages(q,modes={'ratio':'period'});cache=len(e._cache)
             weekly=replace(q,grain='weekly')
-            assert_frame_equal(overall,e.time_series_averages(weekly));self.assertEqual(cache,len(e._cache))
+            assert_frame_equal(overall,e.time_series_averages(weekly,modes={'ratio':'period'}));self.assertEqual(cache,len(e._cache))
             daily=self.a(e.time_series_averages(q,modes='mean'))
             week=self.a(e.time_series_averages(weekly,modes='mean'))
             self.assertAlmostEqual(daily['q'][0],12/5);self.assertEqual(week['q'][0],6)
@@ -151,7 +151,7 @@ class FillReferenceTests(unittest.TestCase):
             self.assertEqual(f['roll'].to_list(),[0,2,4])
             tail=e.query(replace(q,start=date(2026,1,7),end=date(2026,1,7)))
             self.assertTrue(tail.is_empty())
-            self.assertAlmostEqual(e.time_series_averages(q,modes={'rel':'overall'})['rel'][0],1/3)
+            self.assertAlmostEqual(e.time_series_averages(q,modes={'rel':'period'})['rel'][0],1/3)
 
     def test_null_group_alignment_empty_mapping_and_invalid_modes(self):
         data=pl.read_parquet(self.path).with_columns(pl.when(pl.col('g')=='C').then(None).otherwise(pl.col('g')).alias('g'))
@@ -159,7 +159,7 @@ class FillReferenceTests(unittest.TestCase):
         ds=replace(self.ds,columns=(d.Column('first_bucket','g'),d.Column('last_bucket','g')))
         with d.DuckDBEngine(ds,self.metrics) as e:
             q=replace(self.spec,metrics=('q','ratio'))
-            frame=e.time_series_averages(q,modes={'q':'mean','ratio':'overall'})
+            frame=e.time_series_averages(q,modes={'q':'mean','ratio':'period'})
             self.assertEqual(frame.height,3);self.assertEqual(frame['g'].null_count(),1)
             self.assertEqual(e.time_series_averages(replace(q,group_by=('first_bucket','last_bucket')),modes='mean').height,3)
             self.assertEqual(e.time_series_averages(q,modes={}).columns,['g'])
@@ -173,15 +173,15 @@ class FillReferenceTests(unittest.TestCase):
         with d.DuckDBEngine(self.ds,self.metrics) as e:
             q=replace(self.spec,metrics=('roll','ratio'))
             plot=d.TimeSeriesPlot('Sources',x='day',y=q.metrics,start=q.start,end=q.end,group_by='g',
-                                 average_lines={'roll':'mean','ratio':'overall'})
+                                 average_lines={'roll':'mean','ratio':'period'})
             f=plot.data(e)
             with self.assertRaisesRegex(ValueError,'average_frame'):plot.figure_from_data(f,e.metrics)
             fig=plot.figure(e)
             for ref in (t for t in fig.data if t.meta['role']=='reference'):
-                self.assertEqual(ref.textposition,'top left')
+                self.assertEqual(ref.textposition,'top right')
                 peer=next(t for t in fig.data if t.legendgroup==ref.legendgroup and t.meta['role']=='metric')
                 self.assertEqual(ref.line.color,peer.line.color);self.assertFalse(ref.showlegend)
-                self.assertIn('source',ref.hovertemplate)
+                self.assertIn(ref.hovertemplate.split('<br>')[0], ('Mean daily q', 'Total sales ÷ total q'))
             selected=d.TimeSeriesPlot('One',y=('q','ratio'),average_lines={'q':'mean'}, x='day').figure(e)
             self.assertEqual(len(selected.data),3)
             plot.customise=lambda fig: fig.update_layout(title='Author')
@@ -213,12 +213,12 @@ class FillReferenceTests(unittest.TestCase):
         code=f'''
 import duckndash as d
 f=d.Control('fill','selectbox','activity',options=('activity','all'))
-m=d.Control('mode','selectbox','mean',options=('mean','overall'))
+m=d.Control('mode','selectbox','mean',options=('mean','period'))
 d.Dashboard('Fill UI',d.Dataset({str(self.path)!r}),(d.metrics.Sum('q','quotes',fill=f),),
  controls=d.ControlGroup('settings',(f,m)),plots=(d.TimeSeriesPlot('Q',y='q',average_lines=m, x='day'),)).render()
 '''
         app=AppTest.from_string(code).run();self.assertFalse(app.exception)
-        app.selectbox[0].set_value('all');app.selectbox[1].set_value('overall')
+        app.selectbox[0].set_value('all');app.selectbox[1].set_value('period')
         app.button(key='FormSubmitter:Fill UI:control:settings:form-Apply settings').click().run()
         self.assertFalse(app.exception)
         app.session_state['dashboard:Fill UI:engine'][1].close()

@@ -1,4 +1,4 @@
-"""Individual-row displays; no aggregation, sampling or implicit row cap."""
+"""Individual-row displays with optional chart-only scatter sampling."""
 from dataclasses import field, dataclass
 from typing import Callable
 from .style import PlotStyle, AxisStyle, HeatmapStyle, finish
@@ -27,10 +27,13 @@ class ScatterPlot(BasePlot):
     secondary_y_axis: AxisStyle | None = field(default=None, kw_only=True)
     height: int | None = field(default=None, kw_only=True)
     point_labels: bool = field(default=False, kw_only=True)
+    max_rows: int | None = field(default=None, kw_only=True)
     supports_scopes = False
     mode = 'markers'
 
     def __post_init__(self):
+        if self.max_rows is not None and (type(self.max_rows) is not int or self.max_rows < 1):
+            raise ValueError('ScatterPlot.max_rows must be a positive integer or None')
         if not isinstance(self.x, str) or not self.x:
             raise ValueError('Row plots require an x column')
         self.y = _metric_names(self.y, required=True)
@@ -43,8 +46,20 @@ class ScatterPlot(BasePlot):
         if self.mode == 'lines':
             columns = tuple(dict.fromkeys(columns + self.order_by))
             order_by = tuple(dict.fromkeys(self.group_by + (self.x,) + self.order_by))
+        options = {'_sample': (self.max_rows, 42)} if chart and self.chart_uses_own_primary else {}
         return {'rows': operation('rows', columns, filters=self.filters,
-                                  order_by=order_by, non_null=(self.x,))}
+                                  order_by=order_by, non_null=(self.x,), **options)}
+
+    @property
+    def chart_uses_own_primary(self):
+        return self.mode == 'markers' and self.max_rows is not None
+
+    def figure_from_results(self, frame, results, metrics):
+        if self.chart_uses_own_primary and frame.height > self.max_rows:
+            figure = self.figure_from_data(frame.head(self.max_rows), metrics)
+            title = figure.layout.title.text or self.name
+            return figure.update_layout(title_text=f'{title} · Sample of {self.max_rows:,} observations')
+        return self.figure_from_data(frame, metrics)
 
     def prepare_data(self, results, metrics):
         return results['rows']
@@ -72,6 +87,7 @@ class ScatterPlot(BasePlot):
 @dataclass
 class LinePlot(ScatterPlot):
     order_by: tuple[str, ...] | str = ()
+    max_rows: None = field(default=None, init=False, repr=False)
     mode = 'lines'
 
     def __post_init__(self):

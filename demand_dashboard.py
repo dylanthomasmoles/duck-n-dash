@@ -12,7 +12,7 @@ CLASSIFICATION_THRESHOLD = 0.5
 CLASSES = ("Not purchased", "Purchased")
 
 
-def build_dashboard(data_dir=DATA_DIR):
+def build_dashboard(data_dir=DATA_DIR, *, scatter_max_rows=None):
     # Three product rows per quote; purchased is the product-specific binary target.
     dataset = dnd.Dataset(str(data_dir / "demand_evaluation.parquet"),
         columns=(
@@ -78,7 +78,8 @@ def build_dashboard(data_dir=DATA_DIR):
             dnd.OneWayPlot("Actual and predicted by product", x="cover_level", bar="product_rows",
                            y=("actual_rate", "logistic_rate", "gbm_rate")),
             dnd.HistogramPlot("GBM residual distribution", x="residual", bins=dnd.BinSpec(n=30)),
-            dnd.ScatterPlot("GBM residuals versus prediction", x="prediction_gbm", y="residual"),
+            dnd.ScatterPlot("GBM residuals versus prediction", x="prediction_gbm", y="residual",
+                            max_rows=scatter_max_rows),
             dnd.DataTable("Evaluation summary", query=dnd.QuerySpec(
                 ("product_rows", "actual_rate", "logistic_rate", "gbm_rate", "logistic_brier", "gbm_brier"),
                 group_by=("evaluation_split", "cover_level"))),
@@ -89,8 +90,8 @@ def build_dashboard(data_dir=DATA_DIR):
     # model_evaluation.json already contains split/product AUC and log-loss results.
 
 
-def main():
-    dnd.run(build_dashboard, page_title="Duck and Cover · Demand",
+def main(*, scatter_max_rows=None):
+    dnd.run(lambda: build_dashboard(scatter_max_rows=scatter_max_rows), page_title="Duck and Cover · Demand",
             caption='Starts on out-of-time predictions across all covers. Brier: lower is better. Double lift ranks GBM − logistic; pooled product rows are not quote conversion.',
             missing_data_message='Missing generated data. Run `uv run --locked --group generation python scripts/generate_duck_and_cover.py`.')
 

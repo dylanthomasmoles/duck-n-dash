@@ -96,7 +96,7 @@ quotes = dnd.TimeSeriesPlot(
                                    position="bottom", vertical=True),
 )
 conversion = dnd.TimeSeriesPlot(
-    "Conversion", x="quote_date", y="conversion", average_lines="overall",
+    "Conversion", x="quote_date", y="conversion", average_lines="period",
     style=dnd.PlotStyle(legend=dnd.LegendStyle("right", max_height=72)),
 )
 trends = dnd.PlotGroup("Trends", (quotes, conversion),
@@ -109,12 +109,20 @@ plots, and the explicit legend on Conversion takes precedence. Overflow uses
 Plotly's legend scrolling. A single-metric grouped time series or XY chart
 uses group names in the legend and identifies the metric in hover text.
 
-Use `"mean"` for the average of period values and `"overall"` for the aggregate
-over the reporting population. A mean conversion reference averages period
-ratios. An overall conversion reference divides total sales by total quotes.
-`average_lines=True` retains overall behavior. A metric-to-mode mapping can
-mix the two modes in one plot. Reference traces share the series legend
+Use `"mean"` for the average of period values. A mean conversion
+reference averages the defined period ratios. `"period"` (or
+`average_lines=True`) uses that same mean for base metrics and evaluates
+derived metrics across the reporting period. A period conversion
+reference divides total sales by total quotes. A metric-to-mode mapping
+can mix the modes in one plot. Reference traces share the series legend
 toggle. Annotations support top or bottom placement and vertical text.
+
+The rule follows the declaration. The starter declares `planned_nipq`
+as a `DerivedMetric` over planned income and quotes, so `"period"` gives
+planned income per quote. A ratio authored as a plain `Metric` uses the
+mean in both modes. For an additive `DerivedMetric` such as
+`gross_sales - refunds`, choose `"mean"` for average daily net sales.
+Replace the old `"overall"` spelling with `"period"` or `"mean"`.
 
 ```python
 accounts = dnd.FilterGroup("Portfolio", dnd.Filter(
@@ -153,27 +161,33 @@ dashboard = dnd.Dashboard("Quotes", dataset, metrics,
                           layout=(dnd.ControlGroup("Trend settings", grain), trend))
 ```
 
-For one legend across small multiples, set
-`PlotGroup("Trends", (quotes, conversion), as_subplots=True)`.
-DuckNDash links matching group columns and values across panels. In a
-multi-metric panel, each metric and group pair gets a separate legend
-entry, shared with any matching series in the other panels. The group
-legend settings apply to the combined figure. Each panel uses the finished
-single-axis Cartesian figure from its normal plot builder, including
-compatible `customise` callbacks. Use the same final bar mode for all bar
-panels. Figure-wide options such as hover mode must agree across selected
-panels. DuckNDash checks every member's declared configuration and builds
-figures only for selected panels. After selection, each row divides the
-available width among its panels. Move displays with unsupported features
-such as secondary axes or colorbars to a separate group, or turn off
-subplots.
+A `PlotGroup` lays out selected charts in author order. Its legend
+style supplies defaults to each chart, and export includes each chart
+separately. To migrate an old group, delete `as_subplots=True`.
 
-Use `reference_periods={date(2026, 4, 1): "Pricing launch"}` on a
-TimeSeriesPlot to calculate separate references before and after that date.
-Each date belongs to the period it starts and must align with the chart
-grain and the source grain of any rolling mean reference. Add a date
-annotation separately for a vertical marker. Changing the viewport leaves
-segment values and table rows unchanged.
+Pass the same events to both settings to draw markers and split average
+lines at those events. Each setting can also be used on its own.
+
+```python
+events = {date(2026, 4, 1): "Pricing launch", date(2026, 5, 1): "Follow-up"}
+plot = dnd.TimeSeriesPlot("Daily sales", x="date", y="sales",
+                          average_lines="period", annotations=events,
+                          reference_periods=events)
+
+styled = (dnd.DateAnnotation(date(2026, 4, 1), "Pricing launch", position="bottom"),
+          dnd.DatetimeAnnotation("2026-05-01T00:00:00", "Follow-up", vertical=True))
+plot = dnd.TimeSeriesPlot("Daily sales", x="date", y="sales",
+                          average_lines="period", annotations=styled,
+                          reference_periods=styled)
+```
+
+Mappings use default marker styling. Reference periods use only timestamps
+and labels from annotation objects. A date starts at midnight and the
+boundary belongs to the new period. A reference start must align with the
+chart grain and any rolling mean's source grain. Starts must be unique,
+but labels can repeat. Markers can fall between buckets. Replace a previous
+label-to-date mapping by putting the date or datetime first. Changing the
+viewport leaves segment values and table rows unchanged.
 
 Set `bar_label_orientation="horizontal"` or `"vertical"` on a plot with
 `bar_labels` to use one angle for all its value labels. The default
@@ -353,13 +367,17 @@ then render the app and exercise Apply/Clear and display selection. For rank, ch
 ties and cross-month independence, and verify that changing the scoped competitor
 does not redefine ranks. For model metrics, compare non-null binary pairs.
 
-For a row-level residual view use `dnd.ScatterPlot("Residuals", x="prediction_gbm",
-y="residual")` as in demand_dashboard.py. For an ordered row curve use
+For a row-level residual view with a bounded chart, use
+`dnd.ScatterPlot("Residuals", x="prediction_gbm", y="residual", max_rows=20_000)`.
+The cap samples filtered observations in DuckDB, with one shared sample for
+all y series. A chart and its offline export indicate when rows were omitted.
+The default `max_rows=None` shows every eligible observation. `data()` and
+`DataTable.from_plot(...)` retain the full rows even when the chart is capped.
+For an ordered row curve use
 `dnd.LinePlot("Curve", x="prediction_gbm", y="residual", order_by="quote_id")`.
 These preserve duplicate observations, omit null x and retain null y gaps. They
 do not aggregate by x; use XYPlot/TimeSeriesPlot for aggregation. Both support
-group_by and hover_columns; only required columns reach the browser. Every selected
-row still reaches the browser, so choose filters deliberately. Native histograms
+group_by and hover_columns. Line plots display every eligible row. Native histograms
 remain aggregate-only even when fed a derived column. See the public-extension
 section of the usage guide for a complete dataclass extension example.
 
@@ -382,13 +400,13 @@ even if their windows contain earlier observations; select fill="all" to retain
 those tails. Pre-reporting history still contributes within the span.
 Source replacements apply before rolling AVG; all-NULL windows remain NULL.
 
-Choose average_lines="mean" for source-period volume and "overall" for ratios of
-totals. True means overall; mappings select modes per y metric. Rolling references
-unwrap their source rather than averaging rolling points. Means include all
-non-null final source-period values, including zero/nonzero fills, and depend on
-the source window grain for rolling metrics (display grain for raw metrics). Hover identifies source/mode; labels extend inward at the endpoint
-and follow legend toggles. The trading starter demonstrates both modes while
-preserving the author's seven-week windows and pricing-model grouping.
+The same reference rules apply to fills and rolling metrics. Means include
+all non-null source-period values, including zero fills. Rolling references
+unwrap their source before selecting the calculation. In period mode a
+rolling derived ratio uses the same ratio of totals as its source. In
+mean mode it averages the source values at the reference grain. Hover
+identifies the actual calculation, and labels extend inward at the endpoint
+and follow legend toggles.
 
 Prefer trace metadata to parsing labels: `(trace.meta or {}).get("metric")`
 identifies an aggregated metric, `role` distinguishes reference/exposure/row/etc,

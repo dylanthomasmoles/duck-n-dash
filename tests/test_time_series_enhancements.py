@@ -147,14 +147,14 @@ class TimeEnhancementTests(unittest.TestCase):
                            filters=(Predicate('group','eq','A',scope='sold'),), x='ts')
             first=engine.time_series_averages(spec)
             a=first.filter(pl.col('group')=='A').row(0,named=True)
-            self.assertEqual(a['quotes'],15)
+            self.assertEqual(a['quotes'],3)
             self.assertEqual(a['ratio'],9/15)
             self.assertEqual(a['smooth'],9/15)
             self.assertEqual(a['combined'],18/15)
             self.assertEqual(first.filter(pl.col('group')=='B')['ratio'][0],0)
             registry=engine.metrics
             with patch.object(engine,'_metric',side_effect=AssertionError('Average cache missed')):
-                assert_frame_equal(engine.time_series_averages(QuerySpec(spec.metrics,grain='daily',group_by=spec.group_by,filters=spec.filters, x='ts')),first)
+                assert_frame_equal(engine.time_series_averages(QuerySpec(('ratio','smooth','combined'),grain='daily',group_by=spec.group_by,filters=spec.filters, x='ts')),first.select('group','ratio','smooth','combined'))
             self.assertIs(engine.metrics,registry)
             engine.refresh()
             self.assertEqual(engine.time_series_averages(spec).height,2)

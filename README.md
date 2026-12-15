@@ -232,11 +232,14 @@ at activity boundaries, even when earlier observations remain in the window.
 Pre-reporting history still contributes inside the activity span, and fill values
 never enter intermediate expressions.
 
-Use `average_lines="mean"` for mean source-period volume, `"overall"` for reporting
-totals/ratios, or a per-metric mapping. `True` keeps its overall meaning. Mean
-references unwrap rolling dependencies, use the selected grain and include every
-non-null final period value, including replacements. Labels extend inward and
-toggle with their series. See the guide for migration and null semantics.
+Use `average_lines="mean"` for the average of non-null source-period
+values, including zeros. `"period"` (or `True`) uses the same mean for base
+metrics and evaluates derived metrics across the reporting period. For a
+derived conversion ratio, this divides total sales by total quotes.
+`False` turns reference lines off, and a per-metric mapping can mix the
+modes. Rolling references follow the declaration of their unwindowed
+source. Rolling means use the source at its reference grain.
+Replace the old `"overall"` spelling with `"period"` or `"mean"` as appropriate.
 
 Second-level completion yields 86,400 points/day/group. Authors choose ranges and
 prepare timezones; there is no automatic sampling or point limit. The demo uses

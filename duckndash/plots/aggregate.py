@@ -1,7 +1,7 @@
 """Aggregated XY, calendar, one-way and bar plots."""
 from dataclasses import field, dataclass, replace
 from datetime import date, datetime
-from typing import Callable, Mapping
+from typing import Callable, Iterable, Mapping
 from .ordering import order_frame
 from .style import PlotStyle, AxisStyle, HeatmapStyle, finish
 
@@ -18,6 +18,48 @@ from .base import (BasePlot, _metric_names, _layout, _group_columns, _group_labe
 
 _PERIOD_OFFSETS = {'second': '1s', 'minute': '1m', 'hourly': '1h', 'daily': '1d',
                    'weekly': '1w', 'monthly': '1mo', 'annually': '1y'}
+
+_Annotation = DateAnnotation | DatetimeAnnotation
+_Events = Mapping[date | datetime, str] | Iterable[_Annotation]
+
+
+def _event_annotations(events, name):
+    if isinstance(events, Mapping):
+        if any(not isinstance(at, date) or not isinstance(label, str) for at, label in events.items()):
+            raise TypeError(f'{name} must map dates or datetimes to labels, for example '
+                            '{date(2026, 4, 1): "Pricing launch"}')
+        return tuple((DatetimeAnnotation if isinstance(at, datetime) else DateAnnotation)(at, label)
+                     for at, label in events.items())
+    if isinstance(events, _Annotation):
+        return (events,)
+    message = f'{name} must contain DateAnnotation or DatetimeAnnotation objects'
+    try:
+        entries = tuple(events)
+    except TypeError as error:
+        raise TypeError(message) from error
+    if any(not isinstance(event, _Annotation) for event in entries):
+        raise TypeError(message)
+    return entries
+
+
+def _reference_description(source, mode, grain, metrics):
+    if mode == 'mean':
+        return f'Mean {grain} {source.label.lower()}'
+    from sqlglot import exp, parse_one
+
+    # Name the operands when the declaration is a simple ratio of totals.
+    formula = parse_one(source.formula, read='duckdb').unnest()
+    if isinstance(formula, exp.Div):
+        numerator, denominator = formula.this.unnest(), formula.expression.unnest()
+        if isinstance(denominator, exp.Nullif):
+            denominator = denominator.this.unnest()
+        if all(isinstance(term, exp.Column) and term.name in metrics for term in (numerator, denominator)):
+            operands = (metrics[numerator.name], metrics[denominator.name])
+            if all(not isinstance(metric, (DerivedMetric, RollingMetric))
+                   and isinstance(parse_one(metric.formula, read='duckdb').unnest(), (exp.Sum, exp.Count))
+                   for metric in operands):
+                return f'Total {operands[0].label.lower()} ÷ total {operands[1].label.lower()}'
+    return f'{source.label} over reporting period'
 
 
 def _with_period_gaps(axis, series, grain, metric):
@@ -41,19 +83,19 @@ def _with_period_gaps(axis, series, grain, metric):
     return points_x, points_y
 
 
-def _reference_badge(figure, x, value, text, background, legendgroup, *, inward_right=False):
+def _reference_badge(figure, x, value, text, legendgroup, *, inward_right):
     # Match the fixed monospace label font. Pixel coordinates keep the padding
     # and radius stable across axis zoom, responsive resizing and SVG export.
     width = 7.3 * len(text) + 8
     left, right = (0, width) if inward_right else (-width, 0)
-    bottom, top, radius = 1, 19, 4
+    bottom, top, radius = -2, 19, 4
     path = (f'M {left+radius},{bottom} H {right-radius} Q {right},{bottom} {right},{bottom+radius} '
             f'V {top-radius} Q {right},{top} {right-radius},{top} H {left+radius} '
             f'Q {left},{top} {left},{top-radius} V {bottom+radius} '
             f'Q {left},{bottom} {left+radius},{bottom} Z')
     figure.add_shape(name='Reference value background', type='path', path=path,
                      xref='x', yref='y', xsizemode='pixel', ysizemode='pixel',
-                     xanchor=x, yanchor=value, fillcolor=background, line=dict(width=0),
+                     xanchor=x, yanchor=value, fillcolor='rgba(140,140,140,0.40)', line=dict(width=0),
                      layer='between', legendgroup=legendgroup, showlegend=False)
 
 
@@ -108,20 +150,15 @@ class TimeSeriesPlot(BasePlot):
     secondary_y_axis: AxisStyle | None = field(default=None, kw_only=True)
     height: int | None = field(default=None, kw_only=True)
     point_labels: bool = field(default=False, kw_only=True)
-    annotations: tuple[DateAnnotation | DatetimeAnnotation, ...] = ()
+    annotations: _Events | _Annotation = ()
     average_lines: bool | str | dict[str, str] | Control = False
-    reference_periods: Mapping[date, str] | None = field(default=None, kw_only=True)
+    reference_periods: _Events | None = field(default=None, kw_only=True)
     _data_view: DataView | None = field(default=None, kw_only=True)
 
     def __post_init__(self):
         if not isinstance(self.x, str) or not self.x.strip():
             raise ValueError('TimeSeriesPlot requires an explicit x column')
-        if isinstance(self.annotations, (DateAnnotation, DatetimeAnnotation)):
-            self.annotations = (self.annotations,)
-        else:
-            self.annotations = tuple(self.annotations)
-        if any(not isinstance(a, (DateAnnotation, DatetimeAnnotation)) for a in self.annotations):
-            raise TypeError('Annotations must be DateAnnotation or DatetimeAnnotation objects')
+        self.annotations = _event_annotations(self.annotations, 'annotations')
         low = time_bound_ns(self.start) if self.start is not None and not isinstance(self.start, Control) else None
         high = time_bound_ns(self.end, upper=True) if self.end is not None and not isinstance(self.end, Control) else None
         if low is not None and high is not None and low > high:
@@ -129,13 +166,13 @@ class TimeSeriesPlot(BasePlot):
         self.y = _metric_names(self.y, required=True)
         self.group_by = _group_columns(self.group_by)
         if self.reference_periods is not None:
-            if not isinstance(self.reference_periods, Mapping) or any(
-                    type(boundary) is not date or not isinstance(label, str)
-                    for boundary, label in self.reference_periods.items()):
-                raise TypeError("reference_periods must map date keys to labels")
-            self.reference_periods = dict(sorted(self.reference_periods.items()))
+            events = _event_annotations(self.reference_periods, 'reference_periods')
+            self.reference_periods = tuple(sorted(events, key=lambda event: time_bound_ns(event.at)))
+            dates = tuple(event.at for event in self.reference_periods)
+            if len({time_bound_ns(at) for at in dates}) != len(dates):
+                raise ValueError('reference_periods contains duplicate start dates. Give each period a unique date.')
             if not isinstance(self.grain, Control):
-                validate_reference_boundaries(self.reference_periods, self.grain)
+                validate_reference_boundaries(dates, self.grain)
         if not isinstance(self.average_lines, Control):
             reference_modes(self.average_lines, self.y)
         if not isinstance(self.grain, Control):
@@ -171,7 +208,7 @@ class TimeSeriesPlot(BasePlot):
                 selected = {name: modes[name] for name in names}
                 if self.reference_periods:
                     requests['reference_segments'] = operation('time_series_reference_periods', reference,
-                        modes=selected, boundaries=tuple(self.reference_periods.items()))
+                        modes=selected, boundaries=tuple((event.at, event.text) for event in self.reference_periods))
                 else:
                     requests['references'] = operation('time_series_averages', reference, modes=selected)
             if self.annotations:
@@ -193,12 +230,20 @@ class TimeSeriesPlot(BasePlot):
         viewport = (time_bound_ns(self.start) if self.start is not None else None,
                     time_bound_ns(self.end, upper=True) if self.end is not None else None)
         zoomed = viewport != (None, None)
-        modes = reference_modes(self.average_lines, query.metrics)
+        modes = reference_modes(self.average_lines, query.metrics, metrics)
         if modes and average_frame is None and reference_segments is None:
             raise ValueError('average_frame is required when average_lines is enabled')
         figure = _xy_figure_from_data(self, frame, metrics, query=query, x=x, apply_customise=False)
+        if len(figure.data) < 2:
+            figure.layout.showlegend = False
         label_colour, label_background = annotation_colours() if modes or self.annotations else (None, None)
         if modes:
+            descriptions = {}
+            for name, mode in modes.items():
+                metric = metrics[name]
+                grain = reference_grain(metric, query.grain)
+                source = metrics[metric.metric] if isinstance(metric, RollingMetric) else metric
+                descriptions[name] = (_reference_description(source, mode, grain, metrics), grain)
             groups = frame.partition_by(list(query.group_by), as_dict=True) if query.group_by else {(): frame}
             segments = reference_segments if reference_segments is not None else ((None, None, None, average_frame),)
             references = [(start, stop, label, refs.partition_by(list(query.group_by), as_dict=True)
@@ -222,7 +267,7 @@ class TimeSeriesPlot(BasePlot):
                         except ValueError:
                             label = str(value)
                         coordinates = [points[x][0], points[x][-1]] if points.height > 1 else [points[x][0]]
-                        text_position = 'top left'
+                        inward_right = True
                         if zoomed or reference_segments is not None:
                             left, right = map(time_bound_ns, (coordinates[0], coordinates[-1]))
                             start_ns = time_bound_ns(start) if start is not None else None
@@ -240,21 +285,17 @@ class TimeSeriesPlot(BasePlot):
                             if left > right:
                                 continue
                             coordinates = [ns_iso(left), ns_iso(right)] if left < right else [ns_iso(right)]
-                            if left == right == viewport[0]:
-                                text_position = 'top right'
-                        source = metrics[name]
-                        grain = reference_grain(source, query.grain)
-                        if isinstance(source, RollingMetric):
-                            source = metrics[source.metric]
-                        description = (f'Mean {grain} source {source.label}' if modes[name] == 'mean'
-                                       else f'Overall source {source.label}')
+                            if left == right == viewport[1] and left != viewport[0]:
+                                inward_right = False
+                        description, grain = descriptions[name]
                         if period_label:
                             description += f' · {period_label}'
                         format_spec = ':' + metrics[name].format if metrics[name].format else ''
                         figure.add_scatter(x=coordinates, y=[value]*len(coordinates),
                                            mode='lines+text' if len(coordinates)>1 else 'text',
-                                           text=['', label] if len(coordinates)>1 else [label],
-                                           textposition=text_position, line=dict(color=primary.line.color, dash='dot'),
+                                           text=[label, ''] if len(coordinates)>1 else [label],
+                                           textposition='top right' if inward_right else 'top left',
+                                           line=dict(color=primary.line.color, dash='dot'),
                                            textfont=dict(color=label_colour, family='monospace', size=12),
                                            legendgroup=primary.legendgroup, showlegend=False,
                                            meta={**primary.meta, 'role':'reference', 'reference_mode':modes[name],
@@ -262,8 +303,8 @@ class TimeSeriesPlot(BasePlot):
                                                  'reference_period':period_label},
                                            name=f'{primary.name} · reference · {description}',
                                            hovertemplate=description + '<br>%{y' + format_spec + '}<extra></extra>')
-                        _reference_badge(figure, coordinates[-1], value, label, label_background,
-                                         primary.legendgroup, inward_right=text_position == 'top right')
+                        _reference_badge(figure, coordinates[0], value, label, primary.legendgroup,
+                                         inward_right=inward_right)
             figure.update_layout(legend_groupclick='togglegroup')
         if self.annotations and frame.height:
             bounds = [time_bound_ns(v, upper=i == 1) if v is not None and not isinstance(v, int) else v

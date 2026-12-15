@@ -43,6 +43,21 @@ class BootstrapTests(unittest.TestCase):
             self.assertEqual(result.draws.height, 200)
             self.assertEqual(result.diagnostics['sampling_units'], 6)
 
+    def test_joint_evaluator_is_invariant_to_normalizing_each_draw(self):
+        frame = quotes()
+        frame = pl.concat([frame, frame.with_columns(pl.lit('B').alias('group'))])
+        names = ('quotes', 'sales', 'premium', *JOINT)
+        with dnd.DuckDBEngine.from_frame(frame, METRICS) as engine:
+            spec = dnd.BootstrapSpec(names, group_by='group', unit='customer', draws=32)
+            prepared = _prepare(engine, spec, ())
+            counts, matrices = prepared[2:4]
+            self.assertGreater(counts.max(), 1)
+            self.assertTrue(set(matrices[0][0]).intersection(matrices[1][0]))
+            weights = np.random.default_rng(42).gamma(counts, size=(spec.draws, len(counts)))
+            unnormalized = _evaluate(engine, *prepared, weights, 0)
+            normalized = _evaluate(engine, *prepared, weights / weights.sum(axis=1, keepdims=True), 0)
+            assert_frame_equal(unnormalized, normalized, rel_tol=1e-12, abs_tol=1e-12)
+
     def test_customer_contributions_and_distinct_denominator(self):
         metrics = METRICS + (dnd.metrics.CountDistinct('customers', 'customer'),
                             dnd.DerivedMetric('customer_conversion', 'sales / customers'),)
@@ -163,6 +178,7 @@ class BootstrapTests(unittest.TestCase):
             empty = engine.bayesian_bootstrap(dnd.BootstrapSpec(('quotes', 'sales', 'conversion'), draws=2),
                                              (dnd.Predicate('group', 'eq', 'missing'),))
             self.assertEqual(empty.observed.row(0), (0., None, None))
+            self.assertEqual(empty.draws.rows(), [(0, 0., None, None), (1, 0., None, None)])
             grouped_empty = engine.bayesian_bootstrap(dnd.BootstrapSpec(JOINT, group_by='group', draws=2),
                                                      (dnd.Predicate('group', 'eq', 'missing'),))
             self.assertTrue(grouped_empty.draws.is_empty())
@@ -203,7 +219,9 @@ class BootstrapTests(unittest.TestCase):
             with patch('duckndash.bootstrap._prepare', side_effect=AssertionError('Cache miss')):
                 second = engine.bayesian_bootstrap(spec)
                 engine.bayesian_bootstrap(replace(spec, seed=12))
-            assert_frame_equal(first.draws, second.draws)
+            assert_frame_equal(first.draws, second.draws, check_exact=True)
+            with dnd.DuckDBEngine.from_frame(quotes(), METRICS) as fresh:
+                assert_frame_equal(first.draws, fresh.bayesian_bootstrap(spec).draws, check_exact=True)
             first.diagnostics['invalid_draws']['conversion'] = 999
             first.draws = first.draws.clear()
             self.assertEqual(engine.bayesian_bootstrap(spec).diagnostics['invalid_draws']['conversion'], 0)
