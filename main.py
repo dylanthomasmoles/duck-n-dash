@@ -1,11 +1,12 @@
 """Runnable example: uv run streamlit run main.py."""
 from pathlib import Path
+import streamlit as st
 from datetime import datetime
 
 
 from duckndash import (
     run, BinSpec, Dashboard, Dataset, DataView, Filter, FilterGroup, Metric, DerivedMetric, OneWayPlot,
-    XYPlot, TimeSeriesPlot, RollingMetric, CalendarWindow, Control, ControlGroup, PlotGroup, BarPlot, HistogramPlot, BoxPlot,
+    XYPlot, TimeSeriesPlot, RollingMetric, CalendarWindow, PlotGroup, BarPlot, HistogramPlot, BoxPlot,
     HeatmapPlot, DoubleLiftPlot, DataTable, ScenarioTable, KPICard, QuerySpec, DateAnnotation, DatetimeAnnotation, DurationWindow,
 )
 
@@ -21,10 +22,11 @@ def build_dashboard():
                       """)
 
     nipq = DerivedMetric("nipq", "income / NULLIF(quotes, 0)", "Net income / quote", ".2f")
-    rolling_days = Control("rolling_days", "number", 7, label="Rolling days")
-    display_grain = Control("display_grain", "selectbox", "daily",
-                            options=("daily", "weekly", "monthly", "annually"))
-    display_others = Control("display_others", "checkbox", True, label="Display others")
+    with st.form("analysis_settings"):
+        rolling_days = st.number_input("Rolling days", min_value=1, value=7)
+        display_grain = st.selectbox("Trend grain", ("daily", "weekly", "monthly", "annually"))
+        display_others = st.checkbox("Display others", value=True)
+        st.form_submit_button("Apply settings")
     metrics = (
         Metric("quotes", "SUM(quotes)", "Quotes", ",.0f", null_value=0),
         Metric("income", "SUM(net_income)", "Net income", ",.0f", null_value=0),
@@ -53,8 +55,7 @@ def build_dashboard():
             FilterGroup("reporting", (Filter("date", "date_range"),), title="Reporting period"),
             customer_filters,
         ),
-        controls=(ControlGroup("smoothing", rolling_days, title="Smoothing"),
-                  ControlGroup("display", (display_grain, display_others), title="Display")),
+        report_settings={"Rolling days": rolling_days, "Trend grain": display_grain, "Display others": display_others},
         plots=(
             PlotGroup("Trading trends", (
                 TimeSeriesPlot("Income per quote", y=("nipq", "planned_nipq"), grain="weekly",

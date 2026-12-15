@@ -45,11 +45,16 @@ def snapshot(title, layout, selected, engine, filters=(), settings=None, filter_
              theme=None, view_results=None):
     from collections.abc import Mapping
     from dataclasses import replace
+    from .base import BaseDisplay
     from .ui import Markdown, PlotGroup, _layout_items
     from .theme import legend_defaults, report_theme
     from .views import ViewResults, display_filters
     filters = tuple(filters)
     layout = tuple(layout)
+    if any(not isinstance(display, (BaseDisplay, Markdown))
+           for item in layout for display in _layout_items(item)):
+        raise TypeError("snapshot() requires a resolved layout. Pass concrete displays, "
+                        "PlotGroups, Rows, and Markdown instead of layout callables.")
     if view_results is None:
         view_results = ViewResults(engine)
         view_results.plan((display for item in layout for display in _layout_items(item)

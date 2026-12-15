@@ -28,7 +28,7 @@ Run the complete example with `uv run streamlit run main.py`. `main.py` is also 
 from duckndash import (
     Dataset, Metric, DerivedMetric, RollingMetric, CalendarWindow, NumericWindow,
     Predicate, QuerySpec, BinSpec, DuckDBEngine,
-    Filter, FilterGroup, Control, ControlGroup, XYPlot, TimeSeriesPlot, OneWayPlot, BarPlot, HistogramPlot, BoxPlot, Dashboard,
+    Filter, FilterGroup, XYPlot, TimeSeriesPlot, OneWayPlot, BarPlot, HistogramPlot, BoxPlot, Dashboard,
 )
 
 source = Dataset(
@@ -242,7 +242,7 @@ trend = TimeSeriesPlot(
 )
 ```
 
-Every metric/group combination becomes a separate trace. The x grain is shared; traces can contain different missing values. All metrics use a shared y axis, so select compatible units or customise the figure. `TimeSeriesPlot` defaults to daily grain; a fixed grain or dashboard Control can set display frequency. Rolling windows belong to metrics, not plots. `XYPlot` requires an explicit x, uses overall aggregation and accepts no grain or reporting-bound arguments. Use `figure(engine, filters=...)` outside Streamlit or `render(...)` inside it. `customise(fig)` runs after the template builds the figure; mutate the figure in the callback.
+Every metric/group combination becomes a separate trace. The x grain is shared; traces can contain different missing values. All metrics use a shared y axis, so select compatible units or customise the figure. `TimeSeriesPlot` defaults to daily grain; pass the grain as a concrete string, including a widget value. Rolling windows belong to metrics, not plots. `XYPlot` requires an explicit x, uses overall aggregation and accepts no grain or reporting-bound arguments. Use `figure(engine, filters=...)` outside Streamlit or `render(...)` inside it. `customise(fig)` runs after the template builds the figure; mutate the figure in the callback.
 
 ## Plot styling with customise
 
@@ -356,7 +356,7 @@ OneWayPlot("Ordered products", "product", "quotes", ("nipq",),
            levels=("Motor", "Home"), display_others=True)
 ```
 
-Explicit levels override automatic selection and ordering; unlisted levels become Other. Listed levels absent from the filtered data have no point. `display_others=False` hides the combined bucket without changing the other metrics. `display_others` defaults to True and accepts a fixed boolean or a dashboard Control. OneWayPlot no longer creates a checkbox. Nulls are labelled Missing; Other and Missing are display labels, and a real category with either name remains distinct internally.
+Explicit levels override automatic selection and ordering; unlisted levels become Other. Listed levels absent from the filtered data have no point. `display_others=False` hides the combined bucket without changing the other metrics. `display_others` defaults to True and accepts a boolean. OneWayPlot no longer creates a checkbox. Nulls are labelled Missing; Other and Missing are display labels, and a real category with either name remains distinct internally.
 
 ### BinSpec: numeric one-way factors
 
@@ -403,7 +403,7 @@ for a local workload. This is a DuckDB managed-memory budget per session engine,
 not a reservation or a bound on total Python/Plotly/cache/process memory. Account
 for concurrent sessions when choosing a deployment value.
 
-Run `uv run python -m unittest discover -s tests`. Tests cover calendar windows and missing days, group isolation, history before reporting bounds, ratios and null replacement, category ranking/Other, bins, cache invalidation, Plotly figure construction and Streamlit filter/control groups and plot selection.
+Run `uv run python -m unittest discover -s tests`. Tests cover calendar windows and missing days, group isolation, history before reporting bounds, ratios and null replacement, category ranking/Other, bins, cache invalidation, Plotly figure construction and Streamlit filters, layout widgets and plot selection.
 
 The engine is an initial local-library implementation, not a distributed query service. Time queries use DuckDB correlated aggregate subqueries that its optimiser may decorrelate; evaluate large numbers of groups, rolling points and metrics on representative data. Caches are per session; total process usage increases with viewers. Memory limits are query-engine settings and do not bound Python/Polars/Plotly or cache memory. No production-scale 1–20 GB performance guarantee is implied by the demo.
 
@@ -508,7 +508,7 @@ Use `Filter("product", label="Product line")` for display names. Without a label
 
 Numeric bin labels preserve actual membership: integer factors show labels such as `21-26`, `27-31` and `75+`. Continuous factors use labels such as `21–<26.4` so the text does not imply incorrect rounded boundaries. Explicit author labels take precedence. Plot legends sit beneath the x-axis title with reserved bottom margin.
 
-Plots do not own analysis widgets. Define a named RollingMetric with a CalendarWindow or NumericWindow, and optionally connect its parameters or a TimeSeriesPlot display grain to dashboard Controls.
+Plots do not own analysis widgets. Define a named RollingMetric with a CalendarWindow or NumericWindow, and pass concrete values returned by widgets for configurable parameters.
 
 `XYPlot` and `TimeSeriesPlot` construct QuerySpec internally from x, y and aggregation settings; authors do not need to construct one. The engine owns all analytical execution. `Dashboard` resolves visible XY/time-series settings, combines metric requests with identical filters, x, grain, grouping and reporting bounds, and executes one combined request per compatible group. Individual plots reuse projections of cached results. Different grouping dimensions require separate queries even at the same display grain; metrics with different rolling windows can be returned together. Hidden plots are excluded. One-way queries remain separate because their binning/top-N/Other transformations have different semantics.
 
@@ -664,81 +664,55 @@ figure = plot.figure_from_data(grouped, engine.metrics, bar_frame=overall)
 A grouped shared-bar figure requires an ungrouped `bar_frame`, with one row per category, to avoid silently summing group ratios. `figure(engine)` supplies it automatically.
 
 
-## Controls and ControlGroup: applied analysis variables
+## Native layout callables and report options
 
-A Control is an author variable exposed to viewers. Filters select source
-populations; controls configure calculations and presentation. Fixed parameter
-values remain supported.
+`Dashboard(layout=...)` accepts displays, `PlotGroup`, `Markdown`, `Row`
+and zero-argument callables. A `Row` accepts displays, Markdown and callables
+as children. A callable may draw one or more widgets and return a concrete
+display or PlotGroup. Any other return value leaves a widget-only slot.
+`Dashboard.plots` and `PlotGroup.plots` continue to take concrete displays
+(the dashboard's `plots` argument also accepts groups).
 
-```python
-period = Control("rolling_days", "number", 7, label="Rolling days")
-grain = Control("display_grain", "selectbox", "daily",
-                options=("daily", "weekly", "monthly"))
-smoothed = RollingMetric(nipq, CalendarWindow(periods=period), name="nipq_rolling")
-trend = TimeSeriesPlot("NIPQ", y=("nipq", "nipq_rolling"), grain=grain, x="date")
+Dashboard rendering resolves callables once, in layout order and within their
+containers or columns, before planning analytical requests. Returned displays
+render beneath the widgets. Rows containing callables keep their authored columns.
+Static rows repack when the viewer hides displays. The Displays selector lists
+the concrete displays available on that rerun. A viewer's explicit selection
+survives temporary absence. All resolved display and group names must be unique
+within their respective categories.
 
-Dashboard(
-    "Trading", source, metrics=(nipq, smoothed), plots=(trend,),
-    controls=(
-        ControlGroup("smoothing", period, title="Smoothing"),
-        ControlGroup("display", grain, title="Display"),
-    ),
-).render()
-```
+`Dashboard(report_exclude=...)` accepts a display name, an iterable of names
+or a zero-argument callable returning either. An excluded display stays on the
+dashboard and participates in its shared query plan. `Dashboard(report_settings=...)`
+accepts a mapping of report labels to values or a zero-argument callable returning
+that mapping. Individual values may also be zero-argument callables. Use distinct
+labels for settings with the same widget caption, such as `"Trend / Period"`
+and `"Comparison / Period"`. These options resolve after the layout widgets
+run, so they can read their current values. Report generation reuses the resolved
+layout and prepared results. Changes to resolved settings, inclusion, selection
+or display definitions invalidate an earlier download. When calling
+`duckndash.reports.snapshot()` directly, pass a resolved layout containing
+concrete items. Streamlit layout callables run during dashboard rendering.
 
-Supported widgets are `selectbox`, `multiselect`, `number`, `text` and `checkbox`.
-Specify `default`, optional `label`, and `options` for categorical widgets.
-`ControlGroup.controls` accepts a single Control, list or tuple;
-`Dashboard.controls` accepts a single ControlGroup or collection. Group names
-must be unique, and control names must be unique across the dashboard. Referenced
-controls must be registered in a group.
+### Migrating analysis settings
 
-Groups appear as separate forms in a collapsed **Analysis settings** expander
-above the charts. Each has an Apply settings button. Draft edits do not affect
-queries; applying one group preserves other groups' applied settings and drafts.
-There is no immediate mode or Clear button. Filter Apply/Clear is independent.
-Values and resolved definitions are per browser session.
+Replace `Control` variables with native widget return values. Replace a
+`ControlGroup` inside `layout` with a function that creates the widgets and
+returns the configured display or group. For `Dashboard.controls`, move the
+widgets to a layout callable or put them in the dashboard factory if the
+settings determine the metric registry. Use `st.form` and
+`st.form_submit_button("Apply settings")` to submit related settings together.
+Use `report_settings` to explicitly include named values in exports.
+DuckNDash Filters still have their own Apply and Reset buttons.
 
-References are supported in `CalendarWindow.periods`, `CalendarWindow.grain`,
-`NumericWindow.width`, DurationWindow seconds/minutes/hours, `TimeSeriesPlot.grain` and `OneWayPlot.display_others`. Authors choose sensible widget
-values and combinations; there is no custom control validation framework.
-Concrete model and engine requirements still apply (for example, positive integer
-calendar periods). A failed calculation leaves settings available for correction;
-there is no automatic rollback to the previous analysis.
+Construct windows and metrics with concrete values. Give a configurable
+rolling metric a stable name so plots can reference it across changes. The
+dashboard updates the registry with `engine.set_metrics(metrics)` and reuses
+the session connection. Returning to a previous definition can reuse cached
+results until eviction or refresh.
 
-Configurable rolling metrics require explicit stable names. Automatic labels
-reflect applied windows; explicit aliases remain as authored. Definitions are
-copied and resolved before execution, without mutating author objects. For direct
-non-UI execution, `duckndash.models.resolve_controls(definitions, values)`
-returns concrete copies, with values keyed by control name.
-
-Metric changes use `engine.set_metrics(metrics)` without rebuilding the connection
-or dataset views. XY and one-way result caches include the complete resolved
-metric registry. Switching back to earlier definitions can reuse cached results
-until LRU eviction or dataset refresh. A change to any metric may cause misses
-for unrelated queries; dependency-specific caching is deferred. New windows still
-require analytical execution.
-
-### Migration
-
-Replace time-based `XYPlot(...)` definitions with `TimeSeriesPlot(...)`. Remove
-`controls=True`; explicitly register grain controls through a ControlGroup instead.
-General `XYPlot` requires x and no longer accepts grain/start/end. Numeric rolling
-metrics continue to work with XYPlot. Date reporting and calendar-window behaviour
-remain on TimeSeriesPlot; its grain defaults to daily and must be a calendar grain.
-
-
-### Control performance smoke check
-
-The benchmark script now compares fixed and control-resolved definitions, checks
-result equivalence with floating-point tolerance, applies a new window on the same
-connection, and switches back to cached results. A one-million-row local run on
-12 November 2026 measured approximately 0.115 s for the fixed query, 0.059 s for
-the equivalent control-resolved query, 0.000064 s for definition replacement,
-0.052 s for a changed-window query and 0.00069 s for switching back with cache
-reuse. Runs are sequential and affected by warm caches and timing variation;
-these numbers do not establish a speed advantage or production capacity.
-
+See the [native layout recipes](authoring.md#native-streamlit-layout-recipes)
+for a toggle, export options, and an Apply form.
 
 ## PlotGroup: ordered Streamlit grids
 
@@ -934,8 +908,7 @@ production capacity guarantees.
 
 All plot wrappers now expose `data(engine, filters=...)`, returning their primary
 analytical Polars frame without constructing a figure. `figure()` reuses that
-path. Dashboard filters intersect plot/static filters. Applied control references
-are resolved before calling data/query methods.
+path. Dashboard filters intersect plot/static filters. Display and metric definitions carry concrete settings before queries run.
 
 `Dashboard.plots` and `PlotGroup` now also accept HeatmapPlot, DoubleLiftPlot,
 DataTable, ScenarioTable and KPICard. The sidebar selector is labelled **Displays**;
@@ -992,11 +965,11 @@ stay numeric. Metric aliases and common fixed-point, scientific, integer and
 percentage formats are translated into native column configuration; uncommon
 D3-only formats fall back to native display (SI formats use compact notation).
 
-Plot-derived tables use applied controls/filters and the source definition,
+Plot-derived tables use the current settings and applied filters and the source definition,
 without rendering the source or calling its styling callback. They display only
 the primary frame: grouped one-way data excludes pooled shared bars; histogram
 data contains counts rather than presentation density and excludes box margins;
-double-lift data contains buckets rather than diagnostics. OneWayPlot `display_others` controls are resolved for plot-derived tables as well.
+double-lift data contains buckets rather than diagnostics. Plot-derived tables also use their source plot’s `display_others` setting.
 
 ### ScenarioTable
 
@@ -1103,13 +1076,12 @@ replaced by `display_others=True`. It controls whether the synthetic Other bucke
 is included, and never creates plot-owned widgets. To expose it to viewers:
 
 ```python
-others = Control("display_others", "checkbox", True, label="Display others")
-# Register ControlGroup("display", others) in Dashboard.controls.
+others = st.checkbox("Display others", value=True)
 plot = OneWayPlot("Products", x="product", bar="quotes", y="nipq",
                   display_others=others)
 ```
 
-The demo shares this control across both one-way plots in the Display group.
+The demo shares this widget value across both one-way plots.
 Changes take effect on Apply settings. Grouped lines, shared bars and plot-derived
 tables use the same applied setting. Engine.one_way, BarPlot and HeatmapPlot keep
 their existing `show_other` argument; only the OneWayPlot API changes.
@@ -1164,7 +1136,7 @@ TimeSeriesPlot("Mixed", y=("quotes", "conversion"), grain="monthly",
 
 `average_lines=False` disables references and `True` is shorthand for
 `"period"`. A mapping enables only its listed y metrics. The same setting
-can be bound to an applied Control. Replace the old `"overall"` spelling
+can be set by a native Streamlit widget. Replace the old `"overall"` spelling
 with `"period"` for a reporting-period calculation on a derived metric or
 `"mean"` for an average of source periods.
 
@@ -1217,8 +1189,7 @@ Primary data()/plot-derived tables continue to exclude reference/presentation da
 
 Metric and DerivedMetric add `fill="activity" | "all"`, defaulting to **activity**.
 RollingMetric adds `fill=None`, inheriting its source unless overridden. General
-and model metric helpers accept the same fill keyword. Applied Controls can bind
-fill settings without changing the session connection.
+and model metric helpers accept the same fill keyword. The dashboard can update fill settings without replacing the session connection.
 
 ```python
 quotes = dnd.metrics.Count("quotes")  # activity is implicit
@@ -1246,8 +1217,7 @@ setting or per-day coverage check. Non-temporal explicit replacements remain.
 QuerySpec and TimeSeriesPlot now accept **second**, **minute**, **hourly**, daily,
 weekly, monthly and annually. Intraday x must be a timezone-free timestamp;
 calendar grains also accept dates. Points are chronological bucket starts and
-never pool the same time of day across different days. Existing grain Control
-bindings work with the new values.
+never pool the same time of day across different days. Pass any supported grain as a concrete string.
 
 Primary buckets do not overlap: start is included, next start excluded, except
 that the inclusive reporting endpoint is honoured exactly. A date bound covers
@@ -1277,13 +1247,13 @@ point-count limit.
 from duckndash import DurationWindow
 
 failure_total = RollingMetric(failures, DurationWindow(minutes=5), name="failures_5min")
-period = Control("duration_seconds", "number", 30)
+period = st.number_input("Duration (seconds)", min_value=1, value=30)
 smoothed = RollingMetric("conversion", DurationWindow(seconds=period), name="smoothed")
 ```
 
-Exactly one of seconds/minutes/hours is required, with a positive integer or a
-Control reference, plus optional column. Fixed names use suffixes such as 5s,
-5min and 5h; control-bound metrics require explicit stable names. Source metadata,
+Exactly one of seconds/minutes/hours is required, with a positive integer, plus an optional column. Generated names use suffixes
+such as 5s, 5min and 5h. Name configurable metrics explicitly so plots can
+reference them after a window change. Source metadata,
 scopes, dependencies and final null replacements follow existing rolling rules.
 Nested rolling remains unsupported.
 
@@ -1650,7 +1620,7 @@ integer of at least 10 pixels.
 
 All labels are off by default and inherit registered metric formats. Raw-column
 and derived histogram values use Plotly defaults. Missing/non-finite values are
-omitted. These settings are static author options, not dashboard Controls.
+omitted. Pass concrete values for these settings.
 
 ```python
 bars = dnd.BarPlot(

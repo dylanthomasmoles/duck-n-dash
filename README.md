@@ -32,7 +32,7 @@ uv run streamlit run dashboard.py
 The page starts with **3 quotes** and **2 sales**. Select **Direct** in the
 sidebar and click **Apply filters** to see **2 quotes** and **1 sale**. Move
 `trend` above the Markdown line to move the chart above the explanation.
-See the [trading layout example](examples/page_layout.py) for a fuller page.
+See the [native Streamlit layout recipes](docs/authoring.md#native-streamlit-layout-recipes) and [runnable trading layout](examples/page_layout.py) for widgets alongside charts.
 
 ## Develop from a checkout
 
@@ -44,7 +44,7 @@ uv run --locked --group dashboard --group generation python -m unittest discover
 
 The bundled demo contains synthetic daily pricing data. Regenerate it with `uv run python fixtures.py`.
 
-See **[the v1 class and usage guide](docs/dashboard-engine.md)** for complete examples, filter behaviour, time semantics, bins and extension points. The example app in [main.py](main.py) uses XY, time-series, one-way, bar, histogram and box plots, independent filter groups and applied control groups.
+See **[the v1 class and usage guide](docs/dashboard-engine.md)** for complete examples, filter behaviour, time semantics, bins and extension points. The example app in [main.py](main.py) uses XY, time-series, one-way, bar, histogram and box plots, independent filter groups and a native Streamlit form.
 
 For current project status, accepted decisions and remaining work, read [the handoff](docs/HANDOFF.md).
 
@@ -93,7 +93,7 @@ Release whose tag matches the package version. To install from source, use
 repository source, while the release wheel downloads only the built library.
 
 Before building a release, check that the `Documentation` URL in
-`pyproject.toml` and the package docstring point to the same published revision
+`pyproject.toml` and the package docstring point to the same published location
 of the authoring guide. The wheel includes the quickstart for offline use.
 
 ## Current limits
@@ -102,10 +102,10 @@ Local paths/globs only, one prepared dataset, trusted author SQL, timezone-free 
 
 ## Analysis settings
 
-Use `Control` variables in window parameters or `TimeSeriesPlot.grain`, and expose
-those variables through `ControlGroup` objects in `Dashboard.controls`. Each group
-has its own Apply button in the collapsible **Analysis settings** section above
-the charts. Draft edits do not affect calculations or other groups.
+Use native Streamlit widgets for calculation and presentation settings.
+Put widgets next to their charts with layout callables, or read registry-wide
+settings in the dashboard factory. Use native forms to apply related settings
+together. See the [widget and export recipes](docs/authoring.md#native-streamlit-layout-recipes).
 
 `XYPlot` now requires an explicit x and aggregates by its values without calendar
 bucketing. Use `TimeSeriesPlot` for dates, grain and viewport limits. Set
@@ -223,7 +223,7 @@ minute and hourly; datetime endpoints are exact/inclusive and dates cover whole
 days. Duration windows use (endpoint-duration, endpoint], preserving history.
 Overall reference lines recalculate unwindowed source metrics over the reporting
 population, including scopes. Duration parameters accept
-applied Controls. Annotations are presentation only and do not change query keys.
+concrete display settings. Annotations are presentation only and do not change query keys.
 
 Metrics now default to `fill="activity"`: replacements stay between the first and
 last observed display buckets per group. Use `fill="all"` to retain full-axis
@@ -470,13 +470,11 @@ enabled, including ten data-generation tests. Tests cover general functionality
 using controlled fixtures; the four dataset dashboards are flexible author
 examples, and their plot selections, widget keys and output shapes are not test
 contracts. The million-row
-benchmark verifies fixed/control result equivalence, connection/cache reuse and
+benchmark verifies fixed/configurable result equivalence, connection/cache reuse and
 bounded histogram/box, heatmap and double-lift payloads.
 Streamlit startup and its local health endpoint were also verified.
 
-OneWayPlot uses `display_others=True` for Other visibility. Bind it to a checkbox
-Control in an applied ControlGroup to expose the setting; plots no longer create
-their own Show Other checkbox. The demo shares this setting across one-way plots.
+OneWayPlot uses `display_others=True` for Other visibility. Pass a checkbox value to expose the setting. The demo shares this setting across one-way plots.
 
 ## Import migration
 

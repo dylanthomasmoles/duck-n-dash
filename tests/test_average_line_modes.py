@@ -81,12 +81,12 @@ d.Dashboard('References',dataset,metrics,plots=plots).render()
 
     def test_base_mode_switch_and_filter_cache_share_the_mean(self):
         code = self.setup + """
-mode = d.Control('mode','selectbox','period',options=('period','mean'))
+import streamlit as st
+mode = st.selectbox('mode', ('period','mean'), key='mode')
 plots = (d.TimeSeriesPlot('Switchable','day','policies',group_by='channel',average_lines=mode),
          d.TimeSeriesPlot('Fixed','day','policies',group_by='channel',average_lines='mean'))
 d.Dashboard('References',dataset,metrics,plots=plots,
-    filters=d.FilterGroup('Channels',d.Filter('channel',options=('A','B'))),
-    controls=d.ControlGroup('Modes',mode)).render()
+    filters=d.FilterGroup('Channels',d.Filter('channel',options=('A','B')))).render()
 """
         seen = []
         app = AppTest.from_string(code)
@@ -101,8 +101,7 @@ d.Dashboard('References',dataset,metrics,plots=plots,
             self.assertFalse(app.exception)
             self.assertEqual(seen, [(1, 0), (0, 1)])
             seen.clear()
-            app.selectbox(key='References:control:Modes:mode').set_value('mean')
-            app.button(key='FormSubmitter:References:control:Modes:form-Apply settings').click().run()
+            app.selectbox(key='mode').set_value('mean').run()
             self.assertFalse(app.exception)
             self.assertEqual(seen, [])
             app.multiselect(key='References:filter:Channels:0').set_value([])

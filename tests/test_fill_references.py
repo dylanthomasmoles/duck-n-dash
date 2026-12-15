@@ -9,7 +9,6 @@ from polars.testing import assert_frame_equal
 from streamlit.testing.v1 import AppTest
 
 import duckndash as d
-from duckndash.models import resolve_controls
 
 
 class FillReferenceTests(unittest.TestCase):
@@ -200,9 +199,7 @@ class FillReferenceTests(unittest.TestCase):
             self.assertAlmostEqual(self.a(e.time_series_averages(rolling,modes='mean'))['duration'][0],2)
 
     def test_controls_helpers_and_session_isolation(self):
-        fill=d.Control('fill','selectbox','activity',options=('activity','all'))
-        defs=(d.metrics.Count('rows',fill=fill),d.RollingMetric('rows',name='roll'))
-        resolved=resolve_controls(defs,{'fill':'all'})
+        resolved=(d.metrics.Count('rows',fill='all'),d.RollingMetric('rows',name='roll'))
         with d.DuckDBEngine(self.ds,resolved) as a,d.DuckDBEngine(self.ds,self.metrics) as b:
             self.assertEqual(a.metrics['roll'].fill,'all')
             self.assertEqual(b.metrics['q'].fill,'activity')
@@ -212,14 +209,14 @@ class FillReferenceTests(unittest.TestCase):
         self.assertEqual(d.metrics.model.BrierScore('b',actual='sales',prediction='quotes',fill='all').fill,'all')
         code=f'''
 import duckndash as d
-f=d.Control('fill','selectbox','activity',options=('activity','all'))
-m=d.Control('mode','selectbox','mean',options=('mean','period'))
+import streamlit as st
+f = st.selectbox('fill', ('activity','all'), key='fill')
+m = st.selectbox('mode', ('mean','period'), key='mode')
 d.Dashboard('Fill UI',d.Dataset({str(self.path)!r}),(d.metrics.Sum('q','quotes',fill=f),),
- controls=d.ControlGroup('settings',(f,m)),plots=(d.TimeSeriesPlot('Q',y='q',average_lines=m, x='day'),)).render()
+ plots=(d.TimeSeriesPlot('Q',y='q',average_lines=m, x='day'),)).render()
 '''
         app=AppTest.from_string(code).run();self.assertFalse(app.exception)
-        app.selectbox[0].set_value('all');app.selectbox[1].set_value('period')
-        app.button(key='FormSubmitter:Fill UI:control:settings:form-Apply settings').click().run()
+        app.selectbox[0].set_value('all');app.selectbox[1].set_value('period').run()
         self.assertFalse(app.exception)
         app.session_state['dashboard:Fill UI:engine'][1].close()
 

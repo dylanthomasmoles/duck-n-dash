@@ -1,3 +1,4 @@
+import re
 from contextlib import contextmanager
 from datetime import date
 import json
@@ -23,20 +24,36 @@ class DashboardControlsFollowupTests(unittest.TestCase):
             'cover': [7, 7, 10, 10], 'quotes': [1, 2, 4, 8],
         }).write_parquet(self.path)
 
-    def script(self, widget='selectbox'):
+    def script(self, widget='selectbox', *, first_grain='daily', show_first=True):
         default = 7 if widget == 'selectbox' else (7,)
         return f"""
 import duckndash as d
-grain = d.Control('grain', 'selectbox', 'daily', options=('daily', 'weekly'), label='Period')
-details = d.Control('points', 'checkbox', False)
-plots = [d.TimeSeriesPlot(name, 'day', 'quotes', grain=grain, point_labels=details)
-         for name in ('First', 'Second', 'Third')]
+import streamlit as st
+
+def plot(name, grain='daily'):
+    return d.TimeSeriesPlot(name, 'day', 'quotes', grain=grain)
+
+def inline():
+    st.session_state.calls = st.session_state.get('calls', 0) + 1
+    with st.form('inline'):
+        grain = st.selectbox('Period', ('daily', 'weekly'), key='grain')
+        st.form_submit_button('Apply settings')
+    return d.PlotGroup('Trends', [plot(name, grain) for name in ('Second', 'Third')])
+
+def conditional():
+    return plot('First', {first_grain!r}) if st.toggle('Show first', value={show_first!r}, key='show') else None
+
+def excluded():
+    st.session_state.exclusion_calls = st.session_state.get('exclusion_calls', 0) + 1
+    return (name for name in (() if st.session_state.include else ('First',)))
+
 dash = d.Dashboard('Controls', d.Dataset({str(self.path)!r}), (d.Metric('quotes', 'SUM(quotes)'),),
-    controls=d.ControlGroup('Central', details),
     filters=d.FilterGroup('Cover', d.Filter('cover', widget={widget!r}, default={default!r},
                           options=(7, 10), required={widget == 'selectbox'},
                           format_func=lambda amount: f'£{{amount}}k')),
-    layout=(plots[0], d.ControlGroup('Inline', grain), d.PlotGroup('Trends', plots[1:])))
+    layout=(d.Row(lambda: st.toggle('Include first in report', value=True, key='include'), conditional), inline),
+    report_exclude=excluded,
+    report_settings={{'Inline / Period': lambda: st.session_state.grain, 'Central / Period': lambda: st.session_state.get('report_period', 'daily')}})
 dash.render()
 """
 
@@ -87,70 +104,108 @@ dash.render()
                                      r"Filter .*cover.*duplicate formatted label 'Cover band' for values 7 and 10")
                     self.assertFalse(app.get('plotly_chart'))
 
-    def test_inline_layout_applies_once_and_exports_applied_setting(self):
+    def test_layout_slots_shared_queries_and_export(self):
         seen = []
         with scans(seen):
             app = self.run_dashboard(self.script())
             self.addCleanup(app.session_state['dashboard:Controls:engine'][1].close)
             self.assertEqual([element.type for element in app.main
-                              if element.type in ('selectbox', 'plotly_chart')],
-                             ['plotly_chart', 'selectbox', 'plotly_chart', 'plotly_chart'])
-            self.assertEqual(app.sidebar.multiselect(key='Controls:plots').options,
-                             ['First', 'Second', 'Third'])
-            grain = 'Controls:control:Inline:grain'
-            app.selectbox(key=grain).select('weekly').run()
-            self.assertEqual(app.session_state['Controls:control:Inline:applied'], {'grain': 'daily'})
-            self.assertEqual(self.chart(app)['data'][0]['y'], [1.0, 2.0])
+                              if element.type in ('toggle', 'selectbox', 'plotly_chart')],
+                             ['toggle', 'toggle', 'plotly_chart', 'selectbox', 'plotly_chart', 'plotly_chart'])
+            self.assertEqual(app.session_state.calls, 1)
             self.assertEqual(seen, [(1, 0)])
-            app.selectbox(key=grain).select('weekly')
-            app.checkbox(key='Controls:control:Central:points').set_value(True)
-            self.submit(app, 'control:Inline', 'Apply settings')
-            self.assertEqual(self.chart(app)['data'][0]['y'], [3.0])
-            self.assertEqual(app.session_state['Controls:control:Central:applied'], {'points': False})
-            self.assertEqual(seen, [(1, 0), (1, 0)])
-            app.checkbox(key='Controls:control:Central:points').set_value(True)
-            self.submit(app, 'control:Central', 'Apply settings')
-            self.assertEqual(app.session_state['Controls:control:Inline:applied'], {'grain': 'weekly'})
-            app.button(key='Controls:generate_report').click().run()
-            self.assertFalse(app.error)
-            _, html = app.session_state['dashboard:Controls:engine:report']
-            self.assertIn(b'Period: weekly', html)
-            self.assertIn(b'points: True', html)
-            self.assertIn(b'Cover: eq 7', html)
-            self.assertEqual(seen, [(1, 0), (1, 0)])
-            app.selectbox(key=grain).select('daily')
-            self.submit(app, 'control:Inline', 'Apply settings')
-            self.assertEqual(self.chart(app)['data'][0]['y'], [1.0, 2.0])
-            self.assertFalse(app.get('download_button'))
+            self.assertEqual(app.multiselect(key='Controls:plots').options, ['First', 'Second', 'Third'])
+
+            app.selectbox(key='grain').select('weekly')
+            app.button(key='FormSubmitter:inline-Apply settings').click().run()
+            self.assertFalse(app.exception)
+            self.assertEqual(json.loads(app.get('plotly_chart')[1].proto.spec)['data'][0]['y'], [3.0])
             self.assertEqual(seen, [(1, 0), (1, 0)])
 
-    def test_invalid_formatters_and_duplicate_inline_controls(self):
+            app.selectbox(key='grain').select('daily')
+            app.button(key='FormSubmitter:inline-Apply settings').click().run()
+            self.assertEqual(seen, [(1, 0), (1, 0)])
+            before = app.session_state.calls
+            app.button(key='Controls:generate_report').click().run()
+            self.assertEqual(app.session_state.calls, before + 1)
+            self.assertEqual(app.session_state.exclusion_calls, before + 1)
+            self.assertFalse(app.error)
+            _, html = app.session_state['dashboard:Controls:engine:report']
+            self.assertIn(b'Inline / Period: daily; Central / Period: daily', html)
+            self.assertTrue(b'<h3>First</h3>' in html)
+            specs = re.findall(rb'<script type="application/json" id="data-\d+">(.*?)</script>', html)
+            for spec, chart in zip(specs, app.get('plotly_chart'), strict=True):
+                exported, dashboard = json.loads(spec), json.loads(chart.proto.spec)
+                # Offline HTML embeds real theme colors, while Streamlit sends color tokens.
+                for figure in (exported, dashboard):
+                    figure['layout'].pop('template')
+                    for trace in figure['data']:
+                        trace['line'].pop('color')
+                self.assertEqual(exported, dashboard)
+            self.assertEqual(seen, [(1, 0), (1, 0)])
+
+            app.session_state.report_period = 'weekly'
+            app.run()
+            self.assertFalse(app.get('download_button'))
+            app.button(key='Controls:generate_report').click().run()
+            self.assertIn(b'Central / Period: weekly', app.session_state['dashboard:Controls:engine:report'][1])
+
+            app.toggle(key='include').set_value(False).run()
+            self.assertFalse(app.get('download_button'))
+            self.assertEqual(len(app.get('plotly_chart')), 3)
+            app.button(key='Controls:generate_report').click().run()
+            _, html = app.session_state['dashboard:Controls:engine:report']
+            self.assertTrue(b'<h3>First</h3>' not in html)
+            self.assertEqual(seen, [(1, 0), (1, 0)])
+
+    def test_static_report_exclusion_generator_survives_reruns(self):
+        script = self.script().replace(
+            "excluded,",
+            "(name for name in ('First',)),",
+        ).replace("dash.render()", """
+if 'saved_dashboard' not in st.session_state:
+    st.session_state.saved_dashboard = dash
+st.session_state.saved_dashboard.render()
+""")
+        app = self.run_dashboard(script)
+        self.addCleanup(app.session_state['dashboard:Controls:engine'][1].close)
+        app.run()
+        app.button(key='Controls:generate_report').click().run()
+        self.assertFalse(app.exception)
+        self.assertFalse(app.error)
+        self.assertEqual(len(app.get('plotly_chart')), 3)
+        html = app.session_state['dashboard:Controls:engine:report'][1]
+        self.assertTrue(b'<h3>First</h3>' not in html)
+        self.assertTrue(b'<h3>Second</h3>' in html)
+
+    def test_conditional_display_restores_previous_selector_choice(self):
+        script = self.script(first_grain='weekly', show_first=False)
+        seen = []
+        with scans(seen):
+            app = self.run_dashboard(script)
+            self.addCleanup(app.session_state['dashboard:Controls:engine'][1].close)
+            self.assertEqual(len(app.get('plotly_chart')), 2)
+            self.assertEqual(app.multiselect(key='Controls:plots').options, ['Second', 'Third'])
+            self.assertEqual(seen, [(1, 0)])  # Only the daily panels requested work.
+            app.toggle(key='show').set_value(True).run()
+            self.assertEqual(len(app.get('plotly_chart')), 3)
+            self.assertEqual(seen, [(1, 0), (1, 0)])  # First weekly request.
+            app.toggle(key='show').set_value(False).run()
+            app.toggle(key='show').set_value(True).run()
+            self.assertEqual(len(app.get('plotly_chart')), 3)
+            app.multiselect(key='Controls:plots').set_value(['Second', 'Third']).run()
+            app.toggle(key='show').set_value(False).run()
+            app.toggle(key='show').set_value(True).run()
+            self.assertEqual(app.multiselect(key='Controls:plots').value, ['Second', 'Third'])
+            self.assertEqual(len(app.get('plotly_chart')), 2)
+            self.assertEqual(seen, [(1, 0), (1, 0)])
+            self.assertFalse(app.exception)
+
+    def test_invalid_formatters(self):
         with self.assertRaisesRegex(TypeError, 'must be callable'):
             d.Filter('cover', format_func='bad')
         with self.assertRaisesRegex(ValueError, 'selectbox or multiselect'):
             d.Filter('cover', widget='slider', format_func=str)
-        grain = d.Control('grain', 'selectbox', 'daily', options=('daily', 'weekly'))
-        group = d.ControlGroup('Settings', grain)
-        with self.assertRaisesRegex(ValueError, 'Duplicate control group'):
-            d.Dashboard('Example', d.Dataset('unused'), (), controls=group, layout=(group,))
-        with self.assertRaisesRegex(ValueError, 'Duplicate control names'):
-            d.Dashboard('Example', d.Dataset('unused'), (), controls=group,
-                        layout=(d.ControlGroup('Inline', grain),))
-
-    def test_export_preserves_repeated_control_labels_across_placements(self):
-        script = self.script().replace(
-            "plots = [", "central_grain = d.Control('central_grain', 'selectbox', 'daily', "
-            "options=('daily', 'weekly'), label='Period')\nplots = ["
-        ).replace("d.ControlGroup('Central', details)", "d.ControlGroup('Central', (details, central_grain))")
-        app = self.run_dashboard(script)
-        self.addCleanup(app.session_state['dashboard:Controls:engine'][1].close)
-        app.selectbox(key='Controls:control:Inline:grain').select('weekly')
-        self.submit(app, 'control:Inline', 'Apply settings')
-        self.assertEqual(self.chart(app)['data'][0]['y'], [3.0])
-        app.button(key='Controls:generate_report').click().run()
-        self.assertFalse(app.error)
-        _, html = app.session_state['dashboard:Controls:engine:report']
-        self.assertIn(b'Analysis settings: points: False; Central / Period: daily; Inline / Period: weekly', html)
 
     def test_spinner_action_and_lifecycle(self):
         events = []
@@ -177,7 +232,7 @@ dash.render()
             for label in ('Apply filters', 'Reset filters'):
                 self.submit(app, 'filter:Cover', label)
                 check('Birds of a feather filter together…')
-            self.submit(app, 'control:Inline', 'Apply settings')
+            app.button(key='FormSubmitter:inline-Apply settings').click().run()
             check('Counting ducks. Some keep moving…')
             app.button(key='Controls:generate_report').click().run()
             check('Generating report…')

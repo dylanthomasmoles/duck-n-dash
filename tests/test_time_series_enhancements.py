@@ -9,8 +9,8 @@ from polars.testing import assert_frame_equal
 from streamlit.testing.v1 import AppTest
 
 from duckndash import (Dataset, Metric, DerivedMetric, RollingMetric, CalendarWindow, DurationWindow,
-    Control, DateAnnotation, DatetimeAnnotation, DuckDBEngine, QuerySpec, Predicate, TimeSeriesPlot)
-from duckndash.models import resolve_controls, time_bound_ns
+    DateAnnotation, DatetimeAnnotation, DuckDBEngine, QuerySpec, Predicate, TimeSeriesPlot)
+from duckndash.models import time_bound_ns
 
 
 class TimeEnhancementTests(unittest.TestCase):
@@ -97,10 +97,7 @@ class TimeEnhancementTests(unittest.TestCase):
             with self.assertRaises(ValueError): DurationWindow(**kwargs)
         for window,suffix in ((DurationWindow(seconds=5),'5s'),(DurationWindow(minutes=5),'5min'),(DurationWindow(hours=5),'5h')):
             self.assertEqual(RollingMetric('quotes',window).name,f'quotes_{suffix}')
-        period=Control('seconds','number',2)
-        with self.assertRaisesRegex(ValueError,'explicit name'):
-            RollingMetric('quotes',DurationWindow(seconds=period))
-        rolled=resolve_controls(RollingMetric('quotes',DurationWindow(seconds=period),name='smooth'),{'seconds':2})
+        rolled=RollingMetric('quotes',DurationWindow(seconds=2),name='smooth')
         with self.engine(rolled) as engine:
             self.assertIn('2-second',engine.metrics['smooth'].label)
             frame=engine.query(QuerySpec(('smooth',),grain='second', x='ts'))
@@ -244,20 +241,20 @@ Dashboard('Datetime UI',Dataset({str(self.path)!r}),(Metric('quotes','SUM(quotes
     def test_duration_and_grain_controls_and_primary_table_only(self):
         script=f"""
 from duckndash import *
-n=Control('window','number',2)
-g=Control('grain','selectbox','second',options=('second','minute','hourly'))
+import streamlit as st
+n = st.number_input('window', value=2, min_value=1, key='window')
+g = st.selectbox('grain', ('second','minute','hourly'), key='grain')
 q=Metric('quotes','SUM(quotes)',null_value=0)
 p=TimeSeriesPlot('Source',y='smooth',grain=g,average_lines=True, x='ts')
 Dashboard('Intraday controls',Dataset({str(self.path)!r}),
  (q,RollingMetric(q,DurationWindow(seconds=n),name='smooth')),
- controls=ControlGroup('settings',(n,g)),plots=(DataTable.from_plot('Data',p),)).render()
+ plots=(DataTable.from_plot('Data',p),)).render()
 """
         with patch.object(DuckDBEngine,'time_series_averages',side_effect=AssertionError('Table requested references')):
             app=AppTest.from_string(script).run()
             self.assertFalse(app.exception)
             app.number_input[0].set_value(3)
-            app.selectbox[0].set_value('minute')
-            app.button[0].click().run()
+            app.selectbox[0].set_value('minute').run()
         self.assertFalse(app.exception)
         engine=app.session_state['dashboard:Intraday controls:engine'][1]
         self.assertEqual(engine.metrics['smooth'].window.seconds,3)

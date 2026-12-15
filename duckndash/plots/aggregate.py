@@ -8,7 +8,7 @@ from .style import PlotStyle, AxisStyle, HeatmapStyle, finish
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 
-from ..models import (BinSpec, Control, DataView, DateAnnotation, DatetimeAnnotation,
+from ..models import (BinSpec, DataView, DateAnnotation, DatetimeAnnotation,
                       Predicate, QuerySpec, time_bound_ns, ns_iso, reference_grain, reference_modes, validate_reference_boundaries, DerivedMetric, RollingMetric, CalendarWindow, DurationWindow)
 from ..theme import annotation_colours, series_color, trace_meta, neutral_color
 from ..views import aggregate, check_view_binding, operation
@@ -137,7 +137,7 @@ class TimeSeriesPlot(BasePlot):
     name: str
     x: str | None
     y: tuple[str, ...] | str = ()
-    grain: str | Control = "daily"
+    grain: str = "daily"
     group_by: tuple[str, ...] | str = ()
     filters: tuple[Predicate, ...] = ()
     start: date | datetime | None = None
@@ -151,7 +151,7 @@ class TimeSeriesPlot(BasePlot):
     height: int | None = field(default=None, kw_only=True)
     point_labels: bool = field(default=False, kw_only=True)
     annotations: _Events | _Annotation = ()
-    average_lines: bool | str | dict[str, str] | Control = False
+    average_lines: bool | str | dict[str, str] = False
     reference_periods: _Events | None = field(default=None, kw_only=True)
     _data_view: DataView | None = field(default=None, kw_only=True)
 
@@ -159,8 +159,8 @@ class TimeSeriesPlot(BasePlot):
         if not isinstance(self.x, str) or not self.x.strip():
             raise ValueError('TimeSeriesPlot requires an explicit x column')
         self.annotations = _event_annotations(self.annotations, 'annotations')
-        low = time_bound_ns(self.start) if self.start is not None and not isinstance(self.start, Control) else None
-        high = time_bound_ns(self.end, upper=True) if self.end is not None and not isinstance(self.end, Control) else None
+        low = time_bound_ns(self.start) if self.start is not None else None
+        high = time_bound_ns(self.end, upper=True) if self.end is not None else None
         if low is not None and high is not None and low > high:
             raise ValueError("start must precede end")
         self.y = _metric_names(self.y, required=True)
@@ -171,14 +171,11 @@ class TimeSeriesPlot(BasePlot):
             dates = tuple(event.at for event in self.reference_periods)
             if len({time_bound_ns(at) for at in dates}) != len(dates):
                 raise ValueError('reference_periods contains duplicate start dates. Give each period a unique date.')
-            if not isinstance(self.grain, Control):
-                validate_reference_boundaries(dates, self.grain)
-        if not isinstance(self.average_lines, Control):
-            reference_modes(self.average_lines, self.y)
-        if not isinstance(self.grain, Control):
-            if self.grain == "overall":
-                raise ValueError("TimeSeriesPlot requires a calendar grain; use XYPlot for overall aggregation")
-            self.query  # validate concrete settings
+            validate_reference_boundaries(dates, self.grain)
+        reference_modes(self.average_lines, self.y)
+        if self.grain == "overall":
+            raise ValueError("TimeSeriesPlot requires a calendar grain; use XYPlot for overall aggregation")
+        self.query  # validate concrete settings
 
     @classmethod
     def from_view(cls, name, view, *, y, **options):
@@ -422,7 +419,7 @@ class OneWayPlot(BasePlot):
     bins: BinSpec | None = None
     levels: tuple | None = None
     max_categories: int | None = 20
-    display_others: bool | Control = True
+    display_others: bool = True
     title: str | None = None
     customise: Callable | None = None
     style: PlotStyle | None = field(default=None, kw_only=True)

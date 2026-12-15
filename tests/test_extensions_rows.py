@@ -112,16 +112,15 @@ class Note(d.BaseDisplay):
 
     def report_from_results(self, frame, results, metrics):
         return (d.ReportSection(self.name, 'text', self.message),)
-message=d.Control('message','selectbox','First',options=('First','Second'))
+import streamlit as st
+message = st.selectbox('message', ('First','Second'), key='message')
 d.Dashboard('Extensions',d.Dataset({str(self.path)!r}),(),
- controls=d.ControlGroup('text',message),
  plots=(d.PlotGroup('grid',(Note('note',message),d.ScatterPlot('scatter','x','y')),max_columns=2),)).render()
 '''
         app=AppTest.from_string(code).run()
         self.assertFalse(app.exception)
         self.assertTrue(any(c.value=='First' for c in app.caption))
-        app.selectbox[0].set_value('Second')
-        app.button(key='FormSubmitter:Extensions:control:text:form-Apply settings').click().run()
+        app.selectbox[0].set_value('Second').run()
         self.assertTrue(any(c.value=='Second' for c in app.caption))
         with patch.object(d.DuckDBEngine,'rows',side_effect=AssertionError('Hidden row plot queried')):
             app.multiselect(key='Extensions:plots').set_value(['note']).run()

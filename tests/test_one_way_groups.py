@@ -99,14 +99,11 @@ class GroupedOneWayTests(unittest.TestCase):
             self.engine.one_way('product', 'quotes', group_by=('missing',))
 
     def test_display_others_defaults_and_applied_control(self):
-        from duckndash import Control, DataTable
-        from duckndash.models import resolve_controls
-        others = Control('others', 'checkbox', True)
-        source = OneWayPlot('Controlled', 'product', 'quotes', y='conversion',
-                            levels=('Home',), group_by='model', shared_bars=True,
-                            display_others=others)
-        shown = resolve_controls(source, {'others': True})
-        hidden = resolve_controls(source, {'others': False})
+        from dataclasses import replace
+        from duckndash import DataTable
+        shown = OneWayPlot('Grouped', 'product', 'quotes', y='conversion',
+                           levels=('Home',), group_by='model', shared_bars=True)
+        hidden = replace(shown, display_others=False)
         self.assertTrue(any(shown.data(self.engine)['is_other']))
         self.assertFalse(any(hidden.data(self.engine)['is_other']))
         self.assertIn('Other', shown.figure(self.engine).layout.xaxis.ticktext)
