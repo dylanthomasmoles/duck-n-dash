@@ -1,4 +1,5 @@
 """Server-aggregated histograms and box summaries."""
+from ..models import GroupBy, group_names, validate_bin_axis
 from dataclasses import field, dataclass
 from typing import Callable
 from .style import PlotStyle, AxisStyle, HeatmapStyle, finish
@@ -50,7 +51,7 @@ class HistogramPlot(BasePlot):
     name: str
     x: str
     bins: BinSpec = BinSpec(n=10)
-    group_by: tuple[str, ...] | str = ()
+    group_by: GroupBy = ()
     filters: tuple[Predicate, ...] = ()
     stacked: bool = False
     normalization: str = 'count'
@@ -66,6 +67,7 @@ class HistogramPlot(BasePlot):
     bar_label_orientation: str = field(default="auto", kw_only=True)
 
     def __post_init__(self):
+        validate_bin_axis(self.x, self.bins)
         self.group_by = _group_columns(self.group_by)
         if self.normalization not in ('count', 'probability_density'):
             raise ValueError("Histogram normalization must be count or probability_density")
@@ -92,7 +94,7 @@ class HistogramPlot(BasePlot):
                                  vertical_spacing=.04) if self.marginal else go.Figure())
         partitions = _grouped_frames(frame, self.group_by)
         boxes = _grouped_frames(box_frame, self.group_by) if self.marginal else {}
-        groups = _ordered_groups(partitions, boxes)
+        groups = _ordered_groups(partitions, boxes, columns=self.group_by)
         for index, group in enumerate(groups):
             if group not in partitions:
                 continue
@@ -103,9 +105,9 @@ class HistogramPlot(BasePlot):
             density = [count / (total * width) if total else 0 for count, width in zip(counts, widths)]
             trace = go.Bar(x=[l + width / 2 for l, width in zip(left, widths)], width=widths,
                            y=density if self.normalization == 'probability_density' else counts,
-                           name=_group_label(group, self.group_by, self.x),
+                           name=_group_label(group, group_names(self.group_by), self.x),
                            marker_color=series_color(index),
-                           meta=trace_meta('histogram',source=self.x,group=zip(self.group_by,group)),
+                           meta=trace_meta('histogram',source=self.x,group=zip(group_names(self.group_by),group)),
                            opacity=1 if self.stacked else .5, legendgroup=f'group:{index}',
                            offsetgroup='distribution',
                            customdata=[[l, r, count, d, ']' if i == len(left)-1 else ')']
@@ -117,16 +119,16 @@ class HistogramPlot(BasePlot):
             else:
                 figure.add_trace(trace)
         if self.marginal:
-            for trace in _box_traces(box_frame, self.group_by, groups, self.x):
+            for trace in _box_traces(box_frame, group_names(self.group_by), groups, self.x):
                 # Groups without displayed histogram observations still have a box legend.
                 trace.showlegend = trace.legendgroup not in {t.legendgroup for t in figure.data}
                 figure.add_trace(trace, row=1, col=1)
-            _box_axis(figure, groups, self.group_by, self.x, row=1, col=1)
+            _box_axis(figure, groups, group_names(self.group_by), self.x, row=1, col=1)
             values = frame['bin_left'].to_list() + frame['bin_right'].to_list()
             for column in ('lower_fence', 'upper_fence', 'q1', 'q3'):
                 values.extend(box_frame[column].to_list())
             if values:
-                low, high = min(values), max(values)
+                low, high = float(min(values)), float(max(values))
                 pad = (high - low) * .03 if high > low else .5
                 figure.update_xaxes(range=[low-pad, high+pad])
             figure.update_xaxes(type='linear')
@@ -148,7 +150,7 @@ class BoxPlot(BasePlot):
     supports_scopes = False
     name: str
     x: str
-    group_by: tuple[str, ...] | str = ()
+    group_by: GroupBy = ()
     filters: tuple[Predicate, ...] = ()
     title: str | None = None
     customise: Callable | None = None
@@ -169,9 +171,9 @@ class BoxPlot(BasePlot):
 
     def figure_from_data(self, frame, metrics=None):
         partitions = _grouped_frames(frame, self.group_by)
-        groups = _ordered_groups(partitions)
-        figure = go.Figure(list(_box_traces(frame, self.group_by, groups, self.x)))
-        _box_axis(figure, groups, self.group_by, self.x)
+        groups = _ordered_groups(partitions, columns=self.group_by)
+        figure = go.Figure(list(_box_traces(frame, group_names(self.group_by), groups, self.x)))
+        _box_axis(figure, groups, group_names(self.group_by), self.x)
         figure.update_xaxes(title=self.x, type='linear')
         _layout(figure, self.title or self.name)
         return finish(self, figure, metrics)

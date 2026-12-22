@@ -182,8 +182,9 @@ class TimeEnhancementTests(unittest.TestCase):
             self.assertEqual(len(quotes_b.x),1) # activity fill does not invent a trailing group history
             ratio_b=next(r for r in references if r.name.startswith('ratio · B'))
             self.assertEqual(len(ratio_b.x),1)
-            self.assertEqual(ratio_b.mode,'text')
-            self.assertEqual(ratio_b.text[0],'10.0%')
+            self.assertEqual(ratio_b.mode, 'markers')
+            badge = next(shape for shape in figure.layout.shapes if shape.legendgroup == ratio_b.legendgroup)
+            self.assertEqual(badge.label.text, '10.0%')
             plot.customise=lambda fig: fig.update_layout(title=f'{len(fig.data)} traces')
             self.assertEqual(plot.figure(engine).layout.title.text,'8 traces')
             engine.set_metrics(self.metrics+(Metric('undefined','SUM(sales)/NULLIF(0,0)'),))

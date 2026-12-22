@@ -144,6 +144,33 @@ factors. Histograms use finite observed extents to draw open-ended tails; a
 collapsed point bucket uses a width-1 drawing interval but matches its exact
 value. Non-finite source observations remain excluded from histograms.
 
+## Numeric bands as grouping columns
+
+The same interval boundaries and custom labels apply to a column-bound
+`BinSpec` in `Dataset.columns` or `group_by`. Low and high tails remain
+additional intervals, and the final interior interval includes its upper
+endpoint. Duplicate quantile edges collapse and a constant source has a point
+interval. Numeric interval order, including custom labels, is preserved in
+band legends and named filter options.
+
+Grouping assigns each source observation a band. Finite observations outside
+the edges receive a tail label when `show_tails=True` and a null band when
+`show_tails=False`. Null, NaN and infinite observations receive a null band.
+This keeps the underlying population and totals intact. The existing
+axis-binning arguments continue to exclude out-of-range values when tails
+are disabled. Source-stable edges are independent of the dashboard filter
+selection. A band based on a post-filter numeric column instead uses that
+stage's shared population. Time-series reference segments retain the primary
+population's post-filter calculations and band assignments.
+
+Use exact integer or Decimal edges for comparisons against exact numeric
+source columns, including decimals immediately next to an interval boundary
+and integers beyond DOUBLE's exact range. Decimal quantiles and wide BIGINT
+and UBIGINT edges retain their precision. Floating-point bounds use floating
+comparisons.
+
+See [named and inline band examples](authoring.md#group-by-numeric-bands).
+
 ## Migration
 
 `inner_fraction` has been removed without an alias. Replace:

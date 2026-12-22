@@ -24,17 +24,7 @@ def group_legend():
     return _group_legend.get()
 
 
-def annotation_colours():
-    active = _report.get()
-    theme = active if isinstance(active, ReportTheme) else current_report_theme()
-    background = theme.background
-    if background.startswith('#') and len(background) == 7:
-        try:
-            r, g, b = (int(background[i:i+2], 16) for i in (1, 3, 5))
-            background = f'rgba({r},{g},{b},0.85)'
-        except ValueError:
-            pass
-    return theme.text, background
+LABEL_BACKGROUND = 'rgba(255,255,255,0.5)'
 
 
 @contextmanager

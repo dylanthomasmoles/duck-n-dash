@@ -252,7 +252,6 @@ d.Dashboard('Mixed', d.Dataset({str(path)!r}), metrics,
                 for full_reference, zoom_reference, value in zip(full.data[2:], zoom.data[2:], (5 / 3, 2 / 3)):
                     self.assertEqual(set(full_reference.y), {value})
                     self.assertEqual(set(zoom_reference.y), {value})
-                    self.assertTrue(zoom_reference.text[0])
                     self.assertEqual(zoom_reference.x[0], zoom.layout.xaxis.range[0])
                     self.assertNotEqual(full_reference.x[0], zoom_reference.x[0])
                 self.assertEqual(zoom.layout.xaxis.range[0][:10], "2026-01-08")
@@ -373,8 +372,8 @@ d.Dashboard("Custom", d.Dataset({str(path)!r}),
             reference = figure.data[1]
             self.assertEqual(list(reference.x), [figure.layout.xaxis.range[0]])
             self.assertEqual(list(reference.y), [1])
-            self.assertEqual(reference.mode, "text")
-            self.assertEqual(reference.textposition, "top right")
+            self.assertEqual(figure.layout.shapes[0].label.xanchor, "left")
+            self.assertTrue(figure.layout.shapes[0].path.startswith("M 4,-2"))
 
     def test_numeric_rolling_superset_does_not_change_nonrolling_rows(self):
         facts = pl.DataFrame({"score": [1, 2, None]})

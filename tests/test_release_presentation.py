@@ -52,13 +52,15 @@ class ReleasePresentationTests(unittest.TestCase):
                     self.assertEqual([a.text for a in chart.layout.annotations], ['Top', 'Bottom'])
                     bottom = chart.layout.annotations[1]
                     self.assertEqual((bottom.textangle, bottom.y, bottom.yanchor), (-90, 0, 'top'))
-                    self.assertEqual(bottom.font.color, theme.text)
-                    self.assertTrue(bottom.bgcolor.startswith('rgba('))
-                    for series, reference in zip(chart.data[:2], chart.data[2:]):
+                    self.assertIsNone(bottom.font.color)
+                    self.assertEqual(bottom.bgcolor, 'rgba(255,255,255,0.5)')
+                    badges = [shape for shape in chart.layout.shapes if shape.label.text]
+                    for series, reference, badge in zip(chart.data[:2], chart.data[2:], badges, strict=True):
                         self.assertEqual(series.legendgroup, reference.legendgroup)
-                        self.assertEqual(reference.line.dash, 'dot')
-                        self.assertEqual(reference.textfont.color, theme.text)
-                        self.assertTrue(reference.text[0])
+                        self.assertEqual(reference.line.dash, 'solid')
+                        self.assertEqual(reference.opacity, .5)
+                        self.assertIsNone(badge.label.font.color)
+                        self.assertTrue(badge.label.text)
                     self.assertEqual(chart.layout.legend.groupclick, 'togglegroup')
 
     def test_inside_bar_labels_leave_angle_to_plotly_and_preserve_readability(self):

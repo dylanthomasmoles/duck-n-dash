@@ -5,7 +5,7 @@ from typing import Callable
 
 from duckdb import OutOfMemoryException
 
-from .models import DataView, QuerySpec, reference_modes
+from .models import BinSpec, DataView, QuerySpec, reference_modes
 
 
 @dataclass(frozen=True)
@@ -68,15 +68,18 @@ class ViewResults:
         self.planned = {}
         self.reference_plans = {}
         self._reference_mode_cache = {}
+        self._inline_schema_ready = False
         self.failures = failures if failures is not None else OrderedDict()
 
     @property
     def metrics(self):
         return self.engine.metrics
 
-    @staticmethod
-    def effective(query, filters):
-        return replace(query, filters=tuple(filters) + query.filters)
+    def effective(self, query, filters):
+        if not self._inline_schema_ready and any(isinstance(group, BinSpec) for group in query.group_by):
+            self.engine.schema()
+            self._inline_schema_ready = True
+        return self.engine._canonical_query(replace(query, filters=tuple(filters) + query.filters))
 
     def _aggregates(self, requests):
         for request in requests.values():

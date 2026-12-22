@@ -1,6 +1,8 @@
 """Streamlit orchestration; analytics live in engine.py."""
 from dataclasses import dataclass, field
 from collections import Counter
+from contextlib import contextmanager
+from threading import Lock
 from typing import Callable
 from .base import BaseDisplay
 
@@ -11,6 +13,38 @@ from .theme import legend_defaults
 
 
 Display = BaseDisplay
+
+
+_render_lock_guard = Lock()
+
+
+@contextmanager
+def _dashboard_render_slot(name):
+    import streamlit as st
+
+    key = f"dashboard:{name}:render_lock"
+    # Streamlit can start a replacement script runner before the previous
+    # one exits. Allocate one gate for this session/dashboard, even on first load.
+    with _render_lock_guard:
+        lock = st.session_state.get(key)
+        if lock is None:
+            lock = Lock()
+            st.session_state[key] = lock
+
+    # Reading session state is a Streamlit cancellation point. A superseded
+    # runner should exit while waiting, without starting another render or
+    # joining a growing queue of threads blocked on the analytical engine.
+    acquired = lock.acquire(blocking=False)
+    try:
+        if not acquired:
+            with st.spinner("Waiting for the previous dashboard update…"):
+                while not (acquired := lock.acquire(timeout=0.05)):
+                    st.session_state.get(key)
+        st.session_state.get(key)
+        yield
+    finally:
+        if acquired:
+            lock.release()
 
 
 class _RequiredFilterUnavailable(Exception):
@@ -90,6 +124,48 @@ class Filter:
         elif self.widget in {"selectbox", "multiselect", "boolean"} or choices[0] is not None:
             state[key] = default if self.widget in {"selectbox", "multiselect", "boolean"} else tuple(default)
 
+    def _predicate(self, value):
+        """Convert a widget value to its applied predicate, without Streamlit."""
+        if self.widget == "multiselect":
+            return Predicate(self.column, "in", tuple(value) if value else None, scope=self.scope)
+        if self.widget in {"selectbox", "boolean"}:
+            if self.required and value is None:
+                return None
+            return Predicate(self.column, "eq", value, scope=self.scope)
+        if value is None:
+            return Predicate(self.column, "range", None, scope=self.scope)
+        if self.widget in {"numeric_range", "datetime_range"}:
+            from decimal import Decimal, InvalidOperation
+            parse = Decimal if self.widget == "numeric_range" else naive_datetime
+            try:
+                value = tuple(parse(v.strip()) if v.strip() else None for v in value)
+                if self.widget == "numeric_range" and any(v is not None and not v.is_finite() for v in value):
+                    return None
+                if all(v is not None for v in value) and value[0] > value[1]:
+                    return None
+            except (InvalidOperation, ValueError):
+                return None
+        if len(value) != 2:
+            return None
+        return Predicate(self.column, "range", tuple(value), scope=self.scope)
+
+    def _submitted(self, state, key, initial):
+        choices, default = initial
+        if self.widget in {"selectbox", "multiselect", "boolean"}:
+            value = state.get(key, default)
+            if self.required and value not in choices:
+                return None
+        elif choices[0] is None:
+            value = None
+        elif self.widget in {"numeric_range", "datetime_range"}:
+            value = tuple(state.get(f"{key}:{suffix}", self._endpoint(endpoint))
+                          for suffix, endpoint in zip(("min", "max"), default))
+        elif self.widget == "slider" and choices[0] == choices[1]:
+            value = choices
+        else:
+            value = state.get(key, default)
+        return self._predicate(value)
+
     def render(self, engine, key, *, initial=None):
         import streamlit as st
         label = self.label or self.column.replace("_", " ").title()
@@ -109,16 +185,16 @@ class Filter:
             if self.widget == "multiselect":
                 value = st.multiselect(label, options, default=None if key in st.session_state else default,
                                        key=key, **formatting)
-                return Predicate(self.column, "in", tuple(value) if value else None, scope=self.scope)
+                return self._predicate(value)
             index = options.index(default) if key not in st.session_state and default in options else None
             value = st.selectbox(label, options, index=index, key=key, **formatting)
             if self.required and (value is None or value not in options):
                 return None
-            return Predicate(self.column, "eq", value, scope=self.scope)
+            return self._predicate(value)
         if self.widget == "boolean":
             value = st.selectbox(label, options, index=None if key in st.session_state else options.index(default),
                                  format_func=lambda v: "All" if v is None else str(v), key=key)
-            return Predicate(self.column, "eq", value, scope=self.scope)
+            return self._predicate(value)
         if self.widget == 'datetime_range':
             low, high = options
             if low is None:
@@ -132,35 +208,24 @@ class Filter:
                 values.append(container.text_input(f'{label} {"minimum" if suffix == "min" else "maximum"}',
                               value=None if f'{key}:{suffix}' in st.session_state else initial,
                               key=f'{key}:{suffix}'))
-            try:
-                parsed = tuple(naive_datetime(v.strip()) if v.strip() else None for v in values)
-                if all(v is not None for v in parsed) and parsed[0] > parsed[1]:
-                    raise ValueError()
-            except ValueError:
+            predicate = self._predicate(values)
+            if predicate is None:
                 st.warning(f'{label}: enter valid timezone-free ISO datetimes with minimum no greater than maximum.')
-                return None
-            return Predicate(self.column, 'range', parsed, scope=self.scope)
+            return predicate
         if self.widget in {"slider", "numeric_range", "date_range"}:
             low, high = options
             if low is None:
                 st.caption(f"{label}: no values")
                 return Predicate(self.column, "range", None, scope=self.scope)
             if self.widget == "numeric_range":
-                from decimal import Decimal, InvalidOperation
                 st.caption(f"Available range: {low:,} to {high:,}")
                 left, right = st.columns(2)
                 raw_low = left.text_input(f"{label} minimum", value=None if f"{key}:min" in st.session_state else ("" if default[0] is None else str(default[0])), placeholder=str(low), key=f"{key}:min")
                 raw_high = right.text_input(f"{label} maximum", value=None if f"{key}:max" in st.session_state else ("" if default[1] is None else str(default[1])), placeholder=str(high), key=f"{key}:max")
-                try:
-                    values = tuple(Decimal(v.strip()) if v.strip() else None for v in (raw_low, raw_high))
-                    if any(v is not None and not v.is_finite() for v in values):
-                        raise ValueError()
-                    if values[0] is not None and values[1] is not None and values[0] > values[1]:
-                        raise ValueError()
-                except (InvalidOperation, ValueError):
+                predicate = self._predicate((raw_low, raw_high))
+                if predicate is None:
                     st.warning(f"{label}: enter valid numbers with minimum no greater than maximum.")
-                    return None
-                return Predicate(self.column, "range", values, scope=self.scope)
+                return predicate
             if self.widget == "date_range":
                 value = st.date_input(label, value=default, min_value=low, max_value=high, key=key)
                 if len(value) != 2:
@@ -171,7 +236,7 @@ class Filter:
                 value = (low, high)
             else:
                 value = st.slider(label, min_value=low, max_value=high, value=None if key in st.session_state else tuple(default), key=key)
-            return Predicate(self.column, "range", tuple(value), scope=self.scope)
+            return self._predicate(value)
         raise ValueError(f"Unknown filter widget: {self.widget}")
 
 
@@ -201,14 +266,32 @@ class FilterGroup:
             previous = (None,) * len(self.filters)
         initial = tuple(f._initial(engine, old) for f, old in zip(self.filters, previous))
 
-        def reset():
-            for i, (f, settings) in enumerate(zip(self.filters, initial)):
-                f.reset(st.session_state, f"{key}:{i}", settings)
-            st.session_state[f"{key}:reset_pending"] = True
+        handled_run = None
+
+        def submit(reset=False):
+            nonlocal handled_run
+            # Streamlit coalesces queued form submits, delivering the latest
+            # button callback first and retaining older trigger callbacks.
+            # Its script context may survive serialized reruns, but its
+            # cursor dictionary is freshly allocated for each run.
+            from streamlit.runtime.scriptrunner import get_script_run_ctx
+            run = get_script_run_ctx().cursors
+            if run is handled_run:
+                return
+            handled_run = run
+
+            if reset:
+                for i, (f, settings) in enumerate(zip(self.filters, initial)):
+                    f.reset(st.session_state, f"{key}:{i}", settings)
+
+            # Commit before Dashboard.render so superseding this render
+            # cannot discard a different group's applied selection.
+            draft = tuple(f._submitted(st.session_state, f"{key}:{i}", settings)
+                          for i, (f, settings) in enumerate(zip(self.filters, initial)))
+            if all(p is not None for p in draft):
+                st.session_state[state_key] = draft
             if on_submit is not None:
                 on_submit()
-
-        resetting = st.session_state.pop(f"{key}:reset_pending", False)
 
         def widgets():
             return tuple(f.render(engine, f"{key}:{i}", initial=settings)
@@ -220,13 +303,13 @@ class FilterGroup:
                     draft = widgets()
                     apply_column, reset_column = st.columns(2)
                     with apply_column:
-                        submitted = st.form_submit_button("Apply filters", on_click=on_submit)
+                        st.form_submit_button("Apply filters", on_click=submit)
                     with reset_column:
-                        st.form_submit_button("Reset filters", on_click=reset)
+                        st.form_submit_button("Reset filters", on_click=submit, args=(True,))
             else:
-                draft, submitted = widgets(), True
-                st.button("Reset filters", key=f"{key}:reset", on_click=reset)
-        if all(p is not None for p in draft) and (resetting or submitted or state_key not in st.session_state):
+                draft = widgets()
+                st.button("Reset filters", key=f"{key}:reset", on_click=submit, args=(True,))
+        if all(p is not None for p in draft) and (not self.apply_button or state_key not in st.session_state):
             st.session_state[state_key] = draft
         applied = list(st.session_state.get(state_key, previous))
         for i, (f, (choices, default), p) in enumerate(zip(self.filters, initial, applied)):
@@ -444,7 +527,7 @@ class Dashboard:
 
     def render(self):
         from .models import _dataset_render
-        with _dataset_render(self.dataset):
+        with _dashboard_render_slot(self.name), _dataset_render(self.dataset):
             self._render()
 
     def _render(self):
@@ -493,10 +576,15 @@ class Dashboard:
                 plots = _leaf_plots(layout)
 
                 if initializing:
+                    replacement = (signature, DuckDBEngine(self.dataset, metrics, **self.engine_options))
+                    try:
+                        st.session_state[resource_key] = replacement
+                    except BaseException:
+                        replacement[1].close()
+                        raise
                     if existing:
                         existing[1].close()
-                    existing = (signature, DuckDBEngine(self.dataset, metrics, **self.engine_options))
-                    st.session_state[resource_key] = existing
+                    existing = replacement
                 engine = existing[1]
                 engine.set_metrics(metrics)
                 if refreshed:

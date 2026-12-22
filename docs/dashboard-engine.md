@@ -389,6 +389,34 @@ Dashboard(
 
 `render()` displays filters in the sidebar, a display-selection multiselect, a Refresh data button, and selected plots. Hidden plots do not execute queries. Engine state is retained across reruns in the browser session. Changing dataset definitions or engine options replaces and closes that session's old engine. Changing resolved metrics updates the existing engine and preserves its connection, metadata and caches. If a development source reload replaces DuckNDash's engine class, the retained engine is closed and recreated to avoid mixing old and new model classes; applied widget settings remain in session state. Ordinary reruns continue to reuse the engine. Streamlit session cleanup ultimately releases the connection; for deterministic lifetime outside the UI, use the engine context manager.
 
+Each dashboard serializes rendering within its browser session. If Streamlit
+starts replacement script runners while a long query is still executing,
+superseded runners can stop while waiting for the render slot. The current
+runner shows a waiting spinner if the render slot is busy, then renders the
+latest selection and reuses the existing engine. Independent browser sessions can continue their own analytical work. Apply
+and Reset callbacks commit validated selections per filter group before the
+analytical render. A replacement rerun therefore retains selections already
+applied by another group. When pending Apply and Reset submissions for the
+same group are coalesced, the latest action takes precedence. Streamlit can
+coalesce submissions that have yet to execute their callbacks.
+
+For hosted analytical dashboards, set Streamlit's `runner.fastReruns` to
+`false` so the server coalesces rapid submissions in its existing script
+runner. The bundled Docker image sets `STREAMLIT_RUNNER_FAST_RERUNS=false`.
+For other deployments, set that environment variable before starting
+Streamlit, or add the following to the application's `.streamlit/config.toml`.
+
+```toml
+[runner]
+fastReruns = false
+```
+
+This still permits regular filter and widget reruns. Streamlit waits for the
+active runner's next cancellation point before handling the pending request.
+The dashboard gate only protects work within `Dashboard.render()`. The startup
+setting also serializes a dashboard factory and native widget callbacks, so it
+is preferred when serving long analytical queries.
+
 ## Validation and production limits
 
 Compatible dashboard requests are batched as an optimisation. If a combined batch
@@ -1358,6 +1386,76 @@ for a mean of row ratios. They answer different questions.
 Dashboard routes global metric-scoped selections only to displays supporting
 metric scopes. Row/distribution displays see shared selections; explicitly passing
 scoped predicates to their public data methods still raises an error.
+
+## Binned grouping columns
+
+`Column(name, expression)` accepts a SQL expression or a column-bound
+`BinSpec`. Column definitions follow their declared order. Band sources
+must be numeric and must already exist at the current preparation stage.
+
+`BinSpec(column=None)` adds a keyword-only source name. The existing
+positional bin mode and axis-specific `bins=` API are supported. If a bound
+spec is supplied to an existing axis-binning argument, its column must match
+that axis.
+
+All display and analytical-engine `group_by` inputs accept a name, a bound
+spec, or an iterable of either. This includes QuerySpec, time-series and XY,
+one-way and bars, histograms and boxes, scatter and ordered lines, bootstrap
+and scenarios. Direct `engine.rows(columns, group_by=...)` includes the
+grouping columns in the row projection. A view-backed bar may use an inline
+band's output name as its category axis.
+
+Inline bands use the source name plus `_band` as their result column name.
+A matching prepared named band is reused. Independent requests may use
+different inline definitions with the same generated name. A request with
+conflicting names (including case-insensitive overlaps) fails validation.
+Use distinct named columns for multiple bandings of one source in one request.
+Inline columns are local to analytical requests.
+
+DuckDB classifies rows to nullable VARCHAR labels using the same interval
+comparisons and edge metadata for named and inline bands. The Polars result
+uses ordered string Enum columns for band fields to carry interval order
+through tables, projections and standalone chart rendering. Ordering metadata
+follows the projected source field, including aliases such as the scenario
+column. One-way `category` remains a string with a separate `is_other`
+identity. Unrelated result fields with the same name as a band keep their
+own types. An equivalent SQL
+CASE column uses ordinary String values, so cast Enum to String when comparing
+physical data types with a manual CASE. Named band options use interval order
+and ordinary predicates use raw string labels. Null bands retain their own
+group identity, even if a custom interval label is "Missing".
+
+Equal-width and quantile edges on upfront sources are discovered once for a
+cached definition and dataset version. Explicit grouping edges require no
+discovery scan. Source changes and Refresh invalidate the edge and query
+caches. Bins on a post-filter numeric source use that stage's shared filtered
+population, including reporting restrictions where applicable. Post-filter
+bands cannot be filters or rolling axes, inputs or groups. An upfront source
+retains source-stable edges when banded in a later stage.
+
+For time series grouped by post-filter bands, segmented references share
+the primary reporting population, including shared predicates and explicit
+QuerySpec bounds. Post-filter window expressions and band assignments are
+evaluated against that population. Segment boundaries restrict the rows
+or the cached daily values used for references. The original reporting
+population is part of reference cache identity. Period ratios retain their
+segment-specific numerator and denominator.
+
+Explicit integer and Decimal bounds use native comparisons. Open-ended
+bands compare against their finite endpoints. Automatic Decimal quantiles
+retain DuckDB's numeric types, and wide BIGINT and UBIGINT quantiles use
+Decimal interpolation. Finer exact bounds are compared at equivalent
+thresholds on discrete numeric sources. Floating-point bounds retain their
+floating behavior. Plotly axes still display numeric coordinates at browser
+floating-point precision.
+
+For compatible aggregate requests, the shared planner and cache keys include
+the complete local bin definition. Compatible requests can share a single
+aggregate and derive further metrics from cached inputs. Reporting and rolling
+history use the same upfront bands. A local projection is removed when an
+operation completes or fails.
+
+See the [authoring examples](authoring.md#group-by-numeric-bands).
 
 ## Public display extensions and individual rows
 

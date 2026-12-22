@@ -1,8 +1,10 @@
 """Category ordering shared by plot data and prepared-frame rendering."""
+from ..models import group_names
 from math import isfinite
 from collections.abc import Mapping
 import warnings
 import polars as pl
+from .base import _grouped_frames, _ordered_groups
 
 
 def order_frame(plot, frame, bar_frame=None):
@@ -22,7 +24,7 @@ def order_frame(plot, frame, bar_frame=None):
     if selected is not None:
         if not plot.group_by or metric is None or metric == bar:
             raise ValueError('order_by_group requires grouped line-metric ordering')
-        if not isinstance(selected, Mapping) or set(selected) != set(plot.group_by):
+        if not isinstance(selected, Mapping) or set(selected) != set(group_names(plot.group_by)):
             raise ValueError('order_by_group must specify every grouping column')
     if metric is None and using == 'value':
         return frame
@@ -42,12 +44,12 @@ def order_frame(plot, frame, bar_frame=None):
                 key = (r['category'], r['is_other'])
                 values[key] = values.get(key, 0) + v
     else:
-        groups = sorted({tuple(r[c] for c in plot.group_by) for r in rows}, key=lambda g: tuple((v is None, v) for v in g))
-        group = tuple(selected[c] for c in plot.group_by) if selected is not None else (groups[0] if groups else ())
+        groups = _ordered_groups(_grouped_frames(frame, plot.group_by), columns=plot.group_by)
+        group = tuple(selected[c] for c in group_names(plot.group_by)) if selected is not None else (groups[0] if groups else ())
         if selected is not None and group not in groups:
             raise ValueError('order_by_group is unavailable in the filtered data')
         for r in rows:
-            if tuple(r[c] for c in plot.group_by) == group:
+            if tuple(r[c] for c in group_names(plot.group_by)) == group:
                 v = r[metric]
                 if v is not None and isfinite(v):
                     values[(r['category'], r['is_other'])] = v

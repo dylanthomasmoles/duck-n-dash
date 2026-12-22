@@ -9,5 +9,6 @@ COPY data/plan.parquet data/plan.parquet
 COPY data/quotes.parquet data/quotes.parquet
 USER dashboard
 ENV PORT=8080
+ENV STREAMLIT_RUNNER_FAST_RERUNS=false
 EXPOSE 8080
 CMD ["sh", "-c", "exec .venv/bin/streamlit run main.py --server.address=0.0.0.0 --server.port=\"$PORT\" --server.headless=true"]
