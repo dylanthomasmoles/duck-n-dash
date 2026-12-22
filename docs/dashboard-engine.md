@@ -389,6 +389,34 @@ Dashboard(
 
 `render()` displays filters in the sidebar, a display-selection multiselect, a Refresh data button, and selected plots. Hidden plots do not execute queries. Engine state is retained across reruns in the browser session. Changing dataset definitions or engine options replaces and closes that session's old engine. Changing resolved metrics updates the existing engine and preserves its connection, metadata and caches. If a development source reload replaces DuckNDash's engine class, the retained engine is closed and recreated to avoid mixing old and new model classes; applied widget settings remain in session state. Ordinary reruns continue to reuse the engine. Streamlit session cleanup ultimately releases the connection; for deterministic lifetime outside the UI, use the engine context manager.
 
+Each dashboard serializes rendering within its browser session. If Streamlit
+starts replacement script runners while a long query is still executing,
+superseded runners can stop while waiting for the render slot. The current
+runner shows a waiting spinner if the render slot is busy, then renders the
+latest selection and reuses the existing engine. Independent browser sessions can continue their own analytical work. Apply
+and Reset callbacks commit validated selections per filter group before the
+analytical render. A replacement rerun therefore retains selections already
+applied by another group. When pending Apply and Reset submissions for the
+same group are coalesced, the latest action takes precedence. Streamlit can
+coalesce submissions that have yet to execute their callbacks.
+
+For hosted analytical dashboards, set Streamlit's `runner.fastReruns` to
+`false` so the server coalesces rapid submissions in its existing script
+runner. The bundled Docker image sets `STREAMLIT_RUNNER_FAST_RERUNS=false`.
+For other deployments, set that environment variable before starting
+Streamlit, or add the following to the application's `.streamlit/config.toml`.
+
+```toml
+[runner]
+fastReruns = false
+```
+
+This still permits regular filter and widget reruns. Streamlit waits for the
+active runner's next cancellation point before handling the pending request.
+The dashboard gate only protects work within `Dashboard.render()`. The startup
+setting also serializes a dashboard factory and native widget callbacks, so it
+is preferred when serving long analytical queries.
+
 ## Validation and production limits
 
 Compatible dashboard requests are batched as an optimisation. If a combined batch

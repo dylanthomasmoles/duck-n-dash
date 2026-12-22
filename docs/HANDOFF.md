@@ -1,5 +1,184 @@
 # DuckNDash — project handoff
 
+## Rapid filter submissions — independent builder review
+
+Reviewed [rapid-filter-rerun-review.md](rapid-filter-rerun-review.md) and
+the working-tree candidate against `8f675ba`. The root cause of the
+reproduced resource accumulation is Streamlit's fast rerun lifecycle.
+With `runner.fastReruns=true`, a replacement script runner starts before
+the previous runner exits. An existing aggregate holds the analytical
+engine's lock, and superseded runners wait in `engine.set_metrics()` until
+the lock becomes available. A blocked runner cannot reach a Streamlit
+cancellation point. The engine lock is necessary for connection, population
+and cache correctness.
+
+Retained the candidate's small per-session/dashboard render gate. Its
+allocation uses a process-wide guard only for session-state lookup and
+creation. Waiting runners poll every 50 ms and reach a public Streamlit
+cancellation point before doing analytical work. The owning runner releases
+the gate in a `finally` on normal completion, errors and cancellation.
+Independent sessions use independent gates and engines. The Docker startup
+configuration also disables fast reruns, allowing Streamlit itself to
+coalesce requests. That is the strongest mitigation because it also
+serializes factory code and native widget callbacks. Downstream deployments
+can set the same environment variable or TOML option. See
+[dashboard-engine.md](dashboard-engine.md).
+
+### Correctness findings and fixes
+
+- The candidate still lost a completed Apply callback when its runner was
+  superseded before obtaining the render slot. Reproduced with Channel B
+  held in a query, Channel C applied, then Segment X applied. The original
+  candidate returned 1 (B/X) instead of 2 (C/X). Apply and Reset now commit
+  each group's validated predicate tuple in the form callback. Widget
+  rendering and submission share the same predicate conversion, including
+  raw formatted selections, ranges and required choices. Invalid drafts
+  retain the previous applied tuple. This also preserves the preceding
+  group's selection when native serialized reruns coalesce triggers.
+  A follow-up reproduced Reset followed immediately by Apply to the same
+  form while a query was blocked. Streamlit delivers the latest callback
+  first and retains the older trigger, allowing the older Reset to
+  overwrite Apply. Each group now handles one submit callback per script
+  run, using the context's freshly allocated cursor dictionary to identify
+  that run even when Streamlit reuses the script runner. The regression
+  verifies both orders against the real server. Reset then Apply returns
+  the selected C count of 5, and Apply then Reset returns the default A
+  count of 2. Independent filter groups still each commit their own action.
+  Full suite and plan-inspected toggle benchmark passed again (332 tests,
+  1 / 1 / 0 source materializations, zero on eligible toggles and export).
+- Engine replacement previously closed the existing engine before the new
+  engine had been constructed and published. Failed construction or a
+  cancelled publication could leave a closed engine in session state.
+  Replacement now constructs and publishes first, closes the new engine
+  if publication is interrupted, and closes the old engine after successful
+  publication. A failed replacement regression switches back to the original
+  dataset and verifies that its engine remains usable.
+- The initial candidate's spinner disappeared once a fast-mode replacement
+  began waiting for the render slot. A waiting runner now displays a
+  transient spinner using Streamlit's normal spinner API. Acquisition is
+  tracked inside the cleanup scope so cancellation while clearing that
+  spinner also releases the gate.
+- The gate covers dashboard rendering. Arbitrary code authors execute before
+  `Dashboard.render()`, and Streamlit's own state hydration and callbacks,
+  still follow native rerun behavior. Superseded clicks that Streamlit never dispatches can be coalesced. The
+  tests preserve completed filter callbacks, the latest selection and
+  session isolation. No analytical engine or shared-query changes were needed.
+
+### Representative server reproduction
+
+Added `scripts/benchmark_rapid_filter_reruns.py` using the real Trading
+starter, including its grouped time series, references, one-way chart,
+tables and 1,000-draw bootstrap displays. The prepared Trading dataset
+contains 300,000 quotes. Each variant runs in a fresh Streamlit server with
+Python 3.12.12, Streamlit 1.67.0, DuckDB 2.0.0 and default per-engine limits
+(two DuckDB threads and 512 MB managed memory). WebSocket Apply messages
+alternate among actual channel choices. RSS is sampled with `ps` and
+Python thread counts are sampled at script starts.
+
+First, the controlled concurrency experiment held the first filtered
+aggregate for six seconds inside the engine lock, then executed real
+analytical work and figure construction. It sent 301 Apply requests at
+12 ms intervals, with a 640 MiB process RSS watchdog ceiling. These pilot
+measurements used the gate before adding the wait spinner.
+
+| Implementation | Initial / peak Python threads | Peak RSS (MiB) | Burst to final render (s) | Exit |
+| --- | ---: | ---: | ---: | --- |
+| Original, fast reruns | 6 / 332 | 627.4 | 11.23 | Survived |
+| Render gate, fast reruns | 6 / 13 | 609.4 | 6.46 | Survived |
+| Render gate, serialized reruns | 6 / 6 | 610.5 | 6.47 | Survived |
+
+Repeated at a deliberately tighter 620 MiB RSS ceiling, chosen after the
+initial measurements to exercise process termination. The fixed rows below
+use the final implementation including the wait spinner:
+
+| Implementation | Initial / peak Python threads | Peak RSS (MiB) | Burst to final render (s) | Exit |
+| --- | ---: | ---: | ---: | --- |
+| Original, fast reruns | 6 / 316 | 620.8 | — | SIGKILL (-9) |
+| Render gate, fast reruns | 6 / 20 | 609.5 | 6.46 | Survived |
+| Render gate, serialized reruns | 6 / 6 | 609.4 | 6.47 | Survived |
+
+The wait spinner uses a short-lived Streamlit timer thread, which increases
+the fast-mode peak relative to the pilot but keeps it far below the
+original. Serialized mode stays at six threads.
+
+The original server was killed by the watchdog in two 620 MiB runs, at
+sampled RSS of 622.6 and 620.8 MiB. In both, the client observed
+`ConnectionClosedError` with no close frame. Both fixed modes passed
+repeated tests at the same threshold, including with the wait spinner.
+This is a real process exit caused by the controlled RSS policy. Kernel/cgroup
+OOM behavior and the deployed exit reason remain unverified.
+The machine is macOS arm64, without a local Docker runtime, and the actual
+hosting limit, production logs and exit status were unavailable. These
+measurements demonstrate the causal resource-accumulation mechanism and
+show why reproducing a process death depends on available headroom.
+
+A separate burst of 60 Apply requests at 25 ms intervals without the
+artificial hold exercised only the actual Trading queries and figures.
+
+| Implementation | Initial / peak Python threads | Peak RSS (MiB) | Cold (s) | Burst (s) | Cached (s) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Original, fast reruns | 6 / 10 | 620.0 | 1.78 | 2.17 | 0.131 |
+| Render gate, fast reruns | 6 / 10 | 608.6 | 1.78 | 2.10 | 0.132 |
+| Render gate, serialized reruns | 6 / 6 | 614.6 | 1.77 | 2.10 | 0.132 |
+
+All surviving reported runs returned the independent SQL counts of 300,000
+initially, 32,360 for WaddleMarket, and 300,000 again on cache return. The
+final benchmark reserves WaddleMarket for the last request to distinguish
+its rendering from any buffered intermediate response and verifies the
+server health endpoint after cache return. The steady
+workload timing differences are small. The controlled hold isolates the
+long-query resource buildup where the fix has its effect.
+
+Reproduction (run with the current locked virtual environment):
+
+```sh
+baseline=$(mktemp -d)
+git archive 8f675ba | tar -x -C "$baseline"
+uv run --locked python scripts/benchmark_rapid_filter_reruns.py \
+  --checkout "$baseline" --requests 301 --interval .012 --hold-seconds 6 \
+  --rss-limit-mib 620 --log /tmp/rapid-original.log
+uv run --locked python scripts/benchmark_rapid_filter_reruns.py \
+  --requests 301 --interval .012 --hold-seconds 6 \
+  --rss-limit-mib 620 --log /tmp/rapid-fixed.log
+uv run --locked python scripts/benchmark_rapid_filter_reruns.py \
+  --requests 301 --interval .012 --hold-seconds 6 --fast-reruns false \
+  --rss-limit-mib 620 --log /tmp/rapid-serialized.log
+```
+
+The watchdog emulates a fixed RSS limit and records the signal and logs.
+Actual peak measurements vary by run. The 512 MB DuckDB memory setting
+is a managed engine memory limit, and does not cap the server process.
+
+### Verification
+
+All **332 tests** passed, including three rapid-filter lifecycle tests.
+The real-server tests cover both Streamlit rerun modes, repeated and
+changing selections, two filter groups, Reset, Refresh, a conditional
+layout display, Generate report and its download, independent browsers,
+controlled DuckDB OOM exception and cache reuse. The test for the two groups
+fails against the original candidate with an incorrect count of 1 versus 2.
+The filter and wait spinners were observed in the real server's transient
+messages. Headless Chrome 159 also verified actual Apply clicks on a
+three-second aggregate in each mode. The ordinary filter spinner appeared,
+the fast-mode replacement displayed the wait spinner, and serialized mode
+retained the filter spinner during the wait. Both cleared on completion and
+the KPI changed from 2 to 3. Existing widget, report, filter validation,
+memory fallback and engine concurrency tests passed.
+
+The million-row benchmark passed (45.0 ms cold rolling query, 0.2 ms
+cached, 468.1 MB peak process RSS). Three plan-inspected dashboard toggle
+runs retained source aggregate materializations of **1 / 1 / 0** for first
+load, Apply, and cached return. Rolling toggle, mean-reference toggle and
+export each had zero source materializations and zero planned Parquet scan
+operators. Manifest resolution stayed at one per rerun. Export reused the
+cached result and had the same chart digest as the preceding render.
+
+The supported startup environment variable was verified with real Streamlit
+1.67.0 servers in both modes and through `streamlit config show`. The project currently declares Streamlit
+without a version range; no additional historical Streamlit releases
+were tested. The Docker image itself could not be built locally because
+the deployment runtime was unavailable.
+
 ## Binned grouping review follow-up
 
 Implemented the four findings in
