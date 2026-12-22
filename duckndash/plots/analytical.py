@@ -8,7 +8,7 @@ import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 
 from ..views import ViewResults, operation
-from ..models import BinSpec, Predicate
+from ..models import BinSpec, Predicate, validate_bin_axis
 from ..theme import series_color, trace_meta, neutral_color
 from .base import BasePlot, _layout, _metric_names
 
@@ -39,6 +39,8 @@ class HeatmapPlot(BasePlot):
     show_values: bool = field(default=False, kw_only=True)
 
     def __post_init__(self):
+        validate_bin_axis(self.x, self.x_bins)
+        validate_bin_axis(self.y, self.y_bins)
         if self.x == self.y:
             raise ValueError('Heatmap factors must be distinct')
         self.hover_metrics = _metric_names(self.hover_metrics)

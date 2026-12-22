@@ -1,5 +1,219 @@
 # DuckNDash — project handoff
 
+## Binned grouping review follow-up
+
+Implemented the four findings in
+[binned-grouping-follow-up-plan.md](binned-grouping-follow-up-plan.md).
+The API for named and inline bands is unchanged.
+
+- Ordering conversion is performed at each result boundary using the
+  projected source dimensions. The generic cache and population decorator
+  no longer cast fields by name. A band named `category`, `scenario`, or
+  `metric` cannot change the dtype of an unrelated analytical field.
+  One-way `category` and `is_other` retain their existing meanings, and
+  actual aliased band projections preserve interval metadata.
+- Independent queries obtain the engine RLock before inspecting active
+  bands or parent population state. Query planning and cache-key creation
+  use the same lock for schema and state access. Synchronized two-thread
+  regressions wait for the second call to attempt the lock while the first
+  has an active inline band. Ordinary and different-band second calls
+  match serial results, including controlled failure of the first query.
+  Temporary views and local schema are cleaned up. Nested calls and
+  combined-query OOM fallback still pass.
+- Segmented references involving post-filter bands stage the original
+  shared reporting population once per reference operation. Both reference
+  modes aggregate their segments within that population. In the four-row
+  reproduction, both segments use the primary `118-126` and `127-135`
+  interval identities. The rank-window regression compares cold and warm
+  results against independent SQL over one classified population, including
+  explicit bounds, a boundary day, shared/scoped filters, absent groups,
+  null groups, and different parent populations that reach the same segment.
+  It checks named and inline bands and the displayed/exported reference
+  values and cards. Warm compatible means add zero planned Parquet scans,
+  including boundary discovery. Mixed warm mean and source-backed period
+  ratio references use two Parquet aggregate statements across the two
+  segments. Reference identity includes the parent reporting population.
+- The shared interval compiler uses native finite numeric bounds and
+  finite-endpoint comparisons for open tails. Named, post-filter and inline
+  bands preserve exact decimal literals. Axis classification binds typed
+  parameters, including the histogram's separate classification and display
+  geometry. Exact fractional thresholds on discrete sources are mapped to
+  equivalent comparisons within their native scale. Decimal quantiles
+  retain DuckDB's numeric results. Wide BIGINT and UBIGINT quantiles use
+  Decimal interpolation and exact extrema. The focused decimal reproduction
+  returns counts 1 and 2, with the same result on the named, inline, manual
+  CASE and axis paths. Tests include adjacent DECIMAL(38,18) values and
+  integer boundaries beyond 2**53, both automatic modes, finite tails,
+  nulls, and non-finite inputs. Typed explicit edges remain distinct in
+  operation cache keys.
+
+### Verification and performance
+
+All **329 tests** passed, including 21 focused binned-grouping tests. The
+independent million-row engine benchmark also passed. Repeated the three
+million-row dashboard variants with plan inspection (three runs each).
+Counts below distinguish planned Parquet operators in executed edge-discovery
+relations from main source-backed aggregate materializations.
+
+| Scenario | Inline discovery / aggregate | Mixed named/inline | Explicit |
+| --- | ---: | ---: | ---: |
+| Cold render | 1 / 1 | 1 / 1 | 0 / 1 |
+| Apply new filters | 0 / 1 | 0 / 1 | 0 / 1 |
+| Return cached | 0 / 0 | 0 / 0 | 0 / 0 |
+| Enable cached rolling conversion | 0 / 0 | 0 / 0 | 0 / 0 |
+| Export | 0 / 0 | 0 / 0 | 0 / 0 |
+| Different band definition | 1 / 1 | 0 / 1 | 0 / 1 |
+
+The rolling toggle uses cached-metric augmentation in each variant.
+Separate latency runs (three per variant) use the same million-row fixture
+without plan inspection.
+
+| Phase | Inline (ms) | Mixed named/inline (ms) | Explicit (ms) |
+| --- | ---: | ---: | ---: |
+| Cold | 113.19 | 111.57 | 88.15 |
+| Apply new | 44.34 | 43.10 | 34.58 |
+| Return cached | 25.82 | 25.74 | 19.34 |
+| Enable rolling | 36.45 | 36.49 | 27.42 |
+| Export | 217.85 | 219.23 | 121.87 |
+| Different band | 71.23 | 48.90 | 46.77 |
+| Process peak RSS (MiB) | 293.1 | 293.7 | 285.2 |
+
+These medians are comparable to the preceding implementation's measurements
+below. The ordinary dashboard toggle regression repeated five timing runs
+and three plan inspection runs. Its query counts remain 1 / 1 / 0, with zero
+source queries on the rolling and mean toggles and export.
+
+| Ordinary phase | Previous implementation (ms) | Follow-up (ms) |
+| --- | ---: | ---: |
+| Cold | 56.29 | 59.77 |
+| Apply new | 15.08 | 15.36 |
+| Return cached | 11.08 | 10.15 |
+| First rolling | 15.43 | 15.61 |
+| First mean reference | 15.34 | 15.61 |
+| Export | 55.12 | 56.39 |
+| Process peak RSS (MiB) | 273.9 | 267.9 |
+
+In the independent million-row smoke run, histogram time was 65.0 ms
+(previous 67.8 ms), box time 33.3 ms (previous 36.4 ms), and peak RSS
+442.0 MiB (previous 457.4 MiB). Single-process timing and memory vary.
+The BIGINT/UBIGINT Decimal cast adds one-time discovery work, but requires
+only one scan. DuckDB's native interior quantiles for HUGEINT and UHUGEINT
+still return DOUBLE, with exact extrema preserved separately. Plotly's
+numeric geometry remains at browser floating-point precision. Ordered
+band results and filter choices retain their original string labels.
+
+## Binned grouping and reusable columns
+
+Implemented the named-column and inline contracts in
+[binned-grouping-plan.md](binned-grouping-plan.md). All grouping entry points
+normalize names and bound BinSpecs to immutable ordered tuples. Query planning
+canonicalizes matching named and inline definitions and retains the full local
+spec in query identities. The backend uses shared finite edge discovery,
+interval labels and SQL classification. Named bands are prepared VARCHAR
+columns. Result band fields use Polars Enum to retain numeric interval order,
+with raw string filter values. Manual CASE parity is checked after casting the
+ordered string Enum to String. Null values remain separate group identities.
+
+Inline projections are query-local views over the appropriate reporting and
+history populations. They use the same stable metadata as named bands and are
+removed after execution, including a combined-query OOM fallback and nested analytical calls with a
+different local band definition. Scenario tables use their nested aggregate
+request to stage both scenario and baseline. The edge
+metadata cache is bounded independently of aggregate results and cleared when
+the dataset version or explicit Refresh invalidates the engine. Upfront
+numeric sources retain stable edges in later stages. Post-filter numeric
+sources discover edges from the shared applicable population. Post-filter
+rolling and filtering restrictions remain in place.
+
+Focused coverage in `tests/test_binned_groups.py` exercises:
+
+- Named, inline and manual CASE parity, custom labels and numeric interval
+  order, both tail modes, exact endpoints, null and non-finite rows, quantile
+  and equal-width edges, constant and empty sources, and declaration order.
+- QuerySpec and explicit DataViews, TimeSeriesPlot and XYPlot, cached derived
+  and rolling metrics, source and cached segmented references in both modes,
+  scope predicates and metric grouping exclusions.
+- OneWayPlot and BarPlot (including Other, shared bars and view-backed band
+  categories), histogram and box grouping including marginal boxes,
+  sampled ScatterPlot and ordered LinePlot, direct row projection,
+  Bayesian bootstrap with seeded named/inline/manual parity, and
+  scenario/baseline alignment.
+- Plot-derived tables, offline HTML report generation, the named band filter
+  and Apply, compatible mixed named/inline planning, hidden displays,
+  cache return, source replacement, explicit refresh, changed definitions
+  and combined-query memory fallback.
+
+### Source work and timing
+
+Run `PYTHONPATH=. uv run python scripts/benchmark_binned_groups.py --variant inline --inspect-plans`
+and repeat for `named-inline` and `explicit`. The fixture is one million
+Parquet rows with daily quotes, sales and conversion over age bands.
+Three runs per variant. The table counts Parquet operators in plans for
+executed boundary-discovery relations separately from source-backed aggregate
+materializations. These are planned scan counts and materialization counts,
+independent of runtime row-group statistics.
+
+| Scenario | Inline discovery / aggregate | Mixed named/inline | Explicit |
+| --- | ---: | ---: | ---: |
+| Cold render | 1 / 1 | 1 / 1 | 0 / 1 |
+| Apply new filter | 0 / 1 | 0 / 1 | 0 / 1 |
+| Return cached | 0 / 0 | 0 / 0 | 0 / 0 |
+| Enable cached-input rolling conversion | 0 / 0 | 0 / 0 | 0 / 0 |
+| Export | 0 / 0 | 0 / 0 | 0 / 0 |
+| Select another band definition | 1 / 1 | 0 / 1 | 0 / 1 |
+
+The alternate inline age definition uses different automatic edges. The
+named/inline variant uses a different explicit source band for its alternative
+because a conflicting inline definition of an existing named band is rejected.
+The explicit variant also uses explicit edges for its alternative. The rolling
+toggle takes the cached-metric augmentation path in all three runs.
+
+Median elapsed milliseconds from separate runs without plan inspection:
+
+| Scenario | Inline | Mixed named/inline | Explicit |
+| --- | ---: | ---: | ---: |
+| Cold render | 110.4 | 110.0 | 85.6 |
+| Apply new filter | 43.6 | 42.0 | 33.3 |
+| Return cached | 25.9 | 25.4 | 18.7 |
+| Enable rolling | 36.5 | 36.1 | 27.6 |
+| Export | 220.6 | 216.4 | 119.9 |
+| Different band | 69.5 | 48.1 | 45.9 |
+| Process peak RSS (MiB) | 293.3 | 294.1 | 285.1 |
+
+The cold mixed run includes named-column preparation. Ordinary dashboard
+regression comparison used five runs of
+`scripts/benchmark_dashboard.py toggles --runs 5` on the pre-change HEAD
+and the working implementation. Both retained the 1 / 1 / 0 source-query
+sequence and zero source queries for rolling and mean toggles and export.
+
+| Ordinary dashboard phase | Before (ms) | After (ms) |
+| --- | ---: | ---: |
+| Cold render | 56.85 | 56.29 |
+| Apply new filter | 15.05 | 15.08 |
+| Return cached | 10.99 | 11.08 |
+| First rolling | 15.31 | 15.43 |
+| First mean reference | 15.66 | 15.34 |
+| Export | 54.94 | 55.12 |
+| Process peak RSS (MiB) | 267.9 | 273.9 |
+
+Ordinary timings were comparable, with approximately 6 MiB higher peak RSS in
+the measured process. Timing and memory vary across fresh processes.
+The independent million-row engine smoke benchmark also passed.
+
+### Remaining details
+
+Non-aggregate operations follow the existing population decorator, which
+prepares query-local view definitions before checking their operation caches.
+With warm edge metadata these preparations perform no boundary scan. If edge
+metadata is evicted independently, an operation may need to rediscover edges
+before its cached result is checked. Aggregate hits and cached-metric
+augmentation return before local view preparation. A bound bin is a grouping
+definition, so other column-name arguments still take concrete names. The
+nested bootstrap population exposes the group output as a named string field.
+
+Updated authoring, dashboard-engine and category-ordering documentation.
+All **321 tests** passed, including 13 focused binned-grouping regressions.
+
 ## Plot group simplification
 
 Delete `as_subplots=True` to migrate a PlotGroup. Selected charts render

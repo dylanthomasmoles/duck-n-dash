@@ -201,7 +201,8 @@ d.Dashboard('References',dataset,metrics,plots=plots,
                 plot.figure(engine)
             minute = d.TimeSeriesPlot('Minute', 'ts', 'volume', grain='minute',
                                       annotations={bad: 'Between buckets'})
-            self.assertEqual(minute.figure(engine).layout.annotations[0].text, 'Between buckets')
+            self.assertEqual(minute.figure(engine).layout.annotations[0].text.replace('<br>', ' '),
+                                 'Between buckets')
 
             view = d.DataView('Observed', d.QuerySpec(('volume',), x='ts', grain='second'))
             full = d.TimeSeriesPlot.from_view('Full', view, y='volume', average_lines='mean',

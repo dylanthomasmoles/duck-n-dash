@@ -1,4 +1,5 @@
 """Typed, optional presentation settings for built-in plots."""
+from ..models import group_names
 from dataclasses import dataclass, field
 from math import isfinite, log10
 from typing import Mapping
@@ -294,9 +295,8 @@ def finish(plot, figure, metrics=None):
         links = {}
         palette_index = 0
         if one_way:
-            group_keys = sorted({tuple((t.meta or {}).get('group', {}).get(c) for c in plot.group_by)
-                                 for t in figure.data if (t.meta or {}).get('role') == 'metric'},
-                                key=lambda g: tuple((v is None, v) for v in g))
+            group_keys = list(dict.fromkeys(tuple((t.meta or {}).get('group', {}).get(c) for c in group_names(plot.group_by))
+                                            for t in figure.data if (t.meta or {}).get('role') == 'metric'))
         neutral = {'reference', 'chance', 'exposure'}
         for trace in figure.data:
             meta = trace.meta or {}
@@ -309,7 +309,7 @@ def finish(plot, figure, metrics=None):
                         links[old] = style.palette[palette_index % len(style.palette)]
                         palette_index += 1
                     if one_way:
-                        group_key = tuple(meta.get('group', {}).get(c) for c in plot.group_by)
+                        group_key = tuple(meta.get('group', {}).get(c) for c in group_names(plot.group_by))
                         slot = (plot.y.index(meta['metric']) if len(plot.y) > 1 and (not plot.group_by or plot.series_style_by == 'group')
                                 else group_keys.index(group_key))
                         _colour(trace, style.palette[slot % len(style.palette)])

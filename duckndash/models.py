@@ -1,4 +1,5 @@
 """Declarative, Streamlit-independent dashboard specifications."""
+from __future__ import annotations
 from dataclasses import dataclass, field
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -6,7 +7,8 @@ from datetime import date, datetime, time, timedelta
 from glob import glob
 from pathlib import Path
 from math import isfinite, isnan
-from typing import Any, Literal
+from decimal import Decimal
+from typing import Any, Iterable, Literal
 
 
 _render_manifest = ContextVar('dataset_render_manifest', default=None)
@@ -60,8 +62,8 @@ def ns_iso(value):
 
 
 def _validate_annotation_style(position, vertical):
-    if position not in ('top', 'bottom'):
-        raise ValueError("Annotation position must be 'top' or 'bottom'")
+    if position not in ('top', 'bottom', 'inside top', 'inside bottom'):
+        raise ValueError("Annotation position must be 'top', 'bottom', 'inside top', or 'inside bottom'")
     if not isinstance(vertical, bool):
         raise TypeError("Annotation vertical must be boolean")
 
@@ -70,7 +72,7 @@ def _validate_annotation_style(position, vertical):
 class DateAnnotation:
     at: date | str
     text: str
-    position: Literal["top", "bottom"] = field(default="top", kw_only=True)
+    position: Literal["top", "bottom", "inside top", "inside bottom"] = field(default="top", kw_only=True)
     vertical: bool = field(default=False, kw_only=True)
 
     def __post_init__(self):
@@ -90,7 +92,7 @@ class DateAnnotation:
 class DatetimeAnnotation:
     at: datetime | str
     text: str
-    position: Literal["top", "bottom"] = field(default="top", kw_only=True)
+    position: Literal["top", "bottom", "inside top", "inside bottom"] = field(default="top", kw_only=True)
     vertical: bool = field(default=False, kw_only=True)
 
     def __post_init__(self):
@@ -128,15 +130,18 @@ class DurationWindow:
 
 @dataclass(frozen=True)
 class Column:
-    """Trusted SQL evaluated per row, in declaration order at its dataset stage."""
+    """SQL or a column-bound BinSpec evaluated in declaration order."""
     name: str
-    expression: str
+    expression: str | BinSpec
 
     def __post_init__(self):
         if not isinstance(self.name, str) or not self.name.strip() or self.name.lower().startswith('__de_'):
             raise ValueError('Column requires a nonempty, non-reserved name')
-        if not isinstance(self.expression, str) or not self.expression.strip():
-            raise ValueError('Column requires a SQL expression')
+        if isinstance(self.expression, BinSpec):
+            if self.expression.column is None:
+                raise ValueError('Column requires a column-bound BinSpec')
+        elif not isinstance(self.expression, str) or not self.expression.strip():
+            raise ValueError('Column requires a SQL expression or column-bound BinSpec')
 
 
 @dataclass(frozen=True)
@@ -304,12 +309,14 @@ class QuerySpec:
     metrics: tuple[str, ...]
     x: str | None = None
     grain: Literal["second", "minute", "hourly", "daily", "weekly", "monthly", "annually", "overall"] = "overall"
-    group_by: tuple[str, ...] = ()
+    group_by: GroupBy = ()
     filters: tuple[Predicate, ...] = ()
     start: date | datetime | None = None
     end: date | datetime | None = None
+    _bands: tuple[BinSpec, ...] = field(default=(), kw_only=True)
 
     def __post_init__(self):
+        object.__setattr__(self, 'group_by', normalize_groups(self.group_by))
         if self.grain not in {"second", "minute", "hourly", "daily", "weekly", "monthly", "annually", "overall"}:
             raise ValueError("Unsupported grain")
         if self.grain != 'overall' and (not isinstance(self.x, str) or not self.x.strip()):
@@ -398,15 +405,26 @@ def reference_modes(value, names, metrics=None):
 
 @dataclass(frozen=True)
 class BinSpec:
+    """Numeric intervals for a plot axis or a named/inline grouping column."""
     mode: Literal["equal_width", "quantile", "explicit"] = "equal_width"
     n: int = 10
     lower_quantile: float = .01
     upper_quantile: float = .99
     show_tails: bool = True
-    edges: tuple[float, ...] = ()
+    edges: tuple[int | float | Decimal, ...] = ()
     labels: tuple[str, ...] = ()
+    column: str | None = field(default=None, kw_only=True)
+    _edge_types: tuple[type, ...] = field(init=False, repr=False)
 
     def __post_init__(self):
+        object.__setattr__(self, 'edges', tuple(self.edges))
+        object.__setattr__(self, '_edge_types', tuple(type(edge) for edge in self.edges))
+        object.__setattr__(self, 'labels', tuple(self.labels))
+        if self.column is not None and (not isinstance(self.column, str) or not self.column.strip()
+                                        or self.column.lower().startswith('__de_')):
+            raise ValueError('BinSpec.column must be a nonempty, non-reserved column name')
+        if any(not isinstance(label, str) for label in self.labels):
+            raise TypeError('Bin labels must be strings')
         if self.mode not in {"equal_width", "quantile", "explicit"}:
             raise ValueError("Unsupported bin mode")
         if (isinstance(self.n, bool) or not isinstance(self.n, int) or self.n < 1
@@ -426,6 +444,35 @@ class BinSpec:
             raise ValueError("Bin labels must be unique")
         if self.labels and self.mode != 'explicit':
             raise ValueError('Custom labels require explicit bin edges')
+
+
+GroupBy = str | BinSpec | Iterable[str | BinSpec]
+
+
+def validate_bin_axis(column, spec):
+    if spec is not None and spec.column is not None and spec.column != column:
+        raise ValueError(f'BinSpec source {spec.column!r} does not match {column!r}')
+
+
+def group_name(group):
+    return group if isinstance(group, str) else f'{group.column}_band'
+
+
+def group_names(groups):
+    return tuple(group_name(group) for group in groups)
+
+
+def normalize_groups(value):
+    groups = (value,) if isinstance(value, (str, BinSpec)) else tuple(value)
+    if any(not ((isinstance(group, str) and group.strip()) or
+                (isinstance(group, BinSpec) and group.column is not None)) for group in groups):
+        raise ValueError('Expected column names or column-bound BinSpec groupings')
+    names = [name.lower() for name in group_names(groups)]
+    if len(set(names)) != len(names):
+        raise ValueError('Duplicate grouping column names; declare distinct named bands')
+    if any(name.startswith('__de_') for name in names):
+        raise ValueError('Grouping column names cannot be reserved')
+    return groups
 
 
 @dataclass(frozen=True)

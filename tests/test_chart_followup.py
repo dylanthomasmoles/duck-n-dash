@@ -42,15 +42,16 @@ class ChartFollowupTests(unittest.TestCase):
                     self.assertEqual(figure.layout.legend.groupclick, 'togglegroup')
                     self.assertEqual(badge.legendgroup, reference.legendgroup)
                     self.assertEqual(badge.legendgroup, figure.data[0].legendgroup)
-                    self.assertEqual(reference.textposition, 'top right')
+                    self.assertEqual((badge.label.xanchor, badge.label.yanchor), ('left', 'bottom'))
                     self.assertEqual(badge.line.width, 0)
+                    self.assertTrue(badge.label.text)
                     self.assertIn('Q', badge.path)
                     self.assertEqual(badge.xanchor, reference.x[0])
                     self.assertEqual((badge.xsizemode, badge.ysizemode), ('pixel', 'pixel'))
-                    self.assertEqual(badge.layer, 'between')
+                    self.assertEqual(badge.layer, 'above')
                     self.assertFalse(badge.showlegend)
-                    self.assertEqual(reference.textfont.color, theme.text)
-                    self.assertIn('0.40', badge.fillcolor)
+                    self.assertIsNone(badge.label.font.color)
+                    self.assertEqual(badge.fillcolor, 'rgba(255,255,255,0.5)')
             report = snapshot('Offline', (view,), ('Trend',), engine)
             payload = json.loads(report.sections[0].content)
             self.assertEqual(payload['layout']['shapes'][-1]['type'], 'path')
@@ -88,9 +89,90 @@ class ChartFollowupTests(unittest.TestCase):
                     refs = [trace for trace in figure.data if trace.meta['role'] == 'reference']
                     self.assertEqual(tuple(str(trace.x[0])[:10] for trace in refs), starts)
                     for reference, badge in zip(refs, figure.layout.shapes, strict=True):
-                        self.assertTrue(reference.text[0])
-                        self.assertEqual(reference.textposition, 'top right')
+                        self.assertTrue(badge.label.text)
+                        self.assertEqual((badge.label.xanchor, badge.label.yanchor), ('left', 'bottom'))
                         self.assertEqual((badge.xanchor, badge.yanchor), (reference.x[0], reference.y[0]))
+
+    def test_event_gutters_keep_anchors_and_viewport(self):
+        end = datetime(2026, 1, 11)
+        plot = d.TimeSeriesPlot(
+            'Events', 'day', 'quotes', end=end,
+            annotations=(d.DateAnnotation(end.date(), '<b>Pricing launch</b><br>New model live'),
+                         d.DateAnnotation('2026-01-10', '<i>Vertical &amp; very long event text</i>', position='bottom', vertical=True)),
+        )
+        with d.DuckDBEngine(self.dataset, METRICS) as engine:
+            chart = plot.figure(engine)
+            right, bottom = chart.layout.annotations
+            self.assertEqual(right.x, chart.layout.xaxis.range[1])
+            self.assertEqual((right.xanchor, right.yanchor), ('left', 'bottom'))
+            self.assertEqual(right.bgcolor, 'rgba(255,255,255,0.5)')
+            self.assertIsNone(right.font.color)
+            self.assertEqual(right.text, '<b>Pricing<br>launch…</b>')
+            self.assertEqual(right.hovertext, '<b>Pricing launch</b><br>New model live')
+            self.assertIn('&amp;', bottom.text)
+            self.assertIsNone(bottom.hovertext)
+            self.assertGreater(chart.layout.margin.r, 36)
+            self.assertEqual((bottom.yanchor, bottom.textangle), ('top', -90))
+            self.assertGreater(chart.layout.margin.b, 96)
+
+    def test_inside_annotations_use_visible_range_and_zero_extra_margin(self):
+        start, end = datetime(2026, 1, 2), datetime(2026, 1, 11)
+        events = tuple(
+            d.DatetimeAnnotation(at, 'Sales <target but expected > current', position=position, vertical=vertical)
+            for at, position in ((start, 'inside top'), (end, 'inside bottom'))
+            for vertical in (False, True)
+        )
+        with d.DuckDBEngine(self.dataset, METRICS) as engine:
+            plot = d.TimeSeriesPlot('Trend', 'day', 'quotes', start=start, end=end, average_lines='mean')
+            baseline = plot.figure(engine)
+            plot.annotations = events
+            chart = plot.figure(engine)
+        self.assertEqual(chart.layout.margin, baseline.layout.margin)
+        self.assertEqual(chart.layout.xaxis.range, baseline.layout.xaxis.range)
+        self.assertEqual(chart.data, baseline.data)
+        self.assertEqual(len(chart.layout.shapes), len(baseline.layout.shapes) + 2)
+        for index, annotation in enumerate(chart.layout.annotations):
+            right = index >= 2
+            self.assertEqual(annotation.x, chart.layout.xaxis.range[int(right)])
+            self.assertEqual((annotation.y, annotation.yshift), (0, 3) if right else (1, -3))
+            self.assertEqual((annotation.xanchor, annotation.yanchor),
+                             ('right', 'bottom') if right else ('left', 'top'))
+            self.assertEqual(annotation.textangle, -90 if index % 2 else 0)
+            text = annotation.hovertext or annotation.text
+            self.assertIn('&lt;target', text.replace('<br>', ' '))
+            self.assertIn('&gt;', text)
+
+    def test_outside_annotation_budgets_scale_with_height(self):
+        long_note = '<b>Pricing notes</b><br>' + 'Sales &amp; quotes ' * 50
+        events = (d.DateAnnotation('2026-01-02', 'Launch'),
+                  d.DateAnnotation('2026-01-03', long_note, position='bottom'),
+                  d.DateAnnotation('2026-01-11', 'Last period', position='bottom'))
+        with d.DuckDBEngine(self.dataset, METRICS) as engine:
+            for height in (240, 320, 500):
+                with self.subTest(height=height):
+                    plot = d.TimeSeriesPlot('Events', 'day', 'quotes', height=height)
+                    base = plot.figure(engine).layout.margin
+                    plot.annotations = events
+                    chart = plot.figure(engine)
+                    margin = chart.layout.margin
+                    self.assertEqual(chart.layout.height, height)
+                    self.assertLessEqual(margin.t - base.t, min(48, .15 * (height - base.t - base.b)))
+                    self.assertLessEqual(margin.b - base.b, min(96, .28 * (height - base.t - base.b)))
+                    self.assertLessEqual(margin.r - base.r, 64)
+                    for event, marker, label in zip(events, chart.layout.shapes, chart.layout.annotations, strict=True):
+                        self.assertEqual(label.x, marker.x0)
+                        self.assertTrue(label.x.startswith(event.at.isoformat()))
+                        full_text = label.hovertext or label.text
+                        self.assertEqual(full_text.replace('<br>', ' ').split(),
+                                         event.text.replace('<br>', ' ').split())
+                    top, bottom, right = chart.layout.annotations
+                    if height <= 320:
+                        self.assertEqual((top.text, top.yanchor, top.yshift), ('…', 'top', -3))
+                        self.assertEqual(margin.t, base.t)
+                    if height == 240:
+                        self.assertEqual((bottom.text, bottom.yanchor, bottom.yshift), ('…', 'bottom', 3))
+                        self.assertEqual((right.text, right.xanchor), ('…', 'right'))
+                        self.assertEqual(margin.b, base.b)
 
     def test_reference_period_mapping_validates_legacy_and_duplicate_dates(self):
         with self.assertRaisesRegex(TypeError, r'date\(2026, 4, 1\): "Pricing launch"'):

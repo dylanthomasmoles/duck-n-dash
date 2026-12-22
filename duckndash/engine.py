@@ -1,16 +1,20 @@
 """DuckDB analytical execution; no Streamlit state and no pandas."""
 from collections import OrderedDict
+from contextlib import nullcontext
 from functools import lru_cache
 from threading import RLock
 
 import duckdb
 
-from .models import BinSpec, Dataset, DerivedMetric, Metric, QuerySpec, RollingMetric, CalendarWindow, NumericWindow, DurationWindow, _NanosecondBound, reference_grain, time_bound_ns, validate_reference_boundaries
+from .models import BinSpec, Dataset, DerivedMetric, Metric, QuerySpec, RollingMetric, CalendarWindow, NumericWindow, DurationWindow, _NanosecondBound, reference_grain, time_bound_ns, validate_reference_boundaries, group_names, normalize_groups, validate_bin_axis
 from dataclasses import replace
+from decimal import Decimal, ROUND_CEILING, ROUND_FLOOR, localcontext
+from math import isfinite
+from numbers import Integral
 import sqlglot
 from sqlglot import exp
 from sqlglot.tokens import TokenType
-from .populations import PopulationStages, population_query
+from .populations import PopulationStages, population_query, independent_query
 from .cached_metrics import ACTIVE, GROUP_COUNT, CachedQuery, augment, input_name
 
 
@@ -164,6 +168,10 @@ class DuckDBEngine(PopulationStages):
         if cache_entries < 1:
             raise ValueError("cache_entries must be positive")
         self._cache = OrderedDict()
+        self._bin_metadata = OrderedDict()
+        self._band_orders = {}
+        self._active_bands = ()
+        self._inline_parent = None
         self._connection = duckdb.connect(config={"threads": threads, "memory_limit": memory_limit})
         self._version = None
         self._scope_params = {}
@@ -286,7 +294,12 @@ class DuckDBEngine(PopulationStages):
         manifest = self.dataset.version() if frame_backed else self.dataset._manifest()
         version = (manifest, repr(self.dataset))
         if version != self._version:
+            self._bin_metadata.clear()
+            self._band_orders.clear()
             if frame_backed:
+                import polars as pl
+                self._band_orders.update({name: tuple(dtype.categories.to_list()) for name, dtype in self.dataset.frame.schema.items()
+                                          if isinstance(dtype, pl.Enum)})
                 self._connection.from_arrow(self.dataset.frame.to_arrow()).create_view("source", replace=True)
             else:
                 self._connection.read_parquet([p for p, _, _ in manifest], union_by_name=True).create_view("source", replace=True)
@@ -296,9 +309,9 @@ class DuckDBEngine(PopulationStages):
             self._connection.sql(sql).create_view("prepared", replace=True)
             self._upfront_columns = {r[0]: r[1] for r in self._connection.execute("DESCRIBE prepared").fetchall()}
             self._post_names = {c.name.lower() for c in self.dataset.post_filter_columns}
-            post_sql = self._append_columns('SELECT * FROM prepared', self.dataset.post_filter_columns, self._upfront_columns)
+            post_sql = self._append_columns('SELECT * FROM prepared', self.dataset.post_filter_columns, self._upfront_columns, schema_only=True)
             self._columns = {r[0]: str(r[1]) for r in self._connection.sql(post_sql).description}
-            if any(c.startswith("__de_") for c in self._columns):
+            if any(c.lower().startswith("__de_") for c in self._columns):
                 raise ValueError("Source columns beginning __de_ are reserved")
             self._cache.clear()
             self._version = version
@@ -320,8 +333,31 @@ class DuckDBEngine(PopulationStages):
             raise ValueError(f"Unknown column: {name}")
         return quote(name)
 
+    def _order_bands(self, frame, columns, *, source=None):
+        """Carry ordering only for fields projected from known band columns.
+
+        A mapping specifies output aliases and their actual source columns.
+        A source frame supplies metadata when its population has already closed.
+        """
+        if source is None and not self._band_orders:
+            return frame
+        import polars as pl
+        if not isinstance(columns, dict):
+            columns = {name: name for name in columns}
+        types = {}
+        for output, origin in columns.items():
+            if source is not None:
+                dtype = source.schema[origin]
+                if isinstance(dtype, pl.Enum):
+                    types[output] = dtype
+            elif origin in self._band_orders:
+                types[output] = pl.Enum(self._band_orders[origin])
+        return frame.cast(types) if types else frame
+
     def _cached(self, key, compute):
         with self._lock:
+            if self._active_bands and key[0] != 'query':
+                key += (self._active_bands,)
             self._refresh()
             if key not in self._cache:
                 value = compute()
@@ -347,8 +383,12 @@ class DuckDBEngine(PopulationStages):
                 return origin + timedelta(microseconds=low//1000), origin + timedelta(microseconds=(high+999)//1000)
             if kind == "range":
                 return self._connection.sql(f"SELECT min({c}), max({c}) FROM prepared").fetchall()[0]
-            return tuple(r[0] for r in self._connection.execute(
+            values = tuple(r[0] for r in self._connection.execute(
                 f"SELECT DISTINCT {c} FROM prepared WHERE {c} IS NOT NULL ORDER BY 1").fetchall())
+            if column in self._band_orders:
+                observed = set(values)
+                return tuple(label for label in self._band_orders[column] if label in observed)
+            return values
         return self._cached(("options", column, kind), compute)
 
     def _where(self, filters, *, native_time_axis=None):
@@ -623,7 +663,11 @@ class DuckDBEngine(PopulationStages):
 
     def _numeric_column(self, name):
         self._column(name)
-        return self._columns[name].startswith(("TINYINT", "SMALLINT", "INTEGER", "BIGINT", "HUGEINT",
+        return self._numeric_type(self._columns[name])
+
+    @staticmethod
+    def _numeric_type(dtype):
+        return dtype.startswith(("TINYINT", "SMALLINT", "INTEGER", "BIGINT", "HUGEINT",
             "UTINYINT", "USMALLINT", "UINTEGER", "UBIGINT", "UHUGEINT", "FLOAT", "DOUBLE", "DECIMAL"))
 
     def _has_rolling(self, name, stack=()):
@@ -764,7 +808,8 @@ class DuckDBEngine(PopulationStages):
             sql = f'SELECT min(epoch_ns(CAST({t} AS TIMESTAMP_NS))), {high_default} FROM {source} WHERE {where}'
             left, right = self._connection.sql(sql, params=params).fetchall()[0]
             return low if low is not None else left, high if high is not None else right
-        return self._cached(('time_bounds', axis, repr(spec.filters), low, high), compute)
+        return self._cached(('time_bounds', axis, repr(spec.filters), low, high,
+                             self._population_key if axis.lower() in self._post_names else None), compute)
 
     @population_query
     def time_series_bounds(self, spec):
@@ -913,8 +958,8 @@ class DuckDBEngine(PopulationStages):
         selected = reference_modes(modes, spec.metrics, self.metrics)
         if not selected:
             import polars as pl
-            return (self._connection.sql(f'SELECT {", ".join(self._column(g) for g in spec.group_by)} '
-                    f'FROM {self._report_source} WHERE FALSE').pl() if spec.group_by else pl.DataFrame())
+            return (self._order_bands(self._connection.sql(f'SELECT {", ".join(self._column(g) for g in spec.group_by)} '
+                    f'FROM {self._report_source} WHERE FALSE').pl(), spec.group_by) if spec.group_by else pl.DataFrame())
         if self.dataset.post_filter_columns and any(self._has_rolling(n) for n in selected):
             self._compile(replace(spec, metrics=tuple(selected)))  # Preserve rolling-input restrictions.
         frames = []
@@ -1070,7 +1115,7 @@ class DuckDBEngine(PopulationStages):
         sql = f'SELECT {", ".join(groups + values)} FROM {source}'
         if groups:
             sql += ' GROUP BY ' + ', '.join(groups) + ' ORDER BY ' + ', '.join(groups)
-        return self._connection.sql(sql, params=params).pl()
+        return self._order_bands(self._connection.sql(sql, params=params).pl(), spec.group_by)
 
     def _mean_references(self, spec, *, cached_spec=None, segment=None):
         if spec.grain == 'overall':
@@ -1092,7 +1137,7 @@ class DuckDBEngine(PopulationStages):
             else:
                 frame = reduce(lambda a,b: a.hstack(b),frames)
             return frame.select(list(spec.group_by)+list(spec.metrics))
-        key = ('time_means', repr(spec), self._metric_registry_key())
+        key = ('time_means', repr(spec), self._metric_registry_key(), self._population_key)
         if segment is not None:
             key += (segment, repr(cached_spec))
 
@@ -1179,11 +1224,26 @@ class DuckDBEngine(PopulationStages):
             frame = reduce(lambda a, b: a.hstack(b), frames)
         return frame.select(groups + list(spec.metrics))
 
+    def _post_filter_band_groups(self, spec):
+        """A segmented reference must share the primary band's population."""
+        if not self.dataset.post_filter_columns:
+            return False
+        named = {column.name for column in self.dataset.columns + self.dataset.post_filter_columns
+                 if isinstance(column.expression, BinSpec)}
+        has_band = bool(spec._bands or named.intersection(spec.group_by))
+        post_group = (any(group.lower() in self._post_names for group in spec.group_by)
+                      or any(band.column.lower() in self._post_names for band in spec._bands))
+        return has_band and post_group
+
+    @independent_query
     def time_series_reference_periods(self, spec, *, modes, boundaries):
         """Resolve opted-in references over half-open, grain-aligned intervals."""
         import polars as pl
         from .models import reference_modes
 
+        with self._lock:
+            self._refresh()
+            spec = self._canonical_query(spec)
         selected = reference_modes(modes, spec.metrics, self.metrics)
         dates = tuple(boundary for boundary, _ in boundaries)
         validate_reference_boundaries(dates, spec.grain)
@@ -1205,47 +1265,50 @@ class DuckDBEngine(PopulationStages):
             observed = primary[spec.x].cast(pl.Datetime('ns')).cast(pl.Int64) if primary is not None else None
             first = observed.min() if observed is not None else None
             last = observed.max() if observed is not None else None
-            for start, stop, label in zip(starts, stops, labels):
-                start_ns = time_bound_ns(start) if start is not None else None
-                stop_ns = time_bound_ns(stop) if stop is not None else None
-                if ((start_ns is not None and high is not None and start_ns > high)
-                        or (stop_ns is not None and low is not None and stop_ns <= low)):
-                    continue
-                if ((high is None and last is not None and start_ns is not None and start_ns > last)
-                        or (low is None and first is not None and stop_ns is not None and stop_ns <= first)):
-                    continue
-                if observed is not None:
-                    within = observed
-                    if start_ns is not None:
-                        within = within.filter(within >= start_ns)
-                    if stop_ns is not None:
-                        within = within.filter(within < stop_ns)
-                    if not len(within):
+            primary_population = self._post_filter_band_groups(spec)
+            population = self._population(spec.filters, spec) if primary_population else nullcontext()
+            with population:
+                for start, stop, label in zip(starts, stops, labels):
+                    start_ns = time_bound_ns(start) if start is not None else None
+                    stop_ns = time_bound_ns(stop) if stop is not None else None
+                    if ((start_ns is not None and high is not None and start_ns > high)
+                            or (stop_ns is not None and low is not None and stop_ns <= low)):
                         continue
-                start_bound = spec.start
-                if start_ns is not None and (low is None or start_ns > low):
-                    if low is not None or first is None or start_ns > first:
-                        start_bound = _NanosecondBound(start_ns)
-                end_bound = spec.end
-                if stop_ns is not None and (high is None or stop_ns - 1 < high):
-                    if high is not None or last is None or stop_ns <= last:
-                        end_bound = _NanosecondBound(stop_ns - 1)
-                bounded = replace(spec, start=start_bound, end=end_bound)
-                frames = []
-                for mode in ('mean', 'period'):
-                    names = tuple(name for name, choice in selected.items() if choice == mode)
-                    if not names:
+                    if ((high is None and last is not None and start_ns is not None and start_ns > last)
+                            or (low is None and first is not None and stop_ns is not None and stop_ns <= first)):
                         continue
-                    subset = replace(bounded, metrics=names)
-                    if mode == 'mean' and self.dataset.post_filter_columns:
-                        frames.append(self.time_series_averages(subset, modes=mode))
-                    else:
-                        with self._population(subset.filters, subset):
-                            frames.append(self._mean_references(subset, cached_spec=spec, segment=(start_ns, stop_ns))
-                                          if mode == 'mean' else self._overall_references(subset))
-                if frames:
-                    reference = self._merge_references(replace(spec, metrics=tuple(selected)), frames)
-                    segments.append((start, stop, label, reference))
+                    if observed is not None:
+                        within = observed
+                        if start_ns is not None:
+                            within = within.filter(within >= start_ns)
+                        if stop_ns is not None:
+                            within = within.filter(within < stop_ns)
+                        if not len(within):
+                            continue
+                    start_bound = spec.start
+                    if start_ns is not None and (low is None or start_ns > low):
+                        if low is not None or first is None or start_ns > first:
+                            start_bound = _NanosecondBound(start_ns)
+                    end_bound = spec.end
+                    if stop_ns is not None and (high is None or stop_ns - 1 < high):
+                        if high is not None or last is None or stop_ns <= last:
+                            end_bound = _NanosecondBound(stop_ns - 1)
+                    bounded = replace(spec, start=start_bound, end=end_bound)
+                    frames = []
+                    for mode in ('mean', 'period'):
+                        names = tuple(name for name, choice in selected.items() if choice == mode)
+                        if not names:
+                            continue
+                        subset = replace(bounded, metrics=names)
+                        if mode == 'mean' and self.dataset.post_filter_columns and not primary_population:
+                            frames.append(self.time_series_averages(subset, modes=mode))
+                        else:
+                            with (nullcontext() if primary_population else self._population(subset.filters, subset)):
+                                frames.append(self._mean_references(subset, cached_spec=spec, segment=(start_ns, stop_ns))
+                                              if mode == 'mean' else self._overall_references(subset))
+                    if frames:
+                        reference = self._merge_references(replace(spec, metrics=tuple(selected)), frames)
+                        segments.append((start, stop, label, reference))
         return tuple(segments)
 
     def _overall_references(self, spec):
@@ -1254,7 +1317,8 @@ class DuckDBEngine(PopulationStages):
             self._refresh()
             axis, _, _ = self._time_reporting(spec)
             low, high = self._effective_time_bounds(spec)
-            key = ('time_averages', axis, repr(spec.filters), low, high, spec.group_by, spec.metrics, self._metric_registry_key())
+            key = ('time_averages', axis, repr(spec.filters), low, high, spec.group_by, spec._bands,
+                   spec.metrics, self._metric_registry_key(), self._population_key)
             def compute():
                 self._set_scopes(spec.filters)
                 where, params = self._where(spec.filters)
@@ -1276,19 +1340,26 @@ class DuckDBEngine(PopulationStages):
                 if groups:
                     sql += ' ORDER BY ' + ', '.join(groups)
                 sql, params = self._bind(sql, params)
-                return self._connection.sql(sql, params=params).pl()
+                return self._order_bands(self._connection.sql(sql, params=params).pl(), spec.group_by)
             return self._cached(key, compute)
 
     def _query_shape(self, spec):
-        # Overall rolling uses an ordered numeric grid, which omits null axes
-        # and stages axis-range predicates differently from ordinary aggregates.
-        numeric = spec.grain == 'overall' and any(self._has_rolling(name) for name in spec.metrics)
-        return repr(replace(spec, metrics=())), numeric
+        with self._lock:
+            if any(isinstance(group, BinSpec) for group in spec.group_by):
+                spec = self._canonical_query(spec)
+            # Overall rolling uses an ordered numeric grid, which omits null axes
+            # and stages axis-range predicates differently from ordinary aggregates.
+            numeric = spec.grain == 'overall' and any(self._has_rolling(name) for name in spec.metrics)
+            return repr(replace(spec, metrics=())), numeric
 
+
+    @independent_query
     def query(self, spec: QuerySpec):
         if not spec.metrics or len(set(spec.metrics)) != len(spec.metrics):
             raise ValueError("Request at least one metric, without duplicates")
         with self._lock:
+            self._refresh()
+            spec = self._canonical_query(spec)
             registry_key = self._metric_registry_key()
             shape = self._query_shape(spec)
             key = ("query", shape, registry_key, spec.metrics)
@@ -1307,7 +1378,11 @@ class DuckDBEngine(PopulationStages):
                 with self._population(spec.filters, spec):
                     sql, params = self._compile(spec)
                     sql, params = self._bind(sql, params)
-                    return CachedQuery.from_relation(self._connection.sql(sql, params=params), self.metrics)
+                    entry = CachedQuery.from_relation(self._connection.sql(sql, params=params), self.metrics)
+                    entry.frame = self._order_bands(entry.frame, dimensions)
+                    if any(name in self._band_orders for name in dimensions):
+                        entry.frame = entry.frame.sort(dimensions, nulls_last=True)
+                    return entry
 
             return self._cached(key, compute).frame.select(columns)
 
@@ -1328,11 +1403,12 @@ class DuckDBEngine(PopulationStages):
             return {"sql": sql, "parameters": params, "plan": plan}
 
     @population_query
-    def rows(self, columns, *, filters=(), order_by=(), non_null=(), _sample=None):
+    def rows(self, columns, *, filters=(), order_by=(), non_null=(), group_by=(), _sample=None):
         """Project selected individual rows after stages; preserve duplicates/null y."""
         if any(f.scope is not None for f in filters):
             raise ValueError('Row queries do not support scoped predicates')
         columns = (columns,) if isinstance(columns, str) else tuple(columns)
+        columns += tuple(group for group in group_by if group not in columns)
         order_by = (order_by,) if isinstance(order_by, str) else tuple(order_by)
         non_null = (non_null,) if isinstance(non_null, str) else tuple(non_null)
         if not columns or len(set(columns)) != len(columns):
@@ -1342,7 +1418,7 @@ class DuckDBEngine(PopulationStages):
         key = ('rows', columns, repr(filters), order_by, non_null, _sample)
         def compute():
             sql, params = self._rows_sql(columns, filters, order_by, non_null, _sample)
-            return self._connection.sql(sql, params=params).pl()
+            return self._order_bands(self._connection.sql(sql, params=params).pl(), columns)
         return self._cached(key, compute)
 
     def _rows_sql(self, columns, filters, order_by, non_null, sample):
@@ -1357,7 +1433,15 @@ class DuckDBEngine(PopulationStages):
             sql += f' ORDER BY hash(?, {projection}), {projection} LIMIT ?'
             params.extend((seed, min(cap + 1, 2**63 - 1)))
         elif order_by:
-            sql += ' ORDER BY ' + ', '.join(map(quote, order_by))
+            terms = []
+            for name in order_by:
+                labels = self._band_orders.get(name)
+                if labels:
+                    literals = ', '.join("'" + label.replace("'", "''") + "'" for label in labels)
+                    terms.append(f'list_position([{literals}], {quote(name)})')
+                else:
+                    terms.append(quote(name))
+            sql += ' ORDER BY ' + ', '.join(terms)
         return sql, params
 
     @population_query
@@ -1369,55 +1453,196 @@ class DuckDBEngine(PopulationStages):
         key = ('roc',actual,predictions,weight,repr(filters))
         return self._cached(key,lambda: _binary_roc(self,actual,predictions,weight,filters))
 
+    def _validate_bin_source(self, column, spec, types):
+        validate_bin_axis(column, spec)
+        if column not in types:
+            raise ValueError(f'Unknown bin source column: {column}')
+        if not self._numeric_type(types[column]):
+            raise ValueError(f'Bin source must be numeric: {column}')
+
+    def _discover_edges(self, column, spec, source, population=None, *, dtype=None):
+        """Share small edge metadata across axes, prepared and local columns."""
+        if spec.mode == 'explicit':
+            return spec.edges
+        key = (column, replace(spec, column=None, labels=(), show_tails=True), population)
+        if key not in self._bin_metadata:
+            c = quote(column)
+            fractions = ([spec.lower_quantile + (spec.upper_quantile-spec.lower_quantile)*i/spec.n
+                          for i in range(spec.n + 1)] if spec.mode == 'quantile'
+                         else [spec.lower_quantile, spec.upper_quantile])
+            # BIGINT and UBIGINT can exceed DOUBLE's exact integer range.
+            # DuckDB's DECIMAL quantile supports fractional wide-int results.
+            quantile_source = f'CAST({c} AS DECIMAL(38,18))' if dtype in ('BIGINT', 'UBIGINT') else c
+            values, minimum, maximum = self._connection.sql(
+                f"SELECT quantile_cont({quantile_source}, ?), min({c}), max({c}) "
+                f"FROM ({source}) AS __de_edge_source WHERE isfinite({c})",
+                params=[fractions]).fetchall()[0]
+            if not values or any(v is None for v in values):
+                edges = ()
+            else:
+                # Quantile_cont preserves DECIMAL. Keep exact extrema on wide
+                # integers and the established float edges on ordinary integers.
+                wide_integer = isinstance(minimum, int) and max(abs(minimum), abs(maximum)) > 2**53
+                if wide_integer:
+                    values = [minimum if fraction == 0 or minimum == maximum else
+                              maximum if fraction == 1 else value
+                              for fraction, value in zip(fractions, values)]
+                elif isinstance(minimum, int):
+                    values = [float(value) for value in values]
+                if spec.mode == "quantile":
+                    edges = tuple(sorted(set(values)))
+                else:
+                    low, high = values
+                    if low == high:
+                        edges = (low,)
+                    elif isinstance(low, Decimal) or isinstance(high, Decimal) or (isinstance(low, int) and isinstance(high, int)):
+                        # Preserve exact interpolation using available native
+                        # decimal precision, including fractional edges on
+                        # scale-zero and wide integer sources.
+                        low, high = Decimal(low), Decimal(high)
+                        if dtype and dtype.startswith('DECIMAL'):
+                            precision, scale = map(int, dtype.removeprefix('DECIMAL(').removesuffix(')').split(','))
+                            integer_digits = precision - scale
+                        else:
+                            scale = 0
+                            integer_digits = max(19, len(str(max(abs(minimum), abs(maximum)))))
+                        # Keep sub-source-scale distinctions in logical edges,
+                        # even when DECIMAL(38,s) has no additional SQL scale.
+                        quantum = Decimal(1).scaleb(-max(scale + 6, 38 - integer_digits))
+                        with localcontext() as context:
+                            context.prec = 80
+                            interior = []
+                            for i in range(1, spec.n):
+                                value = low + (high-low)*i/spec.n
+                                if value.as_tuple().exponent < quantum.as_tuple().exponent:
+                                    value = value.quantize(quantum, rounding=ROUND_CEILING)
+                                interior.append(value)
+                            edges = tuple(dict.fromkeys((low, *interior, high)))
+                    else:
+                        edges = tuple(low + (high-low)*i/spec.n for i in range(spec.n+1))
+            self._bin_metadata[key] = edges
+            if len(self._bin_metadata) > self.cache_entries:
+                self._bin_metadata.popitem(last=False)
+        else:
+            self._bin_metadata.move_to_end(key)
+        return self._bin_metadata[key]
+
     def bin_edges(self, column, spec: BinSpec):
         with self._lock:
             self._refresh()
-        if column.lower() in self._post_names and not self._population_depth:
-            with self._lock, self._population(()):
-                return self.bin_edges(column,spec)
-        def compute():
-            c = self._column(column)
-            if spec.mode == "explicit":
-                return spec.edges
-            if spec.mode == "quantile":
-                fractions = [spec.lower_quantile + (spec.upper_quantile-spec.lower_quantile)*i/spec.n for i in range(spec.n + 1)]
-            else:
-                fractions = [spec.lower_quantile, spec.upper_quantile]
-            values = self._connection.sql(
-                f"SELECT quantile_cont({c}, ?) FROM {self._report_source if column.lower() in self._post_names else 'prepared'} WHERE isfinite({c})", params=[fractions]).fetchall()[0][0]
-            if not values or any(v is None for v in values):
-                return ()
-            if spec.mode == "quantile":
-                return tuple(sorted(set(float(v) for v in values)))
-            low, high = values
-            if low == high:
-                return (float(low),)
-            return tuple(low + (high-low)*i/spec.n for i in range(spec.n+1))
-        return self._cached(("bins", column, spec, self._population_key if column.lower() in self._post_names else None), compute)
+            post = column.lower() in self._post_names
+            if post and not self._population_depth:
+                with self._population(()):
+                    return self.bin_edges(column, spec)
+            self._validate_bin_source(column, spec, self._columns)
+            source = self._report_source if post else 'prepared'
+            return self._discover_edges(column, spec, f'SELECT * FROM {source}',
+                                        self._population_key if post else None, dtype=self._columns[column])
 
     def _bin_intervals(self, column, spec):
-        from math import isfinite
         edges = self.bin_edges(column, spec)
+        return self._intervals(self._columns[column], spec, edges)
+
+    def _intervals(self, dtype, spec, edges):
+        from math import isfinite
         intervals = []
         if not edges:
             return intervals
+        def edge_label(edge):
+            return str(edge) if isinstance(edge, Integral) and abs(edge) > 2**53 else f'{edge:g}'
         if spec.show_tails and isfinite(edges[0]):
-            intervals.append((float('-inf'), edges[0], f'Under {edges[0]:g}', False, False))
+            intervals.append((float('-inf'), edges[0], f'Under {edge_label(edges[0])}', False, False))
         if len(edges) == 1:
             intervals.append((edges[0], edges[0], str(edges[0]), True, True))
         for i, (lo, hi) in enumerate(zip(edges, edges[1:])):
             final = i == len(edges)-2
-            label = spec.labels[i] if spec.labels else self._bin_label(column, lo, hi, final)
+            label = spec.labels[i] if spec.labels else self._bin_label_for_type(dtype, lo, hi, final)
             intervals.append((lo, hi, label, True, final))
         if spec.show_tails and isfinite(edges[-1]):
-            intervals.append((edges[-1], float('inf'), f'Above {edges[-1]:g}', False, True))
+            intervals.append((edges[-1], float('inf'), f'Above {edge_label(edges[-1])}', False, True))
         if len({item[2] for item in intervals}) != len(intervals):
             raise ValueError('Bin and tail labels must be unique')
         return intervals
 
+    @staticmethod
+    def _numeric_literal(value):
+        """Serialize finite DuckDB numeric bounds without a float round-trip."""
+        if isinstance(value, Decimal):
+            return format(value, 'f')
+        if isinstance(value, Integral):
+            return str(int(value))
+        return f"'{float(value)!r}'::DOUBLE"
+
+    @staticmethod
+    def _comparison_bound(bound, comparison, dtype):
+        """Map a finer exact bound to the equivalent threshold on a discrete input."""
+        if not isinstance(bound, Decimal):
+            return bound
+        if dtype.startswith('DECIMAL'):
+            scale = int(dtype.removesuffix(')').split(',')[1])
+        elif 'INT' in dtype:
+            scale = 0
+        else:
+            return bound
+        if bound.as_tuple().exponent >= -scale:
+            return bound
+        rounding = ROUND_CEILING if comparison in ('>=', '<') else ROUND_FLOOR
+        with localcontext() as context:
+            context.prec = 80
+            threshold = bound.quantize(Decimal(1).scaleb(-scale), rounding=rounding)
+        return int(threshold) if 'INT' in dtype else threshold
+
+    @staticmethod
+    def _interval_condition(column, interval, dtype, *, literals=False):
+        lo, hi, _, left_closed, right_closed = interval
+        clauses, params = [], []
+        floating = dtype in ('FLOAT', 'DOUBLE')
+        for bound, operator, closed in ((lo, '>=', left_closed), (hi, '<=', right_closed)):
+            if isfinite(bound):
+                comparison = operator if closed else operator[0]
+                bound = DuckDBEngine._comparison_bound(bound, comparison, dtype)
+                value = DuckDBEngine._numeric_literal(bound) if literals else '?'
+                clauses.append(f'{column} {comparison} {value}')
+                if not literals:
+                    params.append(bound)
+        # Infinite endpoints impose no numeric comparison on DECIMAL or
+        # integer columns. Preserve the axis classifier's infinity/NaN rules
+        # for floating columns, using predicates on the floating input only.
+        if floating and not isfinite(lo) and not left_closed:
+            clauses.append(f'NOT (isinf({column}) AND {column} < 0)')
+        if floating and not isfinite(hi):
+            clauses.append(f'NOT isnan({column})' if right_closed
+                           else f'(isfinite({column}) OR {column} < 0)')
+        return ' AND '.join(clauses) or 'TRUE', params
+
+    def _band_expression(self, name, spec, sql, types, *, population=None, schema_only=False):
+        column = spec.column
+        self._validate_bin_source(column, spec, types)
+        if schema_only:
+            if spec.mode == 'explicit':
+                self._intervals(types[column], spec, spec.edges)
+            return 'NULL::VARCHAR'
+        edges = self._discover_edges(column, spec, sql, population, dtype=types[column])
+        intervals = self._intervals(types[column], spec, edges)
+        self._band_orders[name] = tuple(interval[2] for interval in intervals)
+        c = quote(column)
+        cases = []
+        for interval in intervals:
+            lo, hi, label, _, _ = interval
+            condition, _ = self._interval_condition(c, interval, types[column], literals=True)
+            literal = "'" + label.replace("'", "''") + "'"
+            cases.append(f'WHEN {condition} THEN {literal}')
+        if not cases:
+            return 'NULL::VARCHAR'
+        return f"CASE WHEN {c} IS NULL OR NOT isfinite({c}) THEN NULL " + ' '.join(cases) + " ELSE NULL END"
+
     def _bin_label(self, factor, low, high, final):
+        return self._bin_label_for_type(self._columns[factor], low, high, final)
+
+    @staticmethod
+    def _bin_label_for_type(dtype, low, high, final):
         from math import ceil, floor, isinf
-        integer = "INT" in self._columns[factor] and "INTERVAL" not in self._columns[factor]
+        integer = "INT" in dtype and "INTERVAL" not in dtype
         if isinf(low):
             return f"Under {ceil(high) if integer else f'{high:g}'}"
         if isinf(high):
@@ -1444,7 +1669,7 @@ class DuckDBEngine(PopulationStages):
             group_by = (group_by,) if isinstance(group_by, str) else tuple(group_by)
             if len(set(group_by)) != len(group_by):
                 raise ValueError("Duplicate grouping columns")
-            if factor in group_by or set(group_by).intersection(("category", "is_other", bar) + tuple(lines)):
+            if {g.lower() for g in group_by}.intersection(name.lower() for name in (factor, "category", "is_other", bar, *lines)):
                 raise ValueError("Grouping columns must differ from factor, metrics and output columns")
             key = ("one_way", group_by, factor, bar, tuple(lines), repr(filters), bins,
                    tuple(levels) if levels is not None else None, max_categories, show_other, category_weight, min_category_share, category_coverage, self._metric_registry_key())
@@ -1461,9 +1686,11 @@ class DuckDBEngine(PopulationStages):
                     intervals = self._bin_intervals(factor, bins)
                     cases = []
                     labels = []
-                    for lo, hi, label, left_closed, right_closed in intervals:
-                        cases.append(f"WHEN {c} {'>=' if left_closed else '>'} ? AND {c} {'<=' if right_closed else '<'} ? THEN ?")
-                        labels.extend((lo, hi, label))
+                    for interval in intervals:
+                        lo, hi, label, _, _ = interval
+                        condition, bounds = self._interval_condition(c, interval, self._columns[factor])
+                        cases.append(f"WHEN {condition} THEN ?")
+                        labels.extend((*bounds, label))
                     bucket = f"CASE WHEN {c} IS NULL THEN NULL " + ' '.join(cases) + " ELSE '__de_excluded' END" if cases else f"CASE WHEN {c} IS NULL THEN NULL ELSE '__de_excluded' END"
                     params = labels + params
                     ordered = [item[2] for item in intervals] + [None]
@@ -1501,7 +1728,11 @@ class DuckDBEngine(PopulationStages):
                             cumulative += value
                         ranking = selected
                     ordered = [r[0] for r in ranking[:max_categories]]
-                    ordered.sort(key=lambda value: (value is None, float(value) if value is not None and self._numeric_column(factor) else value))
+                    if factor in self._band_orders:
+                        ranks = {label: i for i, label in enumerate(self._band_orders[factor])}
+                        ordered.sort(key=lambda value: ranks.get(value, len(ranks)))
+                    else:
+                        ordered.sort(key=lambda value: (value is None, float(value) if value is not None and self._numeric_column(factor) else value))
                 string_levels = [str(v) for v in ordered if v is not None]
                 keep_null = None in ordered
                 membership = "__de_category IN (" + ",".join("?" for _ in string_levels) + ")" if string_levels else "FALSE"
@@ -1531,9 +1762,17 @@ class DuckDBEngine(PopulationStages):
                 # Sorting only arranges final plot rows; all aggregation stays in DuckDB.
                 rows = frame.to_dicts()
                 order = {str(v) if v is not None else None: i for i, v in enumerate(ordered)}
-                rows.sort(key=lambda r: (r['is_other'], order.get(r['category'], len(order))))
+                ranks = {g: {label: i for i, label in enumerate(self._band_orders[g])}
+                         for g in group_by if g in self._band_orders}
+                if ranks:
+                    rows.sort(key=lambda r: (r['is_other'], order.get(r['category'], len(order)),
+                                             tuple((r[g] is None, ranks[g].get(r[g], len(ranks[g])) if g in ranks else r[g])
+                                                   for g in group_by)))
+                else:
+                    rows.sort(key=lambda r: (r['is_other'], order.get(r['category'], len(order))))
                 import polars as pl
-                return pl.DataFrame(rows, schema=frame.schema) if rows else frame
+                ordered_frame = pl.DataFrame(rows, schema=frame.schema) if rows else frame
+                return self._order_bands(ordered_frame, group_by)
             return self._cached(key, compute)
 
     def _distribution_source(self, column, filters, group_by, outputs):
@@ -1544,7 +1783,7 @@ class DuckDBEngine(PopulationStages):
             raise ValueError("Distribution plots require a numeric source x column")
         if len(set(group_by)) != len(group_by):
             raise ValueError("Duplicate grouping columns")
-        if set(group_by).intersection(outputs):
+        if {g.lower() for g in group_by}.intersection(name.lower() for name in outputs):
             raise ValueError("Grouping columns must differ from distribution output columns")
         groups = [self._column(g) for g in group_by]
         c = self._column(column)
@@ -1562,19 +1801,26 @@ class DuckDBEngine(PopulationStages):
     def _histogram_edges(self, column, bins):
         """Finite, stable source edges; explicit intervals never acquire tails."""
         from math import isfinite
+        self._validate_bin_source(column, bins, self._columns)
         low, high = self._finite_bin_bounds(column)
         if low is None:
             return ()
-        low, high = float(low), float(high)
+        exact = isinstance(low, Decimal) or (isinstance(low, int) and max(abs(low), abs(high)) > 2**53)
+        if not exact:
+            low, high = float(low), float(high)
         if low == high and bins.mode != 'explicit':
-            edges = (low - .5, high + .5)
+            if exact:
+                point = Decimal(low)
+                edges = (point - Decimal('.5'), point + Decimal('.5'))
+            else:
+                edges = (low - .5, high + .5)
             if not all(isfinite(e) for e in edges) or edges[0] >= edges[1]:
                 raise ValueError("Constant value cannot be represented by a finite width-1 histogram bin")
             return edges
         edges = self.bin_edges(column, bins)
         if bins.show_tails and edges:
             edges = tuple(sorted(set((min(low, edges[0]), *edges, max(high, edges[-1])))))
-        return tuple(sorted(set(low if edge == float('-inf') else high if edge == float('inf') else float(edge)
+        return tuple(sorted(set(low if edge == float('-inf') else high if edge == float('inf') else edge if exact else float(edge)
                                 for edge in edges)))
 
     @population_query
@@ -1590,25 +1836,35 @@ class DuckDBEngine(PopulationStages):
             from math import isfinite
             groups = [quote(g) for g in group_by]
             observed_low, observed_high = self._finite_bin_bounds(column)
-            definitions = []
-            for lo, hi, label, lc, rc in self._bin_intervals(column, bins):
+            definitions, cases, comparison_params = [], [], []
+            for interval in self._bin_intervals(column, bins):
+                lo, hi, _, lc, rc = interval
                 if observed_low is None or (lo == float('-inf') and observed_low >= hi) or (hi == float('inf') and observed_high <= lo):
                     continue
                 left = edges[0] if edges and lo == float('-inf') else lo
                 right = edges[-1] if edges and hi == float('inf') else hi
                 if lo == hi:
-                    left, right = lo-.5, hi+.5
+                    if isinstance(lo, Decimal) or (isinstance(lo, int) and abs(lo) > 2**53):
+                        left, right = Decimal(lo)-Decimal('.5'), Decimal(hi)+Decimal('.5')
+                    else:
+                        left, right = float(lo)-.5, float(hi)+.5
                 if not edges or right <= left:
                     continue
-                if not isfinite(right-left):
+                if not isfinite(float(right) - float(left)):
                     raise ValueError('Histogram bin widths must be positive and finite at float precision')
-                definitions.append((len(definitions), left, right, lo, hi, lc, rc))
+                index = len(definitions)
+                definitions.append((index, left, right))
+                condition, bounds = self._interval_condition('r.__de_value', interval, self._columns[column])
+                cases.append(f'WHEN {condition} THEN {index}')
+                comparison_params.extend(bounds)
             if definitions:
-                bin_sql = 'SELECT * FROM (VALUES ' + ', '.join('(?, ?, ?, ?, ?, ?, ?)' for _ in definitions) + ') AS b(bin_index, bin_left, bin_right, low, high, left_closed, right_closed)'
+                bin_sql = 'SELECT * FROM (VALUES ' + ', '.join('(?, ?, ?)' for _ in definitions) + ') AS b(bin_index, bin_left, bin_right)'
                 for definition in definitions:
                     params.extend(definition)
             else:
-                bin_sql = 'SELECT NULL::BIGINT AS bin_index, NULL::DOUBLE AS bin_left, NULL::DOUBLE AS bin_right, NULL::DOUBLE AS low, NULL::DOUBLE AS high, TRUE AS left_closed, TRUE AS right_closed WHERE FALSE'
+                bin_sql = 'SELECT NULL::BIGINT AS bin_index, NULL::DOUBLE AS bin_left, NULL::DOUBLE AS bin_right WHERE FALSE'
+            classifier = 'CASE ' + ' '.join(cases) + ' ELSE NULL END' if cases else 'NULL::BIGINT'
+            params.extend(comparison_params)
             populations = ('SELECT DISTINCT ' + ', '.join(groups) + ' FROM binned' if groups
                            else 'SELECT 1 AS __de_population FROM binned LIMIT 1')
             dimensions = ', '.join(groups + ['bin_index'])
@@ -1618,14 +1874,16 @@ class DuckDBEngine(PopulationStages):
                                ['b.bin_index', 'b.bin_left', 'b.bin_right', 'coalesce(c.count, 0)::BIGINT AS count'])
             order = ', '.join([f'g.{g} ASC NULLS LAST' for g in groups] + ['b.bin_index'])
             sql = f'''WITH source_rows AS ({source}), bins AS ({bin_sql}),
-                binned AS (SELECT r.*, b.bin_index FROM source_rows r JOIN bins b
-                    ON (r.__de_value > b.low OR (b.left_closed AND r.__de_value = b.low)) AND
-                       (r.__de_value < b.high OR (b.right_closed AND r.__de_value = b.high))),
+                classified AS (SELECT r.*, {classifier} AS bin_index FROM source_rows r),
+                binned AS (SELECT * FROM classified WHERE bin_index IS NOT NULL),
                 populations AS ({populations}),
                 counts AS (SELECT {dimensions}, count(*) AS count FROM binned GROUP BY {dimensions})
                 SELECT {output} FROM populations g CROSS JOIN bins b
                 LEFT JOIN counts c ON {joins} ORDER BY {order}'''
-            return self._connection.sql(sql, params=params).pl()
+            frame = self._order_bands(self._connection.sql(sql, params=params).pl(), group_by)
+            if any(group in self._band_orders for group in group_by):
+                frame = frame.sort((*group_by, 'bin_index'), nulls_last=True)
+            return frame
         return self._cached(key, compute)
 
     @population_query
@@ -1655,7 +1913,10 @@ class DuckDBEngine(PopulationStages):
                     max(r.__de_value) FILTER (WHERE {within}) AS upper_fence
                 FROM summaries s JOIN source_rows r ON {join}
                 GROUP BY {', '.join(fields)} {order}'''
-            return self._connection.sql(sql, params=params).pl()
+            frame = self._order_bands(self._connection.sql(sql, params=params).pl(), group_by)
+            if any(group in self._band_orders for group in group_by):
+                frame = frame.sort(group_by, nulls_last=True)
+            return frame
         return self._cached(key, compute)
 
     def _factor_mapping(self, column, *, bins, levels, rank_by, filters, max_categories):
@@ -1667,10 +1928,12 @@ class DuckDBEngine(PopulationStages):
                 raise ValueError('Numeric factor bins require a numeric column')
             intervals = self._bin_intervals(column, bins)
             labels = []
-            for index, (lo, hi, label, lc, rc) in enumerate(intervals):
+            for index, interval in enumerate(intervals):
+                lo, hi, label, _, _ = interval
                 labels.append((label, False))
-                cases.append(f"WHEN {c} {'>=' if lc else '>'} ? AND {c} {'<=' if rc else '<'} ? THEN {index}")
-                params.extend((lo, hi))
+                condition, bounds = self._interval_condition(c, interval, self._columns[column])
+                cases.append(f"WHEN {condition} THEN {index}")
+                params.extend(bounds)
             labels.append((None, False))
             expression = f'CASE WHEN {c} IS NULL THEN {len(labels)-1} ' + ' '.join(cases) + ' ELSE -1 END'
             return expression, params, labels, -1
@@ -1750,20 +2013,24 @@ class DuckDBEngine(PopulationStages):
                 return frame
             return self._cached(key, compute)
 
-    @population_query
+    @independent_query
     def scenario_table(self, scenario_column, base, metrics, *, group_by=(), filters=()):
         """Align scenario aggregates to a base with null-safe dimension matching."""
         metrics = (metrics,) if isinstance(metrics, str) else tuple(metrics)
-        group_by = (group_by,) if isinstance(group_by, str) else tuple(group_by)
+        group_by = normalize_groups(group_by)
+        logical_groups = group_by
+        group_by = group_names(group_by)
         filters = tuple(filters)
         if scenario_column in group_by or len(set(group_by)) != len(group_by):
             raise ValueError('Scenario column and grouping dimensions must be distinct')
         if set(group_by).intersection(('scenario', 'metric', 'scenario_value', 'base_value', 'absolute_difference', 'relative_difference')):
             raise ValueError('Scenario grouping columns conflict with output columns')
         with self._lock:
-            key = ('scenario_table', scenario_column, repr(base), metrics, group_by, repr(filters), self._metric_registry_key())
+            self._refresh()
+            spec = self._canonical_query(QuerySpec(metrics, group_by=logical_groups + (scenario_column,), filters=filters))
+            key = ('scenario_table', scenario_column, repr(base), repr(spec), self._metric_registry_key())
             def compute():
-                frame = self.query(QuerySpec(metrics, group_by=group_by + (scenario_column,), filters=filters))
+                frame = self.query(spec)
                 self._connection.from_arrow(frame.to_arrow()).create_view('__de_scenarios', replace=True)
                 scenario = quote(scenario_column)
                 dims = [quote(c) for c in group_by]
@@ -1781,7 +2048,14 @@ class DuckDBEngine(PopulationStages):
                     WHERE s.{scenario} IS DISTINCT FROM ?
                     ORDER BY {', '.join([f's.{c} ASC NULLS LAST' for c in dims] + [f's.{scenario} ASC NULLS LAST', 'v.metric'])}'''
                 try:
-                    return self._connection.sql(sql, params=[base, *metrics, base]).pl()
+                    result = self._connection.sql(sql, params=[base, *metrics, base]).pl()
+                    projections = {g: g for g in group_by}
+                    projections['scenario'] = scenario_column
+                    result = self._order_bands(result, projections, source=frame)
+                    import polars as pl
+                    if any(isinstance(result.schema[g], pl.Enum) for g in projections):
+                        result = result.sort((*group_by, 'scenario', 'metric'), nulls_last=True)
+                    return result
                 finally:
                     self._connection.execute('DROP VIEW IF EXISTS __de_scenarios')
             return self._cached(key, compute)

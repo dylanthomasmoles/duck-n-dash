@@ -115,7 +115,20 @@ reference averages the defined period ratios. `"period"` (or
 derived metrics across the reporting period. A period conversion
 reference divides total sales by total quotes. A metric-to-mode mapping
 can mix the modes in one plot. Reference traces share the series legend
-toggle. Annotations support top or bottom placement and vertical text.
+toggle. Event annotations support four label positions. `"top"` is the default. Use
+`"bottom"` with `vertical=True` for a longer label outside the plot, or choose
+`"inside top"` or `"inside bottom"` to place the label over the data. All four
+positions support vertical text. Long labels wrap or shorten to fit their
+available space. If the budget is too small for a line, a compact ellipsis
+appears inside the chart at the marker. Hover over it or any shortened label
+to read the full text.
+
+```python
+dnd.DateAnnotation("2026-04-01", "Pricing launch", position="top")
+dnd.DateAnnotation("2026-04-02", "Follow-up and rollout notes", position="bottom", vertical=True)
+dnd.DateAnnotation("2026-04-03", "Model live", position="inside top")
+dnd.DateAnnotation("2026-04-04", "Monitoring starts", position="inside bottom")
+```
 
 The rule follows the declaration. The starter declares `planned_nipq`
 as a `DerivedMetric` over planned income and quotes, so `"period"` gives
@@ -240,6 +253,56 @@ Set `bar_label_orientation="horizontal"` or `"vertical"` on a plot with
 `bar_labels` to use one angle for all its value labels. The default
 `"auto"` lets Plotly choose. The same minimum readable size applies in
 each mode.
+
+## Group by numeric bands
+
+Declare a reusable band when several displays or a dashboard filter need it.
+
+```python
+age = dnd.BinSpec(column="age", n=10)
+dataset = dnd.Dataset("quotes.parquet", columns=(
+    dnd.Column("age_band", age),
+    dnd.Column("premium_band", dnd.BinSpec(
+        "explicit", column="premium", edges=(0, 100, 250, 500),
+        labels=("Under 100", "100–249", "250–500"), show_tails=False,
+    )),
+))
+trend = dnd.TimeSeriesPlot("Quotes by age", x="quote_date", y="quotes", group_by="age_band")
+age_filter = dnd.Filter("age_band", widget="multiselect")
+```
+
+For a band used by a single analysis, put the same column-bound spec in
+`group_by`. Mix ordinary column names and specs in any order.
+
+```python
+bars = dnd.BarPlot("Channel by region and age", x="channel", y="quotes",
+                   group_by=["region", age])
+view = dnd.DataView("Age-band trend", dnd.QuerySpec(
+    ("quotes", "sales", "conversion"), x="quote_date", grain="daily",
+    group_by=("region", age),
+))
+trend = dnd.TimeSeriesPlot.from_view("Conversion", view, y="conversion")
+```
+
+The inline output is named `age_band`. Use that name in group selectors,
+table columns, hover fields and nested bootstrap displays. Declare a named
+column to make the band available to dashboard filters. Declare two named
+columns with distinct names when you need two age bandings in a single
+grouping.
+
+Automatic edges on upfront sources stay fixed until the source or column
+definition changes or data is refreshed. Bands on post-filter calculations
+use the primary chart's shared reporting population. Reference periods keep
+those band assignments, including assignments based on a post-filter rank.
+Each reference aggregates its own segment of that population.
+
+Use integer or `Decimal` edges when exact numeric comparisons matter.
+Null and non-finite observations
+receive a null band. With `show_tails=False`, observations outside the edges
+also receive a null band and still contribute to metrics. Explicit axis
+`bins=` settings retain their axis-specific behavior. See the
+[binned grouping contract](dashboard-engine.md#binned-grouping-columns)
+and [interval ordering rules](category-ordering.md#numeric-bands-as-grouping-columns).
 
 ## Share aggregated data across displays
 

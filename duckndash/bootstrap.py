@@ -1,4 +1,5 @@
 """Exact, grouped Bayesian bootstrap over additive sampling-unit contributions."""
+from .models import GroupBy, normalize_groups, group_names
 from copy import deepcopy
 from dataclasses import dataclass, replace
 from math import isfinite
@@ -21,7 +22,7 @@ def _names(value):
 @dataclass(frozen=True)
 class BootstrapSpec:
     metrics: tuple[str, ...] | str
-    group_by: tuple[str, ...] | str = ()
+    group_by: GroupBy = ()
     unit: tuple[str, ...] | str | None = None
     draws: int = 5_000
     seed: int = 42
@@ -30,14 +31,14 @@ class BootstrapSpec:
 
     def __post_init__(self):
         object.__setattr__(self, 'metrics', _names(self.metrics))
-        object.__setattr__(self, 'group_by', _names(self.group_by))
+        object.__setattr__(self, 'group_by', normalize_groups(self.group_by))
         if self.unit is not None:
             object.__setattr__(self, 'unit', _names(self.unit))
             if not self.unit:
                 raise ValueError('unit must contain at least one column')
-        if not self.metrics or set(self.metrics).intersection(self.group_by):
+        if not self.metrics or {name.lower() for name in self.metrics}.intersection(name.lower() for name in group_names(self.group_by)):
             raise ValueError('Request metrics distinct from grouping columns')
-        if 'draw' in self.metrics + self.group_by or any(n.startswith('__de_') for n in self.metrics + self.group_by):
+        if any(n.lower() == 'draw' or n.lower().startswith('__de_') for n in self.metrics + group_names(self.group_by)):
             raise ValueError('Bootstrap output names conflict with reserved columns')
         if isinstance(self.draws, bool) or not isinstance(self.draws, int) or self.draws < 1:
             raise ValueError('draws must be a positive integer')
@@ -380,6 +381,11 @@ def bootstrap(engine, spec, filters):
                            batch_size=batch_size,
                            estimated_batch_bytes=batch_size*bytes_per_draw,
                            invalid_draws={m: draws[m].null_count() for m in spec.metrics})
+        draws = engine._order_bands(draws, spec.group_by)
+        observed = engine._order_bands(observed, spec.group_by)
+        if any(group in engine._band_orders for group in spec.group_by):
+            draws = draws.sort('draw', *spec.group_by, nulls_last=True)
+            observed = observed.sort(spec.group_by, nulls_last=True)
         return BootstrapResult(draws, observed, diagnostics, spec.metrics, spec.group_by)
 
     return engine._cached(key, compute)

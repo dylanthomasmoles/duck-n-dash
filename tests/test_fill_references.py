@@ -177,7 +177,7 @@ class FillReferenceTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,'average_frame'):plot.figure_from_data(f,e.metrics)
             fig=plot.figure(e)
             for ref in (t for t in fig.data if t.meta['role']=='reference'):
-                self.assertEqual(ref.textposition,'top right')
+                self.assertEqual(ref.line.dash, 'solid')
                 peer=next(t for t in fig.data if t.legendgroup==ref.legendgroup and t.meta['role']=='metric')
                 self.assertEqual(ref.line.color,peer.line.color);self.assertFalse(ref.showlegend)
                 self.assertIn(ref.hovertemplate.split('<br>')[0], ('Mean daily q', 'Total sales ÷ total q'))

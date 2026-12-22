@@ -1359,6 +1359,76 @@ Dashboard routes global metric-scoped selections only to displays supporting
 metric scopes. Row/distribution displays see shared selections; explicitly passing
 scoped predicates to their public data methods still raises an error.
 
+## Binned grouping columns
+
+`Column(name, expression)` accepts a SQL expression or a column-bound
+`BinSpec`. Column definitions follow their declared order. Band sources
+must be numeric and must already exist at the current preparation stage.
+
+`BinSpec(column=None)` adds a keyword-only source name. The existing
+positional bin mode and axis-specific `bins=` API are supported. If a bound
+spec is supplied to an existing axis-binning argument, its column must match
+that axis.
+
+All display and analytical-engine `group_by` inputs accept a name, a bound
+spec, or an iterable of either. This includes QuerySpec, time-series and XY,
+one-way and bars, histograms and boxes, scatter and ordered lines, bootstrap
+and scenarios. Direct `engine.rows(columns, group_by=...)` includes the
+grouping columns in the row projection. A view-backed bar may use an inline
+band's output name as its category axis.
+
+Inline bands use the source name plus `_band` as their result column name.
+A matching prepared named band is reused. Independent requests may use
+different inline definitions with the same generated name. A request with
+conflicting names (including case-insensitive overlaps) fails validation.
+Use distinct named columns for multiple bandings of one source in one request.
+Inline columns are local to analytical requests.
+
+DuckDB classifies rows to nullable VARCHAR labels using the same interval
+comparisons and edge metadata for named and inline bands. The Polars result
+uses ordered string Enum columns for band fields to carry interval order
+through tables, projections and standalone chart rendering. Ordering metadata
+follows the projected source field, including aliases such as the scenario
+column. One-way `category` remains a string with a separate `is_other`
+identity. Unrelated result fields with the same name as a band keep their
+own types. An equivalent SQL
+CASE column uses ordinary String values, so cast Enum to String when comparing
+physical data types with a manual CASE. Named band options use interval order
+and ordinary predicates use raw string labels. Null bands retain their own
+group identity, even if a custom interval label is "Missing".
+
+Equal-width and quantile edges on upfront sources are discovered once for a
+cached definition and dataset version. Explicit grouping edges require no
+discovery scan. Source changes and Refresh invalidate the edge and query
+caches. Bins on a post-filter numeric source use that stage's shared filtered
+population, including reporting restrictions where applicable. Post-filter
+bands cannot be filters or rolling axes, inputs or groups. An upfront source
+retains source-stable edges when banded in a later stage.
+
+For time series grouped by post-filter bands, segmented references share
+the primary reporting population, including shared predicates and explicit
+QuerySpec bounds. Post-filter window expressions and band assignments are
+evaluated against that population. Segment boundaries restrict the rows
+or the cached daily values used for references. The original reporting
+population is part of reference cache identity. Period ratios retain their
+segment-specific numerator and denominator.
+
+Explicit integer and Decimal bounds use native comparisons. Open-ended
+bands compare against their finite endpoints. Automatic Decimal quantiles
+retain DuckDB's numeric types, and wide BIGINT and UBIGINT quantiles use
+Decimal interpolation. Finer exact bounds are compared at equivalent
+thresholds on discrete numeric sources. Floating-point bounds retain their
+floating behavior. Plotly axes still display numeric coordinates at browser
+floating-point precision.
+
+For compatible aggregate requests, the shared planner and cache keys include
+the complete local bin definition. Compatible requests can share a single
+aggregate and derive further metrics from cached inputs. Reporting and rolling
+history use the same upfront bands. A local projection is removed when an
+operation completes or fails.
+
+See the [authoring examples](authoring.md#group-by-numeric-bands).
+
 ## Public display extensions and individual rows
 
 Custom displays declare requests with `data_requests()` and transform resolved

@@ -3,7 +3,7 @@ from dataclasses import dataclass, field, replace
 from .base import BaseDisplay
 import re
 
-from .models import DataView, Predicate, QuerySpec
+from .models import GroupBy, DataView, Predicate, QuerySpec
 from .plots.base import _group_columns, _metric_names
 from .bootstrap import BootstrapSpec
 from .views import DisplayData, NestedPopulation, aggregate, check_view_binding, operation
@@ -151,7 +151,7 @@ class ScenarioTable(BaseDisplay):
     scenario_column: str
     base: object
     metrics: tuple[str, ...] | str
-    group_by: tuple[str, ...] | str = ()
+    group_by: GroupBy = ()
     filters: tuple[Predicate, ...] = ()
     title: str | None = None
 

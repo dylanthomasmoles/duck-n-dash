@@ -1,5 +1,7 @@
 """Plot extension contract and shared frame/layout helpers."""
 from ..base import BaseDisplay
+from ..models import normalize_groups, group_names
+import polars as pl
 from ..theme import template
 from ..views import ViewResults
 
@@ -51,11 +53,14 @@ def _layout(figure, title):
 
 
 def _group_columns(value):
+    return normalize_groups(value)
+
+
+def _column_names(value):
     columns = (value,) if isinstance(value, str) else tuple(value)
     if len(set(columns)) != len(columns) or any(not isinstance(c, str) or not c for c in columns):
-        raise ValueError("Expected unique grouping column names")
+        raise ValueError("Expected unique column names")
     return columns
-
 
 
 def _group_label(group, columns, fallback):
@@ -65,11 +70,26 @@ def _group_label(group, columns, fallback):
 
 
 def _grouped_frames(frame, columns):
-    return frame.partition_by(list(columns), as_dict=True) if columns else ({(): frame} if frame.height else {})
+    names = group_names(columns)
+    if not names:
+        return {(): frame} if frame.height else {}
+    parts = frame.partition_by(list(names), as_dict=True)
+    if any(isinstance(frame.schema[name], pl.Enum) for name in names):
+        return {group: parts[group] for group in _ordered_groups(parts, columns=names)}
+    return parts
 
 
-
-def _ordered_groups(*group_maps):
+def _ordered_groups(*group_maps, columns=()):
     groups = set().union(*(mapping.keys() for mapping in group_maps))
-    return sorted(groups, key=lambda group: tuple((value is None, value) for value in group))
-
+    ranks = {}
+    for mapping in group_maps:
+        if mapping:
+            frame = next(iter(mapping.values()))
+            for i, name in enumerate(group_names(columns)):
+                dtype = frame.schema[name]
+                if isinstance(dtype, pl.Enum):
+                    ranks[i] = dict(zip(dtype.categories.to_list(), range(len(dtype.categories))))
+    def key(group):
+        return tuple((value is None, ranks[index].get(value, len(ranks[index])) if index in ranks else value)
+                     for index, value in enumerate(group))
+    return sorted(groups, key=key)
