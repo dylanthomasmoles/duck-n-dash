@@ -5,7 +5,7 @@ from typing import Callable
 
 from duckdb import OutOfMemoryException
 
-from .models import BinSpec, DataView, QuerySpec, reference_modes
+from .models import BinSpec, DataView, QuerySpec, reference_modes, time_bound_ns
 
 
 @dataclass(frozen=True)
@@ -60,6 +60,11 @@ def display_filters(display, filters):
     return filters if getattr(display, 'supports_scopes', True) else tuple(p for p in filters if p.scope is None)
 
 
+def _reference_intervals(boundaries):
+    if boundaries is not None:
+        return tuple((time_bound_ns(at), label) for at, label in boundaries)
+
+
 class ViewResults:
     def __init__(self, engine, failures=None):
         self.engine = engine
@@ -93,11 +98,13 @@ class ViewResults:
         self._plan(declarations)
         for requests, applied in declarations:
             for request in requests.values():
-                if not isinstance(request, Operation) or request.method != 'time_series_averages':
+                if not isinstance(request, Operation) or request.method not in (
+                        'time_series_averages', 'time_series_reference_periods'):
                     continue
                 spec = self.effective(request.args[0], applied)
                 for name, mode in self._reference_modes(spec, request.options.get('modes', 'period')).items():
-                    key = (repr(replace(spec, metrics=())), mode)
+                    key = (repr(replace(spec, metrics=())), mode,
+                           _reference_intervals(request.options.get('boundaries')))
                     self.reference_plans.setdefault(key, {})[name] = None
 
     def _plan(self, declarations):
@@ -170,33 +177,62 @@ class ViewResults:
             self._reference_mode_cache[key] = reference_modes(modes, spec.metrics, self.metrics)
         return self._reference_mode_cache[key]
 
-    def _references(self, spec, selected):
-        frames = []
+    def _reference_batch(self, spec, names, mode, boundaries):
+        intervals = _reference_intervals(boundaries)
+        plan = self.reference_plans.get((repr(replace(spec, metrics=())), mode, intervals), {})
+        combined = tuple(dict.fromkeys((*plan, *names)))
+
+        def resolve(request, key):
+            if key not in self.frames:
+                if boundaries is None:
+                    self.frames[key] = self.engine.time_series_averages(request, modes=mode)
+                else:
+                    self.frames[key] = self.engine.time_series_reference_periods(
+                        request, modes=mode, boundaries=boundaries)
+            return self.frames[key]
+
+        request = replace(spec, metrics=combined)
+        key = ('references', repr(request), mode, intervals)
+        failure = (key, repr(self.metrics), getattr(self.engine, '_version', None))
+        if set(combined) == set(names):
+            return resolve(request, key)
+        if failure in self.failures:
+            self.failures.move_to_end(failure)
+        else:
+            try:
+                return resolve(request, key)
+            except OutOfMemoryException:
+                self._remember_failure(failure)
+        request = replace(spec, metrics=names)
+        return resolve(request, ('references', repr(request), mode, intervals))
+
+    def _references(self, spec, selected, boundaries=None):
+        # Date and midnight datetime requests share work but keep their authored endpoints.
+        endpoints = {time_bound_ns(at): at for at, _ in boundaries or ()}
+
+        def endpoint(value):
+            return endpoints[time_bound_ns(value)] if value is not None else None
+
+        frames = {}
         for mode in ('mean', 'period'):
             names = tuple(name for name in selected if selected[name] == mode)
             if not names:
                 continue
-            plan = self.reference_plans.get((repr(replace(spec, metrics=())), mode), {})
-            combined = tuple(dict.fromkeys((*plan, *names)))
-            request = replace(spec, metrics=combined)
-            key = ('references', repr(request), mode)
-            optional = set(combined) != set(names)
-            failure = (key, repr(self.metrics), getattr(self.engine, '_version', None))
-            if key not in self.frames and failure not in self.failures:
-                try:
-                    self.frames[key] = self.engine.time_series_averages(request, modes=mode)
-                except OutOfMemoryException:
-                    if not optional:
-                        raise
-                    self._remember_failure(failure)
-            if key not in self.frames:
-                self.failures.move_to_end(failure)
-                request = replace(spec, metrics=names)
-                key = ('references', repr(request), mode)
-                if key not in self.frames:
-                    self.frames[key] = self.engine.time_series_averages(request, modes=mode)
-            frames.append(self.frames[key].select(*spec.group_by, *names))
-        return self.engine._merge_references(replace(spec, metrics=tuple(selected)), frames)
+            result = self._reference_batch(spec, names, mode, boundaries)
+            if boundaries is None:
+                result = ((None, None, None, result),)
+            for start, stop, label, frame in result:
+                interval = (endpoint(start), endpoint(stop), label)
+                frames.setdefault(interval, []).append(frame.select(*spec.group_by, *names))
+        projection = replace(spec, metrics=tuple(selected))
+        if boundaries is None:
+            return self.engine._merge_references(projection, frames[None, None, None])
+        # A primary can be evicted between modes. In that case only the
+        # resident pass knew which empty intervals to omit.
+        if len(set(selected.values())) == 1:
+            return tuple((*interval, parts[0]) for interval, parts in frames.items())
+        return tuple((*interval, self.engine._merge_references(projection, parts))
+                     for interval, parts in frames.items() if len(parts) == 2)
 
     def _execute(self, request, filters):
         options = request.options.copy()
@@ -207,8 +243,8 @@ class ViewResults:
             options['filters'] = tuple(filters) + tuple(options.get('filters', ()))
         if request.method in ('time_series_averages', 'time_series_reference_periods'):
             modes = self._reference_modes(args[0], options.get('modes', 'period'))
-            if request.method == 'time_series_averages' and modes:
-                return self._references(args[0], modes)
+            if modes:
+                return self._references(args[0], modes, options.get('boundaries'))
             options['modes'] = modes
         key = (request.method, repr(args), repr(sorted(options.items())))
         if key not in self.frames:

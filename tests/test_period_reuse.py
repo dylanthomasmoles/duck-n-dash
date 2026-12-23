@@ -3,6 +3,7 @@ from dataclasses import replace
 from datetime import date, datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
+import json
 import unittest
 from unittest.mock import patch
 
@@ -11,6 +12,7 @@ import polars as pl
 from polars.testing import assert_frame_equal
 
 import duckndash as d
+from duckndash.reports import snapshot
 from duckndash.views import ViewResults
 from test_cached_metrics import facts, DAILY
 from test_observed_periods import scans
@@ -123,6 +125,67 @@ class PeriodReuseTests(unittest.TestCase):
         pl.DataFrame({'day': pl.Series([boundary-1, boundary], dtype=pl.Datetime('ns')),
                       'cohort': ['A', 'A'], 'sold': [0.3, 0.7], 'quoted': [1, 2]}).write_parquet(self.path)
         self.check(replace(DAILY, metrics=('ratio',)), SPLITS[:1])
+
+    def test_six_charts_shared_primary_apply_return_toggle_and_export(self):
+        names = ('quotes', 'sales', 'volume', 'ratio', 'cost', 'integer')
+        self.frame.with_columns(pl.col('cohort').fill_null('C')).write_parquet(self.path)
+        view = d.DataView('Explicit', replace(DAILY, metrics=('ratio',)))
+        plots = [d.TimeSeriesPlot.from_view(n, view, y=n, average_lines=True, reference_periods=dict(SPLITS))
+                 if n == 'ratio' else d.TimeSeriesPlot(n, 'day', n, group_by='cohort', average_lines=True,
+                                                       reference_periods=dict(SPLITS)) for n in names]
+        with d.DuckDBEngine(self.dataset, METRICS) as engine:
+            for filters, count in (((), 1), ((d.Predicate('cohort', 'eq', 'A'),), 1), ((), 0)):
+                resolver = ViewResults(engine)
+                resolver.plan(plots, filters)
+                seen = []
+                with scans(seen), patch.object(engine, '_source_totals', side_effect=AssertionError):
+                    prepared = [resolver.prepare(plot, filters) for plot in plots]
+                    self.assertEqual(sum(n for n, _ in seen), count)
+                    seen.clear()
+                    report = snapshot('Daily', plots, names, engine, filters, view_results=resolver)
+                    self.assertFalse(seen)
+                for plot, result, section in zip(plots, prepared, report.sections, strict=True):
+                    self.assertEqual(json.loads(plot.figure_from_results(*result).to_json())['data'],
+                                     json.loads(section.content)['data'])
+
+        with d.DuckDBEngine(self.dataset, METRICS) as engine:
+            spec = replace(DAILY, metrics=names[3:])
+            self.assertEqual(engine.query(spec).columns, ['day', 'cohort', *names[3:]])
+            resolver = ViewResults(engine)
+            resolver.plan(plots[3:], ())
+            seen = []
+            with scans(seen):
+                for plot in plots[3:]:
+                    resolver.prepare(plot)
+            self.assertEqual(seen, [(0, 1)])
+
+    def test_segment_labels_do_not_leak_between_plans_and_single_oom_propagates(self):
+        plots = [d.TimeSeriesPlot(n, 'day', n, average_lines=True,
+                                  reference_periods={SPLITS[0][0]: n}) for n in ('a', 'b')]
+        with d.DuckDBEngine(self.dataset, METRICS) as engine:
+            resolver = ViewResults(engine)
+            resolver.plan(plots, ())
+            for plot in plots:
+                result = resolver.prepare(plot)[1]['reference_segments']
+                self.assertEqual([part[2] for part in result], [None, plot.name])
+            with patch.object(engine, 'time_series_reference_periods',
+                              side_effect=duckdb.OutOfMemoryException('individual')):
+                with self.assertRaisesRegex(duckdb.OutOfMemoryException, 'individual'):
+                    ViewResults(engine).prepare(plots[0])
+
+    def test_equivalent_midnight_boundaries_share_work_and_keep_authored_types(self):
+        starts = (date(2026, 1, 4), datetime(2026, 1, 4))
+        plots = [d.TimeSeriesPlot(n, 'day', n, average_lines=True, reference_periods={start: 'Launch'})
+                 for n, start in zip(('a', 'b'), starts)]
+        with d.DuckDBEngine(self.dataset, METRICS) as engine:
+            resolver = ViewResults(engine)
+            resolver.plan(plots, ())
+            with patch.object(engine, 'time_series_reference_periods',
+                              wraps=engine.time_series_reference_periods) as batch:
+                for plot, start in zip(plots, starts):
+                    segments = resolver.prepare(plot)[1]['reference_segments']
+                    self.assertEqual([part[:3] for part in segments], [(None, start, None), (start, None, 'Launch')])
+                batch.assert_called_once()
 
     def test_unsupported_segment_batch_and_oom_retry(self):
         plots = [d.TimeSeriesPlot(n, 'day', n, group_by='cohort', average_lines=True,
