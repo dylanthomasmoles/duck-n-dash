@@ -136,25 +136,34 @@ dnd.DateAnnotation("2026-04-03", "Model live", position="inside top")
 dnd.DateAnnotation("2026-04-04", "Monitoring starts", position="inside bottom")
 ```
 
-Use annotation objects to set an individual label’s `max_width` in pixels.
-The dictionary shorthand uses the defaults.
+Use `max_width` on an annotation object to limit the length of each line
+**before rotation**, in pixels including padding. With `vertical=True`, a
+larger value allows a longer vertical line. For example, the first label
+below fits on one vertical line when the plot has enough height.
 
 ```python
 annotations = (
     dnd.DateAnnotation("2026-04-01", "New pricing model introduced",
-                       position="inside bottom", max_width=220),
+                       position="inside bottom", vertical=True, max_width=220),
     dnd.DatetimeAnnotation("2026-04-15T12:00:00", "Partner rollout",
                            position="top", max_width=160),
 )
 plot = dnd.TimeSeriesPlot("Daily sales", x="date", y="sales", annotations=annotations)
 ```
 
-Omit `max_width` or pass `None` for 72 px inside the grid or the original
-right margin plus 64 px outside (normally 100 px). A positive integer
-replaces that limit, including padding. Short labels use only the space they
-need. For vertical text the limit controls the horizontal width of the
-rotated block. Height limits still apply. Inside labels take no extra margin.
-Large outside labels can squeeze a narrow chart.
+Pass a positive integer to set a maximum. Short labels use only the space
+they need. Horizontal overrides are unchanged. Existing vertical overrides
+now control line length instead of the number of rotated columns.
+
+Omitting `max_width`, passing `None` or using a dictionary preserves the
+original wrapping and height limits. The default horizontal space is 72 px
+inside the grid and the original right margin plus 64 px outside (normally
+100 px). Vertical labels keep that space for their columns.
+
+An explicit vertical limit can exceed the usual height caps. Outside labels
+share available height above and below the data. Inside labels use the
+remaining plot height without enlarging margins. Short charts may still
+wrap or shorten the text. Hover over a shortened label to read it in full.
 
 Events with the same timestamp, position and orientation share a label in
 authored order. The smallest explicit width wins, and unspecified widths

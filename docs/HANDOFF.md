@@ -1,5 +1,61 @@
 # DuckNDash — project handoff
 
+## Vertical annotation line length
+
+Implemented the [vertical annotation plan](vertical-annotation-width-plan.md)
+against `2e75456`. This supersedes the vertical sizing guidance below.
+For both annotation models, an explicit `max_width` limits line length in
+pixels including padding **before rotation**. Existing explicit vertical
+settings therefore change how far the text extends vertically. Unspecified
+limits, horizontal labels, merging and validation are unchanged. See the
+[authoring example](authoring.md).
+
+Only event fitting in `duckndash/plots/aggregate.py` changed at runtime.
+The renderer preserves the ordinary cards’ fitted margins and measures the
+tallest vertical override on each side. Additional space is shared in
+proportion to unmet height, reserving one third of the original data height
+or 120 px, whichever is larger, where possible. With no spare height it
+uses the existing outside budgets. The final margins use actual fitted
+sizes. Inside overrides can use the remaining height less the 3 px offset.
+The rotated block still has the original horizontal space for columns.
+Average-line direction, reference calculations and query planning are unchanged.
+
+### Verification and screenshots
+
+The 600 px single-event reproduction previously broke “New pricing model
+introduced” into six vertical lines at the top and three at the other
+positions with `max_width=220`. It now fits on one line at all four positions.
+The outside card uses 213 px including padding plus a 3 px offset.
+
+Chrome 159 checks covered the live Streamlit dashboard and its downloaded
+HTML in light and dark themes. The 840 px chart below uses all four positions
+simultaneously. The remaining data area measured 256 px. The two-column
+PlotGroup retained 232 px for data on the 600 px chart and 126 px on the
+360 px chart. The latter wrapped inside text and shortened outside text.
+The report reproduced the line breaks at narrow and wide viewport sizes.
+Legend hide/restore and report print preparation passed in both themes.
+
+| Before at 220 px | After at 220 px |
+|---|---|
+| ![Original rotated columns](images/vertical-annotation-before.png) | ![All four labels on single vertical lines](images/vertical-annotation-after.png) |
+
+[Narrow PlotGroup and constrained height](images/vertical-annotation-group.png) ·
+[Downloaded report](images/vertical-annotation-report.png)
+
+The height safeguards protect the data area but do not detect collisions.
+In browser checks, inside labels crossed series and a bottom label overlapped
+an axis tick on the short chart. A top label near the left edge could also
+overlap the chart title. Choose a different position or a shorter limit
+where the surrounding chart is crowded.
+
+`.venv/bin/python -m unittest discover -s tests` passed **357 tests**.
+The 28 chart follow-up tests cover both models, each position, short and
+excessive limits, manual breaks and markup, merged widths, proportional
+allocation in both orders, ordinary cards and compact fallback. Standalone,
+AppTest and snapshot annotation geometry agreed, with no additional
+materializations on warm standalone and export calls. The existing 90%
+placement and 1 / 1 / 0 period-query regressions passed.
+
 ## Annotation widths and average-line placement
 
 [Implementation plan](annotation-width-and-average-placement-plan.md) against
@@ -13,8 +69,8 @@
   and a partial viewport uses the primary extent at its open end. Single-point
   fallback, date versus datetime ends, batched shapes and customization order
   are unchanged. Pixel width still sizes the rounded path.
-- `cb613e3` adds keyword-only `max_width` to both event models. It limits
-  physical width including padding before rotation. Defaults remain 72 px
+- `cb613e3` added keyword-only `max_width` to both event models. For the
+  current vertical line-length rule see the section above. Defaults remain 72 px
   inside and original right margin plus 64 px outside. Events at the same
   instant with matching position and rotation merge in authored order using
   the smallest explicit width. Existing height caps, markup, hover and compact

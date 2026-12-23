@@ -213,34 +213,62 @@ def _event_bounds(query, x, reporting_bounds, first, last):
     return bounds
 
 
+def _outside_event_labels(cards, data_height, default_width):
+    budgets = {'top': min(48, int(.15 * data_height)), 'bottom': min(96, int(.28 * data_height))}
+    reserved = {'top': 0, 'bottom': 0}
+    requested = dict(reserved)
+    outside = {}
+
+    # Ordinary cards keep their existing budgets. Measure vertical overrides
+    # at their desired length before sharing space between the two margins.
+    for key, (labels, limit) in cards.items():
+        _, side, vertical = key
+        if side not in budgets:
+            continue
+        override = vertical and limit is not None
+        width = default_width if vertical or limit is None else limit
+        height = min(limit, data_height - _EVENT_OFFSET) if override else budgets[side] - _EVENT_OFFSET
+        fitted = _fit_event_label(labels, width, height, vertical=vertical)
+        if fitted:
+            outside[key] = fitted
+            sizes = requested if override else reserved
+            sizes[side] = max(sizes[side], fitted[3] + _EVENT_OFFSET)
+
+    spare = max(0, data_height - max(120, ceil(data_height / 3)) - sum(reserved.values()))
+    extra = {side: max(0, requested[side] - reserved[side]) for side in budgets}
+    total = sum(extra.values())
+    if total <= spare:
+        return outside
+
+    # When ordinary cards already consume the allowance, retain the usual
+    # short-chart budgets. Otherwise divide only the additional space.
+    if spare:
+        budgets = {side: reserved[side] + spare * extra[side] // total for side in budgets}
+    for key, (labels, limit) in cards.items():
+        _, side, vertical = key
+        if vertical and limit is not None and side in budgets and limit + _EVENT_OFFSET > budgets[side]:
+            outside[key] = _fit_event_label(labels, default_width, budgets[side] - _EVENT_OFFSET, vertical=True)
+    return outside
+
+
 def _add_event_labels(figure, events, midpoint, height):
     margin = figure.layout.margin
     base_top, base_bottom, base_right = margin.t, margin.b, margin.r
     data_height = max(0, height - base_top - base_bottom)
-    top_budget = min(48, int(.15 * data_height))
-    bottom_budget = min(96, int(.28 * data_height))
-    outside = {}
-
     cards = {}
     for key, annotations in events.items():
-        _, position, vertical = key
-        inside = position.startswith('inside')
         labels = [event.text for event in annotations]
-        limit = min((event.max_width for event in annotations if event.max_width is not None),
-                    default=72 if inside else base_right + 64)
+        limit = min((event.max_width for event in annotations if event.max_width is not None), default=None)
         cards[key] = labels, limit
-        if inside:
-            continue
-        budget = top_budget if position == 'top' else bottom_budget
-        fitted = _fit_event_label(labels, limit, budget - _EVENT_OFFSET, vertical=vertical)
-        if fitted is None:
-            continue
-        outside[key] = fitted
-        _, _, width, label_height = fitted
-        side = 't' if position == 'top' else 'b'
-        base = base_top if position == 'top' else base_bottom
-        margin[side] = max(margin[side], base + label_height + _EVENT_OFFSET)
-        margin.r = max(margin.r, width)
+
+    outside = _outside_event_labels(cards, data_height, base_right + 64)
+    for (_, position, _), fitted in outside.items():
+        if fitted:
+            _, _, width, label_height = fitted
+            side = 't' if position == 'top' else 'b'
+            base = base_top if position == 'top' else base_bottom
+            margin[side] = max(margin[side], base + label_height + _EVENT_OFFSET)
+            margin.r = max(margin.r, width)
 
     remaining = data_height - (margin.t - base_top) - (margin.b - base_bottom)
     inside_height = min(120, int(.4 * remaining))
@@ -248,8 +276,13 @@ def _add_event_labels(figure, events, midpoint, height):
         coordinate, position, vertical = key
         inside = position.startswith('inside')
         top = position.endswith('top')
-        fitted = (_fit_event_label(labels, limit, inside_height - _EVENT_OFFSET, vertical=vertical)
-                  if inside else outside.get(key))
+        if inside:
+            width = 72 if vertical or limit is None else limit
+            available = remaining - _EVENT_OFFSET
+            label_height = min(limit, available) if vertical and limit is not None else inside_height - _EVENT_OFFSET
+            fitted = _fit_event_label(labels, width, label_height, vertical=vertical)
+        else:
+            fitted = outside.get(key)
         if fitted is None:
             # Keep the event identifiable without spending any more margin.
             inside = True

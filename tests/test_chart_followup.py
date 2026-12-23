@@ -367,12 +367,140 @@ d.Dashboard('Reference edges', d.Dataset({str(self.path)!r}),
                         label = chart.layout.annotations[0]
                         self.assertEqual((label.text, label.hovertext), ('…', text))
                         self.assertEqual(chart.layout.margin, baseline.layout.margin)
-                    rotated = replace(event, text='A<br>B<br>C', vertical=True, max_width=38)
-                    label = replace(plot, annotations=rotated).figure(engine).layout.annotations[0]
-                    self.assertEqual((label.textangle, label.text, label.hovertext), (-90, 'A<br>B…', rotated.text))
-                    wider = replace(rotated, max_width=53)
-                    label = replace(plot, annotations=wider).figure(engine).layout.annotations[0]
-                    self.assertEqual((label.textangle, label.text, label.hovertext), (-90, rotated.text, None))
+
+    def test_vertical_width_controls_line_length_in_every_position(self):
+        phrase = 'New pricing model introduced'
+        with d.DuckDBEngine(self.dataset, METRICS) as engine:
+            plot = d.TimeSeriesPlot('Events', 'day', 'quotes', height=600)
+            base = plot.figure(engine).layout.margin
+            for model, at in ((d.DateAnnotation, '2026-01-03'), (d.DatetimeAnnotation, '2026-01-03T12:00:00')):
+                for position in ('top', 'bottom', 'inside top', 'inside bottom'):
+                    with self.subTest(model=model, position=position):
+                        event = model(at, phrase, position=position, vertical=True)
+                        def render(limit):
+                            return replace(plot, annotations=replace(event, max_width=limit)).figure(engine)
+
+                        default = render(None)
+                        self.assertEqual(default, replace(plot, annotations=event).figure(engine))
+                        expected = ('New p<br>ricin<br>g<br>model<br>intro<br>duced' if position == 'top'
+                                    else 'New pricing<br>model<br>introduced')
+                        self.assertEqual(default.layout.annotations[0].text, expected)
+                        short = render(53).layout.annotations[0]
+                        self.assertEqual(short.textangle, -90)
+                        self.assertIn('<br>', short.text)
+                        wide = render(220)
+                        label = wide.layout.annotations[0]
+                        self.assertEqual((label.text, label.textangle, label.hovertext), (phrase, -90, None))
+                        self.assertEqual(wide.layout.margin.r, base.r)
+                        self.assertEqual(wide, render(10000))
+                        if position.startswith('inside'):
+                            self.assertEqual(wide.layout.margin, base)
+                        else:
+                            side = 't' if position == 'top' else 'b'
+                            self.assertEqual(wide.layout.margin[side] - base[side], 216)
+
+    def test_vertical_merged_limits_manual_breaks_and_markup(self):
+        event = d.DateAnnotation('2026-01-03', '<b>Pricing &amp; launch</b><br>Live',
+                                 vertical=True, position='inside bottom', max_width=220)
+        other = d.DatetimeAnnotation('2026-01-03T00:00:00', 'Next', vertical=True, position='inside bottom')
+        with d.DuckDBEngine(self.dataset, METRICS) as engine:
+            plot = d.TimeSeriesPlot('Events', 'day', 'quotes', height=600, annotations=(event, other))
+            full = plot.figure(engine)
+            self.assertEqual(len(full.layout.shapes), 1)
+            self.assertEqual(full.layout.annotations[0].text, event.text + '<br>Next')
+            for limit in (38, 53):
+                merged = replace(plot, annotations=(event, replace(other, max_width=limit))).figure(engine)
+                label, = merged.layout.annotations
+                self.assertEqual(label.textangle, -90)
+                self.assertEqual(label.hovertext, event.text + '<br>Next')
+                self.assertIn('…', label.text)
+                self.assertIn('&amp;', label.text)
+                self.assertEqual(label.text.count('<br>'), 3)
+
+    def test_vertical_outside_allocation_and_inside_remaining_height(self):
+        text = 'New pricing model introduced'
+        top = d.DateAnnotation('2026-01-02', text, position='top', vertical=True, max_width=10000)
+        bottom = replace(top, at=date(2026, 1, 10), position='bottom')
+        inside = replace(top, at=date(2026, 1, 4), position='inside bottom')
+        ordinary = d.DateAnnotation('2026-01-03', 'One<br>Two')
+        with d.DuckDBEngine(self.dataset, METRICS) as engine:
+            for height in (240, 320, 360, 600, 840):
+                with self.subTest(height=height):
+                    plot = d.TimeSeriesPlot('Events', 'day', 'quotes', height=height)
+                    base = plot.figure(engine).layout.margin
+                    data_height = height - base.t - base.b
+                    chart = replace(plot, annotations=(top, bottom)).figure(engine)
+                    reverse = replace(plot, annotations=(bottom, top)).figure(engine)
+                    self.assertEqual(chart.layout.margin, reverse.layout.margin)
+                    self.assertEqual(chart.layout.annotations, reverse.layout.annotations[::-1])
+                    self.assertEqual(chart.layout.height, height)
+                    self.assertEqual(len(chart.layout.shapes), 2)
+                    margin = chart.layout.margin
+                    remaining = height - margin.t - margin.b
+                    if data_height >= 120:
+                        self.assertGreaterEqual(remaining, max(120, data_height / 3))
+                        self.assertEqual(margin.t - base.t, margin.b - base.b)
+                    else:
+                        self.assertLessEqual(margin.t - base.t, .15 * data_height)
+                        self.assertLessEqual(margin.b - base.b, .28 * data_height)
+                        self.assertEqual(chart.layout.annotations[0].text, '…')
+                    for label in chart.layout.annotations:
+                        if '…' in label.text:
+                            self.assertEqual(label.hovertext, text)
+                    with_inside = replace(plot, annotations=(inside, top, bottom)).figure(engine)
+                    self.assertEqual(with_inside.layout.margin, margin)
+                    self.assertEqual(with_inside.layout.xaxis.range, chart.layout.xaxis.range)
+                    self.assertEqual(with_inside.layout.annotations[0].text == text, remaining >= 216)
+                    shared = replace(plot, annotations=(top, ordinary, bottom)).figure(engine)
+                    default = replace(plot, annotations=ordinary).figure(engine)
+                    self.assertEqual(shared.layout.annotations[1], default.layout.annotations[0])
+                    self.assertGreaterEqual(shared.layout.margin.t, default.layout.margin.t)
+
+    def test_vertical_margins_share_spare_height_by_fitted_need(self):
+        # Both limits are identical. Different line lengths should receive
+        # different shares, with ordinary top text protected first.
+        plain = d.DateAnnotation('2026-01-02', 'Launch')
+        top = d.DateAnnotation('2026-01-03', 'A' * 40, vertical=True, max_width=500)
+        bottom = replace(top, at=date(2026, 1, 4), position='bottom', text='B' * 20)
+        with d.DuckDBEngine(self.dataset, METRICS) as engine:
+            plot = d.TimeSeriesPlot('Events', 'day', 'quotes', height=600)
+            base = plot.figure(engine).layout.margin
+            for events in ((plain, top, bottom), (bottom, top, plain)):
+                chart = replace(plot, annotations=events).figure(engine)
+                margin = chart.layout.margin
+                # 448 px data area, 150 protected, 26 for Launch. The extra
+                # 272 px split in proportion to needs of 277 and 157 px.
+                self.assertEqual((margin.t - base.t, margin.b - base.b), (194, 92))
+                self.assertEqual(chart.layout.annotations[1].text, 'A' * 25 + '<br>' + 'A' * 15)
+
+    def test_vertical_annotation_dashboard_standalone_and_export_agree(self):
+        script = f"""
+import duckndash as d
+import streamlit as st
+events = tuple(d.DateAnnotation('2026-01-' + day, 'New pricing model introduced',
+                                position=position, vertical=True, max_width=220)
+               for day, position in zip(('02','03','04','10'), ('top','bottom','inside top','inside bottom')))
+plot = d.TimeSeriesPlot('Vertical', 'day', 'quotes', annotations=events, height=600, average_lines=True)
+st.session_state['vertical_plot'] = plot
+d.Dashboard('Vertical labels', d.Dataset({str(self.path)!r}), (d.Metric('quotes','SUM(q)'),),
+            plots=(plot,)).render()
+"""
+        app = AppTest.from_string(script).run()
+        self.assertFalse(app.exception or app.error)
+        engine = app.session_state['dashboard:Vertical labels:engine'][1]
+        self.addCleanup(engine.close)
+        live = json.loads(app.get('plotly_chart')[0].proto.spec)
+        plot = app.session_state['vertical_plot']
+        seen = []
+        with scans(seen):
+            standalone = json.loads(plot.figure(engine).to_json())
+            report = snapshot('Vertical labels', (plot,), (plot.name,), engine)
+        self.assertFalse(seen)
+        for figure in (standalone, json.loads(report.sections[0].content)):
+            for key in ('annotations', 'margin', 'height', 'xaxis'):
+                self.assertEqual(figure['layout'][key], live['layout'][key])
+            self.assertEqual([shape.get('path') for shape in figure['layout']['shapes']],
+                             [shape.get('path') for shape in live['layout']['shapes']])
 
     def test_merged_event_width_and_independent_default(self):
         text = 'Pricing &amp; rollout'
