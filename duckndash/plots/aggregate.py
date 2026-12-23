@@ -255,9 +255,6 @@ def _reference_badge(figure, x, value, text, legendgroup, *, inward_right):
                      label=dict(text=text, textposition='bottom left', xanchor='left', yanchor='bottom',
                                 padding=4, font=dict(family='monospace', size=12)),
                      layer='above', legendgroup=legendgroup, showlegend=False)
-    side = 'r' if inward_right else 'l'
-    margin = figure.layout.margin
-    margin[side] = max(margin[side] or 0, int(width) + 8)
 
 
 def _xy_figure_from_data(plot, frame, metrics, *, query=None, x=None, apply_customise=True):
@@ -395,6 +392,15 @@ class TimeSeriesPlot(BasePlot):
         if len(figure.data) < 2:
             figure.layout.showlegend = False
         if modes:
+            # All primary traces use these x coordinates. Inserted gap markers
+            # stay within their extent, and date buckets are plotted at midnight.
+            visible_low, visible_high = (
+                bound if bound is not None else time_bound_ns(extent) if extent is not None else None
+                for bound, extent in zip(viewport, (frame[x].min(), frame[x].max()))
+            )
+            midpoint = ((visible_low + visible_high) // 2
+                        if visible_low is not None and visible_high is not None and visible_low < visible_high
+                        else None)
             descriptions = {}
             for name, mode in modes.items():
                 metric = metrics[name]
@@ -424,9 +430,9 @@ class TimeSeriesPlot(BasePlot):
                         except ValueError:
                             label = str(value)
                         coordinates = [points[x][0], points[x][-1]] if points.height > 1 else [points[x][0]]
-                        inward_right = True
+                        left = time_bound_ns(coordinates[0])
                         if zoomed or reference_segments is not None:
-                            left, right = map(time_bound_ns, (coordinates[0], coordinates[-1]))
+                            right = time_bound_ns(coordinates[-1])
                             start_ns = time_bound_ns(start) if start is not None else None
                             stop_ns = time_bound_ns(stop) - 1 if stop is not None else None
                             if start_ns is not None:
@@ -442,8 +448,10 @@ class TimeSeriesPlot(BasePlot):
                             if left > right:
                                 continue
                             coordinates = [ns_iso(left), ns_iso(right)] if left < right else [ns_iso(right)]
-                            if left == right == viewport[1] and left != viewport[0]:
-                                inward_right = False
+                        # Use the larger side of the visible chart, including
+                        # when the reference consists of a single point.
+                        inward_right = (left <= midpoint if midpoint is not None
+                                        else viewport[0] is not None or viewport[1] is None)
                         description, grain = descriptions[name]
                         if period_label:
                             description += f' · {period_label}'

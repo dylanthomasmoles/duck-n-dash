@@ -1,5 +1,67 @@
 # DuckNDash — project handoff
 
+## Reference value cards at viewport edges
+
+Implemented [reference-label-viewport-plan.md](reference-label-viewport-plan.md)
+against merged commit `ee76235`. The time-series renderer uses the chart-wide
+displayed x extent and replaces either endpoint with the configured viewport
+bound when supplied. A date-valued end still includes the whole final day.
+Cards remain anchored at the first clipped reference coordinate and face
+toward the larger part of the visible range, with a deterministic fallback
+for a single coordinate (right by default, left for an exact right-only
+bound). The card no longer reserves extra side margins based on text width.
+The existing rounded shape, translucent fill, label, trace opacity and
+legend group are unchanged. Event-label budgets and viewport settings are
+unchanged.
+
+The regression fixture has a month-long series, a single-day series on
+January 30 with formatted value **1,234,567**, a short late series, and a
+left-edge singleton. Tests exercise automatic and partial viewports, date
+and midnight datetime ends, a later end, cropped references, segmented
+references, a single-coordinate chart, and the extent across multiple
+metrics. Reference values and primary traces match their expected values
+and the baseline query behavior. A live dashboard with compatible grouped
+charts uses one source aggregate on cold load; viewport geometry changes,
+cached segment means and same-rerun HTML export add zero planned Parquet
+scans. Dashboard and report use the same shape geometry and series data.
+
+### Browser verification
+
+Headless Chrome 159 with Streamlit 1.67 and Plotly 7.1 rendered the fixture
+in 331.5 px dashboard PlotGroup cells (227 px plot interior). The actual
+SVG bounding rectangles of both the long label and its 73.7 px rounded card
+were inside the plot's clip area. The old cropped reference label extended
+46 px beyond the right edge, and an explicit later datetime end clipped
+69 px of the label. Both cases fit after the change. With a fully explicit
+midnight end, the new card reaches the right edge and the label has
+1.7 px of clearance.
+
+Generated and downloaded the HTML report through the live dashboard. At
+a 440 px browser viewport, the 377 px report charts also contained the
+label and its card inside the plot area. Verified automatic, partial and
+fully explicit bounds, the cropped chart, single-date charts, and all
+visible reference cards. Clicking the B legend entry hid its primary trace,
+reference trace and complete card, and clicking again restored all three
+in the dashboard and report. Offline print image preparation completed.
+
+Plotly normalized the tested one-sided ranges to automatic ranges during
+rendering. This was also
+observed on the baseline for the start-only and date-end-only cases.
+The Python range and autorange settings and reference clipping retain the
+configured bounds; fully specified browser ranges were respected. All
+tested cards remained visible.
+
+### Verification
+
+- Focused chart and DataViews tests passed. The full suite passed **336
+  tests**.
+- The million-row engine benchmark passed (43.3 ms cold rolling query,
+  0.2 ms cached).
+- Three plan-inspected dashboard toggle runs retained **1 / 1 / 0**
+  aggregate materializations and planned Parquet scans on initial load,
+  Apply and cached return. Eligible rolling and mean toggles and export
+  each used zero source materializations and zero planned Parquet scans.
+
 ## Rapid filter submissions — independent builder review
 
 Reviewed [rapid-filter-rerun-review.md](rapid-filter-rerun-review.md) and

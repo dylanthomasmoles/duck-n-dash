@@ -1,12 +1,16 @@
+from dataclasses import replace
 from datetime import date, datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import json
 import unittest
+from unittest.mock import patch
 
 import polars as pl
+from streamlit.testing.v1 import AppTest
 
 import duckndash as d
+from duckndash.models import ns_iso, time_bound_ns
 from duckndash.reports import snapshot, to_html
 from duckndash.theme import ReportTheme, report_theme
 from test_observed_periods import scans
@@ -92,6 +96,160 @@ class ChartFollowupTests(unittest.TestCase):
                         self.assertTrue(badge.label.text)
                         self.assertEqual((badge.label.xanchor, badge.label.yanchor), ('left', 'bottom'))
                         self.assertEqual((badge.xanchor, badge.yanchor), (reference.x[0], reference.y[0]))
+
+    def test_reference_card_directions_use_the_whole_visible_range(self):
+        pl.DataFrame({
+            'day': [date(2026, 1, day) for day in range(1, 31)]
+                   + [date(2026, 1, day) for day in (30, 27, 29, 1)],
+            'channel': ['A'] * 30 + ['B', 'C', 'C', 'D'],
+            'q': [10] * 30 + [1234567, 100, 200, 2000],
+        }).write_parquet(self.path)
+        metrics = (d.Metric('quotes', 'SUM(q)', format=',.0f'),)
+        plot = d.TimeSeriesPlot('Trend', 'day', 'quotes', group_by='channel', average_lines='mean')
+        full = {'A': (1, True), 'B': (30, False), 'C': (27, False), 'D': (1, True)}
+        values = {'A': 10, 'B': 1234567, 'C': 150, 'D': 2000}
+
+        with d.DuckDBEngine(self.dataset, metrics) as engine:
+            seen = []
+            with scans(seen):
+                baseline = plot.figure(engine)
+            self.assertEqual(sum(source for source, _ in seen), 1)
+            base_references = {t.meta['group']['channel']: t for t in baseline.data if t.meta['role'] == 'reference'}
+            seen.clear()
+            with scans(seen):
+                for options, expected in (
+                    ({}, full),
+                    ({'end': date(2026, 1, 30)}, full),
+                    ({'end': datetime(2026, 1, 30)}, full),
+                    ({'end': datetime(2026, 1, 30, 12)}, full),
+                    ({'start': date(2026, 1, 29)}, {'A': (29, True), 'B': (30, False), 'C': (29, True)}),
+                    ({'start': date(2026, 1, 29), 'end': date(2026, 1, 30)},
+                     {'A': (29, True), 'B': (30, False), 'C': (29, True)}),
+                    ({'start': date(2026, 1, 24), 'end': date(2026, 1, 28)},
+                     {'A': (24, True), 'C': (27, False)}),
+                    ({'start': date(2026, 1, 30), 'end': date(2026, 2, 5)},
+                     {'A': (30, True), 'B': (30, True)}),
+                    ({'end': datetime(2026, 1, 1)}, {'A': (1, False), 'D': (1, False)}),
+                ):
+                    with self.subTest(options=options):
+                        chart = replace(plot, **options).figure(engine)
+                        plain = replace(plot, average_lines=False, **options).figure(engine)
+                        self.assertEqual(tuple(t for t in chart.data if t.meta['role'] == 'metric'), plain.data)
+                        self.assertEqual(chart.layout.xaxis.range, plain.layout.xaxis.range)
+                        self.assertEqual(chart.layout.xaxis.autorange, plain.layout.xaxis.autorange)
+                        self.assertEqual(chart.layout.margin, plain.layout.margin)
+                        refs = [t for t in chart.data if t.meta['role'] == 'reference']
+                        self.assertEqual({t.meta['group']['channel'] for t in refs}, set(expected))
+                        for trace, shape in zip(refs, chart.layout.shapes, strict=True):
+                            channel = trace.meta['group']['channel']
+                            day, right = expected[channel]
+                            self.assertEqual(str(shape.xanchor)[:10], f'2026-01-{day:02}')
+                            self.assertEqual(shape.xanchor, trace.x[0])
+                            end = base_references[channel].x[-1]
+                            if options:
+                                end_ns = time_bound_ns(end)
+                                if options.get('end') is not None:
+                                    end_ns = min(end_ns, time_bound_ns(options['end'], upper=True))
+                                end = ns_iso(end_ns)
+                            self.assertEqual(trace.x[-1], end)
+                            self.assertEqual(shape.yanchor, values[channel])
+                            self.assertEqual(set(trace.y), {values[channel]})
+                            self.assertEqual(shape.legendgroup, trace.legendgroup)
+                            self.assertEqual(shape.label.text, format(values[channel], ',.0f'))
+                            self.assertTrue(shape.path.startswith('M 4,-2' if right else 'M -'))
+                segmented = replace(plot, reference_periods={date(2026, 1, 25): 'Late'}).figure(engine)
+                refs = [t for t in segmented.data if t.meta['role'] == 'reference']
+                for trace, shape in zip(refs, segmented.layout.shapes, strict=True):
+                    self.assertEqual(shape.xanchor, trace.x[0])
+                    self.assertTrue(shape.path.startswith('M -' if trace.meta['reference_period'] == 'Late' else 'M 4,-2'))
+                    self.assertEqual(set(trace.y), {values[trace.meta['group']['channel']]})
+            self.assertEqual(sum(source for source, _ in seen), 0)
+            self.assertEqual(baseline.data, plot.figure(engine).data)
+
+    def test_reference_card_direction_uses_extent_across_metrics(self):
+        facts = pl.DataFrame({'day': [date(2026, 1, 1), date(2026, 1, 30)],
+                              'q': [10, 10], 'late': [None, 1234567]})
+        metrics = (d.Metric('quotes', 'SUM(q)'), d.Metric('late', 'SUM(late)', format=',.0f'))
+        with d.DuckDBEngine.from_frame(facts, metrics) as engine:
+            plot = d.TimeSeriesPlot('Trend', 'day', ('quotes', 'late'), average_lines=True)
+            chart = plot.figure(engine)
+            references = [t for t in chart.data if t.meta['role'] == 'reference']
+            first, last = chart.layout.shapes
+            self.assertTrue(first.path.startswith('M 4,-2'))
+            self.assertTrue(last.path.startswith('M -'))
+            self.assertEqual(last.xanchor, references[-1].x[0])
+            self.assertEqual(last.yanchor, 1234567)
+
+    def test_single_coordinate_reference_direction_with_partial_viewport(self):
+        day = date(2026, 1, 30)
+        with d.DuckDBEngine.from_frame(pl.DataFrame({'day': [day], 'q': [1234567]}),
+                                       (d.Metric('quotes', 'SUM(q)', format=',.0f'),)) as engine:
+            for options, right in (
+                ({}, True),
+                ({'start': day}, True),
+                ({'end': day}, True),
+                ({'end': datetime(2026, 1, 30)}, False),
+                ({'start': datetime(2026, 1, 30), 'end': datetime(2026, 1, 30)}, True),
+            ):
+                with self.subTest(options=options):
+                    chart = d.TimeSeriesPlot('Trend', 'day', 'quotes', average_lines=True, **options).figure(engine)
+                    trace, shape = chart.data[-1], chart.layout.shapes[0]
+                    self.assertEqual(len(trace.x), 1)
+                    self.assertEqual(shape.xanchor, trace.x[0])
+                    self.assertEqual(shape.yanchor, 1234567)
+                    self.assertTrue(shape.path.startswith('M 4,-2' if right else 'M -'))
+
+    def test_reference_edge_dashboard_and_report_share_geometry(self):
+        pl.DataFrame({
+            'day': [date(2026, 1, day) for day in range(1, 31)] + [date(2026, 1, 30)],
+            'channel': ['A'] * 30 + ['B'],
+            'q': [10] * 30 + [1234567],
+        }).write_parquet(self.path)
+        script = f"""
+import duckndash as d
+from datetime import date
+plots = tuple(d.TimeSeriesPlot(name, 'day', 'quotes', group_by='channel', average_lines=True, end=end)
+              for name, end in (('Automatic', None), ('Explicit', date(2026, 1, 30))))
+d.Dashboard('Reference edges', d.Dataset({str(self.path)!r}),
+    (d.Metric('quotes', 'SUM(q)', format=',.0f'),),
+    plots=d.PlotGroup('Narrow panels', plots, max_columns=2)).render()
+"""
+        reports, seen = [], []
+
+        def capture_report(*args, **kwargs):
+            report = snapshot(*args, **kwargs)
+            reports.append(report)
+            return report
+
+        with scans(seen), patch('duckndash.reports.snapshot', side_effect=capture_report):
+            app = AppTest.from_string(script).run()
+            self.assertFalse(app.exception)
+            self.assertFalse(app.error)
+            self.addCleanup(app.session_state['dashboard:Reference edges:engine'][1].close)
+            self.assertEqual(sum(source for source, _ in seen), 1)
+            charts = [json.loads(chart.proto.spec) for chart in app.get('plotly_chart')]
+            self.assertEqual(len(charts), 2)
+            for chart in charts:
+                badge = next(shape for shape in chart['layout']['shapes'] if shape['label']['text'] == '1,234,567')
+                reference = next(trace for trace in chart['data'] if trace['meta']['role'] == 'reference'
+                                 and trace['meta']['group']['channel'] == 'B')
+                self.assertTrue(badge['path'].startswith('M -'))
+                self.assertEqual(badge['xanchor'], reference['x'][0])
+                self.assertEqual(badge['legendgroup'], reference['legendgroup'])
+            seen.clear()
+            app.button(key='Reference edges:generate_report').click().run()
+            self.assertFalse(app.exception)
+            self.assertFalse(app.error)
+            self.assertEqual(sum(source for source, _ in seen), 0)
+            for chart, section in zip(charts, reports[-1].sections, strict=True):
+                exported = json.loads(section.content)
+                # Streamlit palette tokens become concrete colours in reports.
+                for live, offline in zip(chart['data'], exported['data'], strict=True):
+                    self.assertEqual({k: live.get(k) for k in ('x', 'y', 'meta', 'legendgroup', 'name', 'mode', 'opacity')},
+                                     {k: offline.get(k) for k in ('x', 'y', 'meta', 'legendgroup', 'name', 'mode', 'opacity')})
+                self.assertEqual(chart['layout']['shapes'], exported['layout']['shapes'])
+                self.assertEqual(chart['layout']['xaxis'], exported['layout']['xaxis'])
+            self.assertIn('1,234,567', to_html(reports[-1]))
 
     def test_event_gutters_keep_anchors_and_viewport(self):
         end = datetime(2026, 1, 11)
