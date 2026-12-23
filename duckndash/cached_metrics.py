@@ -249,3 +249,109 @@ def augment(engine, spec, shape, dimensions):
     # A zero-dimension aggregate has a row but no identity columns.
     frame = frame.hstack(outputs) if dimensions else pl.DataFrame(outputs)
     return CachedQuery(frame, types, dict(engine.metrics), anchor.group_count)
+
+
+def additive_input(tree):
+    """Only a bare aggregate can be added across disjoint buckets."""
+    if isinstance(tree, exp.Count):
+        return not tree.expressions and (
+            isinstance(tree.this, exp.Column) or isinstance(tree.this, exp.Star) and not any(tree.this.args.values()))
+    return isinstance(tree, exp.Sum) and isinstance(tree.this, exp.Column)
+
+
+# Substituting totals into an arbitrary scalar function could change the
+# evaluation of volatile or context-dependent expressions. Opt in by node.
+_PERIOD_NODES = {
+    exp.Column, exp.Identifier, exp.Paren, exp.Literal, exp.Null, exp.Neg,
+    exp.Add, exp.Sub, exp.Mul, exp.Div, exp.IntDiv, exp.Mod,
+    exp.Nullif, exp.Coalesce, exp.Cast, exp.DataType, exp.DataTypeParam,
+}
+
+
+def _period_expressions(engine, spec, entry):
+    """Build formulas against raw inputs from one matching daily frame."""
+    from .engine import quote
+
+    totals, outputs = {}, {}
+
+    def operand(name, metric):
+        if metric.scope is not None or metric.exclude_group_by:
+            raise _Unavailable
+        raw = input_name(name)
+        if raw not in entry.types:
+            if metric.null_value is not None or name in (spec.x, *spec.group_by):
+                raise _Unavailable
+            raw = name
+        kind = entry.types.get(raw, '')
+        if not _RESTORABLE.fullmatch(kind):
+            raise _Unavailable
+        tree = sqlglot.parse_one(metric.formula, read='duckdb')
+        if not additive_input(tree):
+            raise _Unavailable
+        # Restore Arrow HUGEINTs and undo SUM's widening of BIGINT counts.
+        value = f'SUM(CAST({quote(raw)} AS {kind}))'
+        if isinstance(tree, exp.Count):
+            value = f'coalesce({value}, 0)'
+        alias = input_name(name)
+        inputs[alias] = f'CAST({value} AS {kind}) AS {quote(alias)}'
+        return exp.column(alias, quoted=True)
+
+    for name in spec.metrics:
+        inputs = {}
+        try:
+            tree = engine._metric_ast(name, unwindowed=True, base_reference=operand)
+        except _Unavailable:
+            continue
+        if all(type(node) in _PERIOD_NODES for node in tree.walk()):
+            totals.update(inputs)
+            value = engine._fill_metric(name, tree.sql(dialect='duckdb'), unwindowed=True)
+            outputs[name] = f'{value} AS {quote(name)}'
+    return totals, outputs
+
+
+def period_totals(engine, spec, dates=()):
+    """Evaluate all populated intervals together, leaving missing metrics to source."""
+    from .engine import quote
+    from .models import time_bound_ns
+
+    if (spec.grain != 'daily' or engine.dataset.post_filter_columns
+            or any(f.scope is not None for f in spec.filters)):
+        return {}
+    shape = ('query', engine._query_shape(spec), engine._metric_registry_key())
+    best = None
+    for key, entry in reversed(engine._cache.items()):
+        if key[:3] != shape:
+            continue
+        totals, outputs = _period_expressions(engine, spec, entry)
+        if outputs and (best is None or len(outputs) > len(best[2])):
+            best = entry, totals, outputs
+            if len(outputs) == len(spec.metrics):
+                break
+    if best is None:
+        return {}
+
+    entry, totals, outputs = best
+    frame = entry.frame
+    groups = list(spec.group_by)
+    segment = '__de_interval'
+    if dates and frame.height:
+        starts = pl.Series([time_bound_ns(d) for d in dates])
+        buckets = frame[spec.x].cast(pl.Datetime('ns')).cast(pl.Int64)
+        frame = frame.with_columns(starts.search_sorted(buckets, side='right').alias(segment))
+        groups.insert(0, segment)
+    keys = list(map(quote, groups))
+    grouping = ' GROUP BY ' + ', '.join(keys) if keys else ''
+    sql = (f'SELECT {", ".join(keys + list(outputs.values()))} FROM ('
+           f'SELECT {", ".join(keys + list(totals.values()))} FROM __de_daily{grouping})')
+    connection = engine._connection
+    connection.register('__de_daily', frame.to_arrow())
+    try:
+        result = connection.sql(sql).pl()
+    finally:
+        connection.unregister('__de_daily')
+    result = engine._order_bands(result, spec.group_by, source=entry.frame)
+    if groups:
+        result = result.sort(groups, nulls_last=True)
+    if segment in groups:
+        return {key[0]: part for key, part in result.partition_by(segment, as_dict=True, include_key=False).items()}
+    return {i: result for i in range(len(dates) + 1)}

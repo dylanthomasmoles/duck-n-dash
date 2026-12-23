@@ -15,7 +15,7 @@ import sqlglot
 from sqlglot import exp
 from sqlglot.tokens import TokenType
 from .populations import PopulationStages, population_query, independent_query
-from .cached_metrics import ACTIVE, GROUP_COUNT, CachedQuery, augment, input_name
+from .cached_metrics import ACTIVE, GROUP_COUNT, CachedQuery, additive_input, augment, input_name, period_totals
 
 
 _CALENDAR_UNITS = {'second': 'second', 'minute': 'minute', 'hourly': 'hour', 'daily': 'day',
@@ -866,6 +866,7 @@ class DuckDBEngine(PopulationStages):
         from .rolling import RollingCompiler
         compiler = RollingCompiler(self, axis, groups, (), True, unit=unit)
         grains, references = {}, {}
+        raw_inputs = {}
 
         def base_reference(name, metric):
             if name not in references:
@@ -880,6 +881,15 @@ class DuckDBEngine(PopulationStages):
                     alias = f'__de_value_{len(aggregates)}'
                     aggregates[alias] = tree.sql(dialect='duckdb')
                     references[name] = f'{relation}.{alias}'
+                    if cache_inputs and not metric.exclude_group_by:
+                        # An unfilled, visible aggregate is already a raw input.
+                        if name in spec.metrics:
+                            retain = metric.null_value is not None
+                        else:
+                            retain = (spec.grain == 'daily' and not self.dataset.post_filter_columns
+                                      and metric.scope is None and additive_input(tree))
+                        if retain:
+                            raw_inputs[name] = references[name]
             return references[name]
 
         outputs = []
@@ -895,12 +905,7 @@ class DuckDBEngine(PopulationStages):
             selected.append(f'grid.{ACTIVE}')
             if groups:
                 selected.append(f'(SELECT count(*) FROM dimensions) AS {GROUP_COUNT}')
-            for name in spec.metrics:
-                metric = self.metrics[name]
-                if (isinstance(metric, Metric) and not isinstance(metric, DerivedMetric)
-                        and metric.null_value is not None and not metric.exclude_group_by
-                        and references.get(name) is not None):
-                    selected.append(f'{references[name]} AS {quote(input_name(name))}')
+            selected.extend(f'{raw} AS {quote(input_name(name))}' for name, raw in raw_inputs.items())
 
         # An impossible native source predicate has no reporting grid. Skip
         # evaluating its unused bounds, which may fall outside BIGINT.
@@ -1265,10 +1270,15 @@ class DuckDBEngine(PopulationStages):
             observed = primary[spec.x].cast(pl.Datetime('ns')).cast(pl.Int64) if primary is not None else None
             first = observed.min() if observed is not None else None
             last = observed.max() if observed is not None else None
-            primary_population = self._post_filter_band_groups(spec)
+            primary_population = not self.dataset.post_filter_columns or self._post_filter_band_groups(spec)
             population = self._population(spec.filters, spec) if primary_population else nullcontext()
             with population:
-                for start, stop, label in zip(starts, stops, labels):
+                @lru_cache(maxsize=1)
+                def daily_totals():
+                    names = tuple(n for n in selected if selected[n] == 'period')
+                    return period_totals(self, replace(spec, metrics=names), dates)
+
+                for index, (start, stop, label) in enumerate(zip(starts, stops, labels)):
                     start_ns = time_bound_ns(start) if start is not None else None
                     stop_ns = time_bound_ns(stop) if stop is not None else None
                     if ((start_ns is not None and high is not None and start_ns > high)
@@ -1305,43 +1315,55 @@ class DuckDBEngine(PopulationStages):
                         else:
                             with (nullcontext() if primary_population else self._population(subset.filters, subset)):
                                 frames.append(self._mean_references(subset, cached_spec=spec, segment=(start_ns, stop_ns))
-                                              if mode == 'mean' else self._overall_references(subset))
+                                              if mode == 'mean' else self._overall_references(subset, daily_totals, index))
                     if frames:
                         reference = self._merge_references(replace(spec, metrics=tuple(selected)), frames)
                         segments.append((start, stop, label, reference))
         return tuple(segments)
 
-    def _overall_references(self, spec):
-        """Grain-independent unwindowed totals/ratios, without registry mutation."""
-        with self._lock:
-            self._refresh()
-            axis, _, _ = self._time_reporting(spec)
-            low, high = self._effective_time_bounds(spec)
-            key = ('time_averages', axis, repr(spec.filters), low, high, spec.group_by, spec._bands,
-                   spec.metrics, self._metric_registry_key(), self._population_key)
-            def compute():
-                self._set_scopes(spec.filters)
-                where, params = self._where(spec.filters)
-                if low is None or high is None:
-                    where += ' AND FALSE'
-                else:
-                    where += f' AND epoch_ns(CAST({quote(axis)} AS TIMESTAMP_NS)) BETWEEN ? AND ?'
-                    params.extend((low, high))
-                groups = [self._column(g) for g in spec.group_by]
-                sql = self._grouped_select(
-                    f'WITH __de_input AS (SELECT * FROM {self._report_source} WHERE {where})',
-                    '__de_input', dict(zip(spec.group_by, ((group,) for group in groups))),
-                    spec.metrics, unwindowed=True)
-                if sql is None:
-                    outputs = [f'{self._metric(name, fill=True, unwindowed=True)} AS {quote(name)}' for name in spec.metrics]
-                    sql = f"SELECT {', '.join(groups + outputs)} FROM {self._report_source} WHERE {where}"
-                    if groups:
-                        sql += ' GROUP BY ' + ', '.join(groups)
-                if groups:
-                    sql += ' ORDER BY ' + ', '.join(groups)
-                sql, params = self._bind(sql, params)
-                return self._order_bands(self._connection.sql(sql, params=params).pl(), spec.group_by)
-            return self._cached(key, compute)
+    def _overall_references(self, spec, daily_totals=None, index=0):
+        """Cache final totals across grains without scanning for implicit bounds."""
+        axis, low, high = self._time_reporting(spec)
+        key = ('time_averages', axis, repr(spec.filters), low, high, spec.group_by, spec._bands,
+               spec.metrics, self._metric_registry_key(), self._population_key)
+
+        def compute():
+            totals = period_totals(self, spec) if daily_totals is None else daily_totals()
+            frame = totals.get(index)
+            if frame is None:
+                return self._source_totals(spec)
+            missing = tuple(name for name in spec.metrics if name not in frame.columns)
+            if not missing:
+                return frame
+            remainder = self._source_totals(replace(spec, metrics=missing))
+            return self._merge_references(spec, [frame, remainder])
+
+        return self._cached(key, compute)
+
+    def _source_totals(self, spec):
+        axis = spec.x
+        low, high = self._effective_time_bounds(spec)
+        self._set_scopes(spec.filters)
+        where, params = self._where(spec.filters)
+        if low is None or high is None:
+            where += ' AND FALSE'
+        else:
+            where += f' AND epoch_ns(CAST({quote(axis)} AS TIMESTAMP_NS)) BETWEEN ? AND ?'
+            params.extend((low, high))
+        groups = [self._column(g) for g in spec.group_by]
+        sql = self._grouped_select(
+            f'WITH __de_input AS (SELECT * FROM {self._report_source} WHERE {where})',
+            '__de_input', dict(zip(spec.group_by, ((group,) for group in groups))),
+            spec.metrics, unwindowed=True)
+        if sql is None:
+            outputs = [f'{self._metric(name, fill=True, unwindowed=True)} AS {quote(name)}' for name in spec.metrics]
+            sql = f"SELECT {', '.join(groups + outputs)} FROM {self._report_source} WHERE {where}"
+            if groups:
+                sql += ' GROUP BY ' + ', '.join(groups)
+        if groups:
+            sql += ' ORDER BY ' + ', '.join(groups)
+        sql, params = self._bind(sql, params)
+        return self._order_bands(self._connection.sql(sql, params=params).pl(), spec.group_by)
 
     def _query_shape(self, spec):
         with self._lock:

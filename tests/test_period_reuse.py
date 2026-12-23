@@ -84,6 +84,46 @@ class PeriodReuseTests(unittest.TestCase):
                 assert_frame_equal(engine.time_series_averages(spec), expected)
                 self.assertEqual([call.args[0] for call in source.call_args_list], ['a', 'b', 'c'])
 
+    def test_changed_inputs_and_eviction_use_source(self):
+        spec = replace(DAILY, metrics=('ratio',))
+        changed = (replace(METRICS[0], formula='SUM(quoted)'), *METRICS[1:])
+        scoped = (replace(METRICS[0], scope='sales'), *METRICS[1:])
+        for metrics, query in (
+            (changed, spec),
+            (scoped, replace(spec, filters=(d.Predicate('cohort', 'eq', 'A', scope='sales'),))),
+            (METRICS, replace(spec, start=date(2026, 1, 4))),
+            (METRICS, spec),
+        ):
+            with self.subTest(query=query), d.DuckDBEngine(self.dataset, METRICS, cache_entries=1) as engine:
+                engine.query(spec)
+                engine.set_metrics(metrics)
+                if metrics is scoped:
+                    engine.query(query)
+                elif metrics is METRICS and query == spec:
+                    engine.query(replace(spec, grain='weekly'))
+                with patch.object(engine, '_source_totals', wraps=engine._source_totals) as fallback:
+                    actual = engine.time_series_averages(query)
+                    fallback.assert_called_once()
+                with d.DuckDBEngine(self.dataset, metrics) as cold:
+                    assert_frame_equal(actual, cold.time_series_averages(query))
+
+        with d.DuckDBEngine(self.dataset, METRICS) as engine:
+            engine.query(spec)
+            before = engine.time_series_averages(spec)
+            self.frame.with_columns(pl.lit(0).alias('sold')).write_parquet(self.path)
+            engine.refresh()
+            after = engine.time_series_averages(spec)
+            self.assertFalse(before.equals(after))
+            with d.DuckDBEngine(self.dataset, METRICS) as cold:
+                assert_frame_equal(after, cold.time_series_averages(spec))
+
+    def test_nanosecond_split_and_floating_sums(self):
+        from duckndash.models import time_bound_ns
+        boundary = time_bound_ns(SPLITS[0][0])
+        pl.DataFrame({'day': pl.Series([boundary-1, boundary], dtype=pl.Datetime('ns')),
+                      'cohort': ['A', 'A'], 'sold': [0.3, 0.7], 'quoted': [1, 2]}).write_parquet(self.path)
+        self.check(replace(DAILY, metrics=('ratio',)), SPLITS[:1])
+
     def test_unsupported_segment_batch_and_oom_retry(self):
         plots = [d.TimeSeriesPlot(n, 'day', n, group_by='cohort', average_lines=True,
                                   reference_periods=dict(SPLITS)) for n in ('a', 'b', 'c')]
