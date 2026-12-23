@@ -240,21 +240,25 @@ def _add_event_labels(figure, events, midpoint, height):
         )
 
 
-def _reference_badge(figure, x, value, text, legendgroup, *, inward_right):
+# Responsive charts have no final browser width during figure construction.
+# Narrow PlotGroup fixtures leave about 189–227 px after margins.
+_REFERENCE_INTERIOR_WIDTH = 180
+
+
+def _reference_badge(x, value, text, legendgroup, *, width, inward_right):
     # Pixel dimensions keep the card padding stable across zoom levels.
-    width = 7.3 * len(text) + 8
     left, right = (0, width) if inward_right else (-width, 0)
     bottom, top, radius = -2, 19, 4
     path = (f'M {left+radius},{bottom} H {right-radius} Q {right},{bottom} {right},{bottom+radius} '
             f'V {top-radius} Q {right},{top} {right-radius},{top} H {left+radius} '
             f'Q {left},{top} {left},{top-radius} V {bottom+radius} '
             f'Q {left},{bottom} {left+radius},{bottom} Z')
-    figure.add_shape(name='Reference value', type='path', path=path,
-                     xref='x', yref='y', xsizemode='pixel', ysizemode='pixel',
-                     xanchor=x, yanchor=value, fillcolor=LABEL_BACKGROUND, line=dict(width=0),
-                     label=dict(text=text, textposition='bottom left', xanchor='left', yanchor='bottom',
-                                padding=4, font=dict(family='monospace', size=12)),
-                     layer='above', legendgroup=legendgroup, showlegend=False)
+    return dict(name='Reference value', type='path', path=path,
+                xref='x', yref='y', xsizemode='pixel', ysizemode='pixel',
+                xanchor=x, yanchor=value, fillcolor=LABEL_BACKGROUND, line=dict(width=0),
+                label=dict(text=text, textposition='bottom left', xanchor='left', yanchor='bottom',
+                           padding=4, font=dict(family='monospace', size=12)),
+                layer='above', legendgroup=legendgroup, showlegend=False)
 
 
 def _xy_figure_from_data(plot, frame, metrics, *, query=None, x=None, apply_customise=True):
@@ -398,9 +402,13 @@ class TimeSeriesPlot(BasePlot):
                 bound if bound is not None else time_bound_ns(extent) if extent is not None else None
                 for bound, extent in zip(viewport, (frame[x].min(), frame[x].max()))
             )
-            midpoint = ((visible_low + visible_high) // 2
-                        if visible_low is not None and visible_high is not None and visible_low < visible_high
-                        else None)
+            span = (visible_high - visible_low
+                    if visible_low is not None and visible_high is not None else 0)
+            interior_width = _REFERENCE_INTERIOR_WIDTH
+            if figure.layout.width is not None:
+                margin = figure.layout.margin
+                interior_width = max(0, figure.layout.width - (margin.l or 0) - (margin.r or 0))
+            cards = []
             descriptions = {}
             for name, mode in modes.items():
                 metric = metrics[name]
@@ -448,10 +456,14 @@ class TimeSeriesPlot(BasePlot):
                             if left > right:
                                 continue
                             coordinates = [ns_iso(left), ns_iso(right)] if left < right else [ns_iso(right)]
-                        # Use the larger side of the visible chart, including
-                        # when the reference consists of a single point.
-                        inward_right = (left <= midpoint if midpoint is not None
-                                        else viewport[0] is not None or viewport[1] is None)
+                        # Prefer the space after the reference anchor. If the
+                        # card will not fit there, use the larger side instead.
+                        width = 7.3 * len(label) + 8
+                        if span > 0:
+                            remaining = (visible_high - left) / span
+                            inward_right = remaining * interior_width >= width or remaining >= .5
+                        else:
+                            inward_right = viewport[0] is not None or viewport[1] is None
                         description, grain = descriptions[name]
                         if period_label:
                             description += f' · {period_label}'
@@ -466,8 +478,10 @@ class TimeSeriesPlot(BasePlot):
                                                  'reference_period':period_label},
                                            name=f'{primary.name} · reference · {description}',
                                            hovertemplate=description + '<br>%{y' + format_spec + '}<extra></extra>')
-                        _reference_badge(figure, coordinates[0], value, label, primary.legendgroup,
-                                         inward_right=inward_right)
+                        cards.append(_reference_badge(coordinates[0], value, label, primary.legendgroup,
+                                                      width=width, inward_right=inward_right))
+            if cards:
+                figure.layout.shapes = (*figure.layout.shapes, *cards)
             figure.update_layout(legend_groupclick='togglegroup')
         if self.annotations and frame.height:
             bounds = [time_bound_ns(v, upper=i == 1) if v is not None and not isinstance(v, int) else v

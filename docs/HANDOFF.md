@@ -1,5 +1,120 @@
 # DuckNDash — project handoff
 
+## Reference label performance and placement
+
+Implemented [reference-label-performance-plan.md](reference-label-performance-plan.md)
+against `04e68ee`. The shared time-series figure builder now collects
+reference-card shape definitions and assigns the entire collection once,
+before adding event markers and running the author customization. Shapes
+retain their order, rounded paths, text, translucent backing and series
+legend groups. The shared query and reference calculations are unchanged.
+
+This supersedes the previous midpoint placement rule. Cards default to
+the right of the first visible reference coordinate if their full pixel
+width fits in the estimated remaining space. Otherwise they use the
+larger side. The chart-wide extent, exact viewport clipping, inclusive
+date ends and single-coordinate fallback remain in place. A short viewport
+ending on a date can leave sufficient room after that date’s midnight
+for a right-facing card. For a known figure width, the estimate subtracts
+the existing side margins. Responsive figures use a 180 px interior estimate,
+below the measured 189 px narrow panel with event labels and the 227 px narrow panel without them. The
+previous margin reservation remains removed.
+
+### Performance
+
+Added `scripts/benchmark_reference_cards.py`. Compared the same prepared
+180-day grouped Parquet fixture before and after, with three compatible
+charts, five samples per case and a warm figure construction before
+measurement. Figure construction excludes query resolution and Plotly
+JSON serialization. All timings are medians in milliseconds for the
+three charts combined.
+
+| Groups per chart | Cards (total) | Construction before | Construction after | Serialization before | Serialization after |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 4, averages off | 0 | 18.89 | 18.85 | 5.86 | 5.79 |
+| 4, averages on | 12 | 26.82 | 23.50 | 6.34 | 6.24 |
+| 20, averages off | 0 | 35.23 | 35.03 | 24.76 | 25.14 |
+| 20, averages on | 60 | 121.37 | 54.84 | 27.24 | 27.42 |
+| 50, averages off | 0 | 66.65 | 65.63 | 61.64 | 61.40 |
+| 50, averages on | 150 | 509.46 | 111.57 | 69.72 | 69.39 |
+| 100, averages off | 0 | 118.58 | 117.46 | 125.31 | 122.86 |
+| 100, averages on | 300 | 1855.73 | 206.07 | 139.46 | 138.56 |
+| 20, five periods | 300 | 1706.34 | 118.97 | 37.21 | 37.27 |
+
+The 50-group fixture is 4.6× faster and the 100-group fixture is 9.0×
+faster with averages enabled. The five-period grouped fixture is 14.3×
+faster. Small and averages-off cases retain comparable performance.
+Parsed, key-sorted figure JSON digests match before and after for all
+unsegmented cases and all dashboard runs. Segmented figure digests match
+with only reference shape paths omitted. The geometry regression verifies
+the intended changes in direction, original anchors, values and styles.
+
+The separate three-chart, 50-group Streamlit AppTest fixture measures
+frame resolution, figure construction and serialization together. Five
+fresh sessions per mode and build.
+
+| Phase | Averages off before | Off after | Averages on before | On after |
+| --- | ---: | ---: | ---: | ---: |
+| Cold | 176.08 | 173.44 | 653.44 | 234.72 |
+| Apply new filter | 135.59 | 134.61 | 592.87 | 193.29 |
+| Return cached | 129.71 | 128.38 | 603.99 | 184.27 |
+
+The elapsed delay between completing the first and last chart on Apply
+with averages enabled fell from 386.57 to 120.68 ms. All cases retain
+**1 / 1 / 0** source materializations and identical parsed dashboard
+figure output. These measurements capture server execution and serialization. The browser
+verification checks rendered geometry separately.
+
+Reproduce from the repository root on the baseline and final code with
+the same benchmark script and environment.
+
+```sh
+PYTHONPATH=. uv run --locked python scripts/benchmark_reference_cards.py --runs 5
+PYTHONPATH=. uv run --locked python scripts/benchmark_dashboard.py toggles --runs 3 --inspect-plans
+```
+
+### Browser verification and placement limitations
+
+Headless Chrome 159 tested actual Plotly SVG text and rounded card
+bounding boxes in the live dashboard and downloaded HTML reports, in
+light and dark themes. The narrow dashboard PlotGroup cells were
+331.5 px wide, with 189–227 px of plot interior. The standalone dashboard
+charts were 679 px wide, with 536–574 px interiors. At narrow and wide
+report viewport sizes the plot interiors were 237–275 and 947–985 px
+respectively.
+
+The month-long chart's single-day **1,234,567** reference still faces
+left. Its card has 15.1 px right clearance in the automatic narrow
+dashboard and reaches the clip boundary without overflow at the
+fully specified midnight end. The **888,888** period line starting
+January 17 faces right past the midpoint, with its text beginning
+7 px after the actual vertical event marker; the card has 29.1 px
+clearance in the narrow dashboard and 191.0 px in the wider chart.
+The narrow and wide exported versions have 51.5 and 382.8 px clearance.
+All tested reference cards and text fit their clip areas. The browser
+verified the reference trace and all three period cards for a series
+hide and restore together while event markers remain visible. The
+customized axis title and author-added shape are preserved. Downloaded
+reports retained their light/dark theme and prepared print images.
+
+The responsive estimate is intentionally conservative. Wider responsive
+charts can still face a late label left even when more room is available
+in the browser. A fixed width set only by a final customization callback
+cannot be known before the reference collection is built. Extremely
+narrow plots or unusually wide labels may exceed both available sides;
+the renderer chooses the larger side. No browser-side repositioning on
+resize was introduced. Existing one-sided Plotly autorange behavior
+remains as described in the preceding viewport work.
+
+### Verification
+
+All **338 tests** passed, including the focused chart and DataViews
+regressions. The million-row engine benchmark passed. The three-run
+plan-inspected dashboard toggle benchmark retained **1 / 1 / 0**
+aggregate materializations and planned Parquet operators on cold render,
+Apply and cached return, with zero extra source work for eligible
+rolling/reference toggles and export.
+
 ## Reference value cards at viewport edges
 
 Implemented [reference-label-viewport-plan.md](reference-label-viewport-plan.md)

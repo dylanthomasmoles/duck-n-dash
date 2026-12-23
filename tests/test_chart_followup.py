@@ -124,9 +124,11 @@ class ChartFollowupTests(unittest.TestCase):
                     ({'end': datetime(2026, 1, 30, 12)}, full),
                     ({'start': date(2026, 1, 29)}, {'A': (29, True), 'B': (30, False), 'C': (29, True)}),
                     ({'start': date(2026, 1, 29), 'end': date(2026, 1, 30)},
+                     {'A': (29, True), 'B': (30, True), 'C': (29, True)}),
+                    ({'start': date(2026, 1, 29), 'end': datetime(2026, 1, 30)},
                      {'A': (29, True), 'B': (30, False), 'C': (29, True)}),
                     ({'start': date(2026, 1, 24), 'end': date(2026, 1, 28)},
-                     {'A': (24, True), 'C': (27, False)}),
+                     {'A': (24, True), 'C': (27, True)}),
                     ({'start': date(2026, 1, 30), 'end': date(2026, 2, 5)},
                      {'A': (30, True), 'B': (30, True)}),
                     ({'end': datetime(2026, 1, 1)}, {'A': (1, False), 'D': (1, False)}),
@@ -161,10 +163,69 @@ class ChartFollowupTests(unittest.TestCase):
                 refs = [t for t in segmented.data if t.meta['role'] == 'reference']
                 for trace, shape in zip(refs, segmented.layout.shapes, strict=True):
                     self.assertEqual(shape.xanchor, trace.x[0])
-                    self.assertTrue(shape.path.startswith('M -' if trace.meta['reference_period'] == 'Late' else 'M 4,-2'))
+                    right = trace.meta['group']['channel'] in ('A', 'D')
+                    self.assertTrue(shape.path.startswith('M 4,-2' if right else 'M -'))
                     self.assertEqual(set(trace.y), {values[trace.meta['group']['channel']]})
             self.assertEqual(sum(source for source, _ in seen), 0)
             self.assertEqual(baseline.data, plot.figure(engine).data)
+
+    def test_reference_period_cards_face_right_when_space_permits(self):
+        facts = pl.DataFrame({
+            'day': [date(2026, 1, day) for day in range(1, 31)] * 2,
+            'channel': ['A'] * 30 + ['B'] * 30,
+            'q': [1234567] * 30 + [100] * 30,
+        })
+        events = {date(2026, 1, day): f'Period {day}' for day in (17, 22, 29)}
+        calls = []
+
+        def customise(figure):
+            calls.append(tuple(shape.name for shape in figure.layout.shapes))
+            figure.add_shape(name='Custom', type='line', x0=date(2026, 1, 1), x1=date(2026, 1, 1),
+                             y0=0, y1=1, yref='paper')
+
+        metrics = (d.Metric('quotes', 'SUM(q)', format=',.0f'),)
+        plot = d.TimeSeriesPlot('Trend', 'day', 'quotes', group_by='channel', average_lines=True,
+                                reference_periods=events, annotations=events, customise=customise)
+        with d.DuckDBEngine.from_frame(facts, metrics) as engine:
+            chart = plot.figure(engine)
+            references = [trace for trace in chart.data if trace.meta['role'] == 'reference']
+            cards = [shape for shape in chart.layout.shapes if shape.name == 'Reference value']
+            self.assertEqual(calls, [('Reference value',) * 8 + (None,) * 3])
+            self.assertEqual(chart.layout.shapes[-1].name, 'Custom')
+            for trace, card in zip(references, cards, strict=True):
+                channel = trace.meta['group']['channel']
+                period = trace.meta['reference_period']
+                right = period in (None, 'Period 17') or (period == 'Period 22' and channel == 'B')
+                self.assertEqual(card.xanchor, trace.x[0])
+                self.assertEqual(card.yanchor, trace.y[0])
+                self.assertEqual(card.legendgroup, trace.legendgroup)
+                self.assertTrue(card.path.startswith('M 4,-2' if right else 'M -'))
+            # The same shape ordering and geometry is used for report export.
+            report = snapshot('Offline', (plot,), (plot.name,), engine)
+            exported = json.loads(report.sections[0].content)
+            self.assertEqual(exported['layout']['shapes'],
+                             json.loads(chart.to_json())['layout']['shapes'])
+            self.assertEqual(len(calls), 2)
+
+    def test_reference_spacing_uses_fixed_figure_width_when_available(self):
+        from duckndash.plots import aggregate
+        facts = pl.DataFrame({'day': [date(2026, 1, day) for day in range(1, 31)],
+                              'q': [1234567] * 30})
+        plot = d.TimeSeriesPlot('Trend', 'day', 'quotes', average_lines=True,
+                                reference_periods={date(2026, 1, 22): 'Late'})
+        original = aggregate._xy_figure_from_data
+
+        def with_width(*args, **kwargs):
+            figure = original(*args, **kwargs)
+            figure.layout.width = width
+            return figure
+
+        with d.DuckDBEngine.from_frame(facts, (d.Metric('quotes', 'SUM(q)', format=',.0f'),)) as engine:
+            for width, day, right in ((250, 22, False), (600, 22, True),
+                                      (110, 22, False), (110, 9, True)):
+                with self.subTest(width=width, day=day), patch.object(aggregate, '_xy_figure_from_data', side_effect=with_width):
+                    chart = replace(plot, reference_periods={date(2026, 1, day): 'Late'}).figure(engine)
+                    self.assertTrue(chart.layout.shapes[-1].path.startswith('M 4,-2' if right else 'M -'))
 
     def test_reference_card_direction_uses_extent_across_metrics(self):
         facts = pl.DataFrame({'day': [date(2026, 1, 1), date(2026, 1, 30)],
