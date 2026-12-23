@@ -190,6 +190,29 @@ def _fit_event_label(labels, width, height, *, vertical):
     return text, hovertext, width, height
 
 
+def _event_bounds(query, x, reporting_bounds, first, last):
+    """Use the reporting population for events, including partial edge buckets."""
+    bounds = [time_bound_ns(v, upper=i == 1) if v is not None and not isinstance(v, int) else v
+              for i, v in enumerate(reporting_bounds)] if reporting_bounds is not None else [None, None]
+    lows, highs = [], []
+    if query.start is not None:
+        lows.append(time_bound_ns(query.start))
+    if query.end is not None:
+        highs.append(time_bound_ns(query.end, upper=True))
+    for predicate in query.filters:
+        if predicate.scope is None and predicate.column == x and predicate.operator == 'range' and predicate.value is not None:
+            lo, hi = predicate.value
+            if lo is not None:
+                lows.append(time_bound_ns(lo))
+            if hi is not None:
+                highs.append(time_bound_ns(hi, upper=True))
+    if bounds[0] is None:
+        bounds[0] = max(lows) if lows else time_bound_ns(first)
+    if bounds[1] is None:
+        bounds[1] = min(highs) if highs else time_bound_ns(last, upper=True)
+    return bounds
+
+
 def _add_event_labels(figure, events, midpoint, height):
     margin = figure.layout.margin
     base_top, base_bottom, base_right = margin.t, margin.b, margin.r
@@ -238,11 +261,6 @@ def _add_event_labels(figure, events, midpoint, height):
             text=text, hovertext=hovertext, showarrow=False, borderpad=3,
             font=dict(family='monospace', size=12), bgcolor=LABEL_BACKGROUND,
         )
-
-
-# Responsive charts have no final browser width during figure construction.
-# Narrow PlotGroup fixtures leave about 189–227 px after margins.
-_REFERENCE_INTERIOR_WIDTH = 180
 
 
 def _reference_badge(x, value, text, legendgroup, *, width, inward_right):
@@ -395,19 +413,19 @@ class TimeSeriesPlot(BasePlot):
         figure = _xy_figure_from_data(self, frame, metrics, query=query, x=x, apply_customise=False)
         if len(figure.data) < 2:
             figure.layout.showlegend = False
+        if frame.height and (modes or self.annotations):
+            first, last = frame[x].min(), frame[x].max()
+            low, high = time_bound_ns(first), time_bound_ns(last)
+            if self.annotations:
+                bounds = _event_bounds(query, x, reporting_bounds, first, last)
+                # Events expand an automatic axis. A one-sided viewport
+                # leaves its open end on autorange over the primary series.
+                if not zoomed:
+                    low, high = min(bounds[0], low), max(bounds[1], high)
+            visible_low = low if viewport[0] is None else viewport[0]
+            visible_high = high if viewport[1] is None else viewport[1]
+            span = visible_high - visible_low
         if modes:
-            # All primary traces use these x coordinates. Inserted gap markers
-            # stay within their extent, and date buckets are plotted at midnight.
-            visible_low, visible_high = (
-                bound if bound is not None else time_bound_ns(extent) if extent is not None else None
-                for bound, extent in zip(viewport, (frame[x].min(), frame[x].max()))
-            )
-            span = (visible_high - visible_low
-                    if visible_low is not None and visible_high is not None else 0)
-            interior_width = _REFERENCE_INTERIOR_WIDTH
-            if figure.layout.width is not None:
-                margin = figure.layout.margin
-                interior_width = max(0, figure.layout.width - (margin.l or 0) - (margin.r or 0))
             cards = []
             descriptions = {}
             for name, mode in modes.items():
@@ -456,12 +474,9 @@ class TimeSeriesPlot(BasePlot):
                             if left > right:
                                 continue
                             coordinates = [ns_iso(left), ns_iso(right)] if left < right else [ns_iso(right)]
-                        # Prefer the space after the reference anchor. If the
-                        # card will not fit there, use the larger side instead.
                         width = 7.3 * len(label) + 8
                         if span > 0:
-                            remaining = (visible_high - left) / span
-                            inward_right = remaining * interior_width >= width or remaining >= .5
+                            inward_right = 10 * (left - visible_low) <= 9 * span
                         else:
                             inward_right = viewport[0] is not None or viewport[1] is None
                         description, grain = descriptions[name]
@@ -484,24 +499,6 @@ class TimeSeriesPlot(BasePlot):
                 figure.layout.shapes = (*figure.layout.shapes, *cards)
             figure.update_layout(legend_groupclick='togglegroup')
         if self.annotations and frame.height:
-            bounds = [time_bound_ns(v, upper=i == 1) if v is not None and not isinstance(v, int) else v
-                      for i, v in enumerate(reporting_bounds)] if reporting_bounds is not None else [None, None]
-            lows, highs = [], []
-            if query.start is not None:
-                lows.append(time_bound_ns(query.start))
-            if query.end is not None:
-                highs.append(time_bound_ns(query.end, upper=True))
-            for predicate in query.filters:
-                if predicate.scope is None and predicate.column == x and predicate.operator == 'range' and predicate.value is not None:
-                    lo, hi = predicate.value
-                    if lo is not None:
-                        lows.append(time_bound_ns(lo))
-                    if hi is not None:
-                        highs.append(time_bound_ns(hi, upper=True))
-            if bounds[0] is None:
-                bounds[0] = max(lows) if lows else time_bound_ns(frame[x].min())
-            if bounds[1] is None:
-                bounds[1] = min(highs) if highs else time_bound_ns(frame[x].max(), upper=True)
             combined = {}
             for annotation in self.annotations:
                 coordinate = time_bound_ns(annotation.at)
@@ -514,14 +511,11 @@ class TimeSeriesPlot(BasePlot):
                 at = ns_iso(coordinate)
                 figure.add_shape(type='line', x0=at, x1=at, y0=0, y1=1,
                                  xref='x', yref='paper', line=dict(color=neutral_color(), dash='dash'))
-            low = min(bounds[0], time_bound_ns(frame[x].min()))
-            high = max(bounds[1], time_bound_ns(frame[x].max()))
-            visible_low = low if viewport[0] is None else viewport[0]
-            visible_high = high if viewport[1] is None else viewport[1]
             _apply_legend(figure, self.style.legend if isinstance(self.style, PlotStyle) else None)
             height = self.height if isinstance(self.height, int) else figure.layout.height
             _add_event_labels(figure, combined, (visible_low + visible_high) // 2, height)
-            figure.update_xaxes(range=[ns_iso(low), ns_iso(high)])
+            if not zoomed:
+                figure.update_xaxes(range=[ns_iso(low), ns_iso(high)])
         if zoomed:
             axis_range = [ns_iso(value) if value is not None else None for value in viewport]
             figure.update_xaxes(range=axis_range, autorange='min' if self.start is None

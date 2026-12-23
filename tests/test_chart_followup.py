@@ -106,7 +106,7 @@ class ChartFollowupTests(unittest.TestCase):
         }).write_parquet(self.path)
         metrics = (d.Metric('quotes', 'SUM(q)', format=',.0f'),)
         plot = d.TimeSeriesPlot('Trend', 'day', 'quotes', group_by='channel', average_lines='mean')
-        full = {'A': (1, True), 'B': (30, False), 'C': (27, False), 'D': (1, True)}
+        full = {'A': (1, True), 'B': (30, False), 'C': (27, True), 'D': (1, True)}
         values = {'A': 10, 'B': 1234567, 'C': 150, 'D': 2000}
 
         with d.DuckDBEngine(self.dataset, metrics) as engine:
@@ -163,13 +163,13 @@ class ChartFollowupTests(unittest.TestCase):
                 refs = [t for t in segmented.data if t.meta['role'] == 'reference']
                 for trace, shape in zip(refs, segmented.layout.shapes, strict=True):
                     self.assertEqual(shape.xanchor, trace.x[0])
-                    right = trace.meta['group']['channel'] in ('A', 'D')
+                    right = trace.meta['group']['channel'] != 'B'
                     self.assertTrue(shape.path.startswith('M 4,-2' if right else 'M -'))
                     self.assertEqual(set(trace.y), {values[trace.meta['group']['channel']]})
             self.assertEqual(sum(source for source, _ in seen), 0)
             self.assertEqual(baseline.data, plot.figure(engine).data)
 
-    def test_reference_period_cards_face_right_when_space_permits(self):
+    def test_reference_period_cards_agree_regardless_of_label_length(self):
         facts = pl.DataFrame({
             'day': [date(2026, 1, day) for day in range(1, 31)] * 2,
             'channel': ['A'] * 30 + ['B'] * 30,
@@ -193,9 +193,8 @@ class ChartFollowupTests(unittest.TestCase):
             self.assertEqual(calls, [('Reference value',) * 8 + (None,) * 3])
             self.assertEqual(chart.layout.shapes[-1].name, 'Custom')
             for trace, card in zip(references, cards, strict=True):
-                channel = trace.meta['group']['channel']
                 period = trace.meta['reference_period']
-                right = period in (None, 'Period 17') or (period == 'Period 22' and channel == 'B')
+                right = period != 'Period 29'
                 self.assertEqual(card.xanchor, trace.x[0])
                 self.assertEqual(card.yanchor, trace.y[0])
                 self.assertEqual(card.legendgroup, trace.legendgroup)
@@ -207,7 +206,7 @@ class ChartFollowupTests(unittest.TestCase):
                              json.loads(chart.to_json())['layout']['shapes'])
             self.assertEqual(len(calls), 2)
 
-    def test_reference_spacing_uses_fixed_figure_width_when_available(self):
+    def test_reference_direction_ignores_fixed_figure_width(self):
         from duckndash.plots import aggregate
         facts = pl.DataFrame({'day': [date(2026, 1, day) for day in range(1, 31)],
                               'q': [1234567] * 30})
@@ -221,11 +220,43 @@ class ChartFollowupTests(unittest.TestCase):
             return figure
 
         with d.DuckDBEngine.from_frame(facts, (d.Metric('quotes', 'SUM(q)', format=',.0f'),)) as engine:
-            for width, day, right in ((250, 22, False), (600, 22, True),
-                                      (110, 22, False), (110, 9, True)):
+            for width, day, right in ((250, 22, True), (600, 22, True),
+                                      (110, 22, True), (1200, 29, False)):
                 with self.subTest(width=width, day=day), patch.object(aggregate, '_xy_figure_from_data', side_effect=with_width):
                     chart = replace(plot, reference_periods={date(2026, 1, day): 'Late'}).figure(engine)
                     self.assertTrue(chart.layout.shapes[-1].path.startswith('M 4,-2' if right else 'M -'))
+
+    def test_reference_direction_at_exact_ninety_percent_and_just_beyond(self):
+        from datetime import timedelta
+        origin = datetime(2026, 1, 1)
+        seconds = (0, 75, 89, 90, 91, 100)
+        times = [origin + timedelta(seconds=s) for s in seconds]
+        facts = pl.DataFrame({'ts': times, 'channel': list(map(str, seconds)), 'q': seconds})
+        plot = d.TimeSeriesPlot('Threshold', 'ts', 'quotes', grain='second', group_by='channel',
+                                average_lines=True, start=origin, end=times[-1])
+        with d.DuckDBEngine.from_frame(facts, METRICS[:1]) as engine:
+            for end, threshold in ((times[-1], 90), (times[-1] - timedelta(microseconds=1), 89)):
+                chart = replace(plot, end=end).figure(engine)
+                self.assertEqual(len(chart.layout.shapes), 6 if end == times[-1] else 5)
+                for card in chart.layout.shapes:
+                    self.assertEqual(card.path.startswith('M 4,-2'), card.yanchor <= threshold)
+
+    def test_annotation_expanded_range_and_partial_autorange(self):
+        start, last, end = (datetime(2026, 1, day) for day in (1, 10, 11))
+        facts = pl.DataFrame({'day': [start, last], 'q': [1, 2]})
+        view = d.DataView('Daily', d.QuerySpec(('quotes',), x='day', grain='daily', end=end))
+        plot = d.TimeSeriesPlot.from_view('Trend', view, y='quotes', average_lines=True,
+                                          reference_periods={last: 'Late'})
+        with d.DuckDBEngine.from_frame(facts, METRICS[:1]) as engine:
+            for annotations, options, right in (((), {}, False), ({end: 'End'}, {}, True),
+                                                ({end: 'End'}, {'start': start}, False),
+                                                ({end: 'End'}, {'end': last}, False)):
+                chart = replace(plot, annotations=annotations, **options).figure(engine)
+                card = [s for s in chart.layout.shapes if s.name == 'Reference value'][-1]
+                self.assertEqual(card.path.startswith('M 4,-2'), right)
+                self.assertEqual(card.yanchor, 2)
+                if annotations and not options:
+                    self.assertEqual(chart.layout.xaxis.range[1], ns_iso(time_bound_ns(end)))
 
     def test_reference_card_direction_uses_extent_across_metrics(self):
         facts = pl.DataFrame({'day': [date(2026, 1, 1), date(2026, 1, 30)],
