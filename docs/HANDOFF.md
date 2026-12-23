@@ -1,5 +1,140 @@
 # DuckNDash — project handoff
 
+## Period average reuse
+
+[Plan](period-average-reuse-plan.md). Implementation baseline `bc51499`.
+`2aca609` adds the failing regressions and benchmark, `40aef34` reuses
+daily aggregates and `05ed50c` batches segmented requests in ViewResults.
+No author changes are required.
+
+The primary query retains already-computed raw additive inputs once, including
+operands hidden by a ratio-only projection. A matching daily cache entry must
+cover all inputs of a reused calculation. The engine groups its observed buckets
+by the original keys and aligned half-open interval, restores DuckDB types
+(including BIGINT counts, HUGEINT and decimal sums), evaluates the original
+unwindowed expression and applies final fill. No implicit bounds scan is needed
+to key the final result. The existing grain-independent result cache, mode
+resolver, mean calculation, source fallback and cache limits remain in use.
+
+The resolver shares requests by effective query shape, resolved mode, boundary
+instants and labels, then restores each chart’s original endpoints and columns.
+An optional batch that runs out of memory retries the smaller requests and
+remembers the failed combination. An individual failure propagates.
+
+### Reproduction and parity
+
+Run on `2aca609` and `05ed50c` from the checkout root in the same environment.
+
+```sh
+PYTHONPATH=. .venv/bin/python scripts/benchmark_period_averages.py --rows 5000000 --runs 5
+.venv/bin/python -m unittest discover -s tests -p test_period_reuse.py
+.venv/bin/python -m unittest discover -s tests
+.venv/bin/python scripts/benchmark.py --rows 1000000
+```
+
+macOS arm64, Python 3.12.12, DuckDB 2.0.0 (two engine threads),
+Polars 2.1.0, PyArrow 26.0.1, sqlglot 30.31.0 and Streamlit 1.67.0.
+One deterministic Parquet file, 180 days × five groups, 900 daily rows.
+Apply selects band A, then clearing it returns to all rows. Six charts show
+quote counts, summed sales and premium, conversion, price per sale and premium
+per quote. Ratios uses the last three only. Mixed uses conversion and two
+ratios dependent on distinct customers. Four boundaries at 36-day intervals.
+The toggle enables period lines on the resident selection after returning.
+Each case has a separate warm-up with runtime EXPLAIN ANALYZE JSON, then
+five unprofiled AppTest runs with a fresh dashboard session per run.
+
+All 39 sets of parsed Plotly figures had identical sorted JSON digests before
+and after. Fresh-engine source comparisons check values, schema, group order,
+nulls and interval metadata, with 1e-10 relative and absolute float tolerance.
+Tests include partial timestamps, nanosecond boundary membership, decimal and
+integer arithmetic, fills, rolling wrappers, inline bins, changed data and
+definitions, eviction, scoped filters, OOM retry and explicit/implicit report
+parity. The full suite passed (346 tests) and the million-row smoke benchmark
+passed (47.3 ms primary, 0.2 ms cached).
+
+### Source work and timing
+
+Counts are primary / reference aggregate / bounds queries, followed by actual
+Parquet scan operators from the separate runtime plans. In-memory DuckDB
+queries over Arrow do not count as Parquet reads. Cold and Apply counts agreed.
+
+| Charts and mode | Cold or Apply before → after | Scans before → after | Return scans | Toggle scans |
+|---|---|---|---|---|
+| All cases, off or mean | 1/0/0 → 1/0/0 | 1 → 1 | 0 → 0 | — |
+| Six or ratios, period | 1/1/1 → 1/0/0 | 3 → 1 | 0 → 0 | 2 → 0 |
+| Six, five intervals | 1/15/2 → 1/0/0 | 18 → 1 | 16 → 0 | — |
+| Ratios, five intervals | 1/15/2 → 1/0/0 | 18 → 1 | 0 → 0 | — |
+| Mixed, period | 1/1/1 → 1/1/1 | 3 → 3 | 0 → 0 | 2 → 2 |
+| Mixed, five intervals | 1/15/2 → 1/5/2 | 18 → 8 | 0 → 0 | — |
+
+The old six-chart segmented run evicted the initial primary and needed one
+primary and 15 reference aggregates on return. Three unsupported formulas in
+the regression now share five source aggregates, one per populated interval.
+
+Median milliseconds before → after. Rerun includes dashboard work. Reference
+time sums the resolver’s reference operations only.
+
+| Case | Cold rerun | Apply rerun | Cached rerun | Cold references | Apply references |
+|---|---:|---:|---:|---:|---:|
+| six off | 160.19 → 167.22 | 90.60 → 93.23 | 40.57 → 41.27 | 0.00 → 0.00 | 0.00 → 0.00 |
+| six mean | 177.30 → 183.29 | 108.06 → 110.03 | 55.40 → 55.77 | 3.12 → 3.18 | 3.01 → 3.05 |
+| six period | 203.56 → 187.59 | 131.40 → 112.96 | 56.14 → 55.97 | 28.22 → 5.30 | 26.49 → 5.21 |
+| six segments | 582.03 → 236.47 | 465.65 → 161.63 | 513.04 → 97.32 | 363.99 → 15.60 | 318.96 → 15.21 |
+| ratios off | 142.16 → 146.29 | 71.35 → 72.95 | 20.08 → 20.32 | 0.00 → 0.00 | 0.00 → 0.00 |
+| ratios mean | 151.20 → 156.93 | 80.37 → 82.07 | 27.55 → 27.85 | 2.58 → 2.48 | 2.45 → 2.37 |
+| ratios period | 177.30 → 157.17 | 103.77 → 83.49 | 28.12 → 27.99 | 26.36 → 3.17 | 24.84 → 3.04 |
+| ratios segments | 515.44 → 178.56 | 395.93 → 104.55 | 49.14 → 48.41 | 343.48 → 4.38 | 296.90 → 4.36 |
+| mixed off | 334.70 → 337.41 | 173.71 → 177.58 | 20.40 → 20.76 | 0.00 → 0.00 | 0.00 → 0.00 |
+| mixed mean | 343.91 → 350.86 | 185.88 → 187.06 | 27.91 → 28.21 | 2.64 → 2.65 | 2.60 → 2.53 |
+| mixed period | 427.60 → 431.73 | 251.49 → 256.29 | 28.48 → 28.62 | 85.13 → 86.04 | 68.23 → 69.61 |
+| mixed segments | 1024.35 → 675.65 | 703.11 → 440.07 | 50.12 → 49.59 | 656.85 → 309.40 | 496.51 → 234.33 |
+
+* Six warm toggle took 83.26 → 60.72 ms, including 28.19 → 5.47 ms for references.
+* Ratios warm toggle took 53.97 → 30.71 ms, including 26.23 → 3.17 ms for references.
+* Mixed warm toggle took 111.87 → 114.27 ms, including 83.94 → 85.56 ms for references.
+
+Completion times below are measured at the return of each server-side chart
+render, relative to the rerun start. Gaps are independent medians in chart
+order. AppTest cannot measure browser paint or network latency.
+
+| Case | First chart | Last chart | Gaps before → after (ms) |
+|---|---:|---:|---|
+| six period cold | 131.83 → 138.37 | 201.94 → 185.96 | 9.98, 9.96, 33.77, 8.33, 8.03 → 10.14, 10.02, 10.9, 8.28, 8.08 |
+| six period apply | 61.69 → 64.09 | 129.79 → 111.35 | 9.93, 9.87, 32.1, 8.14, 8.12 → 10.15, 10.01, 10.74, 8.17, 8.22 |
+| six segments cold | 149.22 → 153.83 | 580.49 → 234.93 | 25.43, 25.03, 140.33, 125.09, 116.34 → 16.68, 16.66, 18.56, 14.67, 14.65 |
+| six segments apply | 76.57 → 79.76 | 464.11 → 160.03 | 25.43, 24.99, 119.1, 114.16, 103.47 → 16.72, 16.53, 18.24, 14.64, 14.49 |
+| ratios segments cold | 268.50 → 147.28 | 513.92 → 176.98 | 126.91, 118.68 → 14.92, 14.79 |
+| ratios segments apply | 175.14 → 73.00 | 394.40 → 103.03 | 115.76, 104.44 → 14.94, 14.79 |
+| mixed segments cold | 463.65 → 643.99 | 1022.84 → 674.12 | 271.93, 286.61 → 15.28, 15.14 |
+| mixed segments apply | 281.56 → 408.43 | 701.60 → 438.54 | 200.35, 217.32 → 15.24, 15.03 |
+
+The eligible six-chart segmented Apply now spends 90.38 ms in sequential chart
+rendering. Plotly figure construction, serialization and Streamlit delivery
+still run in display order. The first chart also waits for the primary query.
+In the mixed case batching delays the first chart because its batch waits for
+the distinct-count fallbacks. The last chart finishes sooner. No rendering
+or scheduling changes were made.
+
+### Memory and limits
+
+With averages off, the six-chart primary stayed at 63,113 bytes per selection.
+The ratio-only primary increased from 27,113 to 63,113 bytes (+36,000 for the
+three raw operands). Cold primary execution was 77.89 → 81.98 ms for six and
+79.90 → 82.14 ms for ratios only. These sizes are Polars estimated frame bytes.
+Fresh-process peak RSS for the complete matrix was 837.8 → 839.0 MiB,
+including fixture generation, runtime profiling, AppTest and distinct counts.
+This process high-water mark does not isolate the cache.
+
+Reuse is intentionally limited to daily inputs and scalar arithmetic, casts,
+NULLIF and COALESCE over bare `COUNT(*)`, `COUNT(column)` and `SUM(column)` dependencies.
+Floating sums can differ in the last digits with aggregation order. Other
+grains, missing or incompatible inputs, scoped predicates or operands,
+excluded grouping keys, post-filter columns, distinct counts, averages,
+modified aggregates and unrecognized expressions retain the source route.
+Rolling-only queries may not compute the unwindowed inputs. Source fallbacks
+can still need bounds scans at open ends. Cache eviction can require reloading
+a selection. The timings describe the local synthetic fixture. The client dashboard was unavailable.
+
 ## Reference label performance and placement
 
 Implemented [reference-label-performance-plan.md](reference-label-performance-plan.md)
