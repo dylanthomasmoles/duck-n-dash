@@ -115,7 +115,13 @@ reference averages the defined period ratios. `"period"` (or
 derived metrics across the reporting period. A period conversion
 reference divides total sales by total quotes. A metric-to-mode mapping
 can mix the modes in one plot. Reference traces share the series legend
-toggle. Event annotations support four label positions. `"top"` is the default. Use
+toggle. Each average value sits at the first visible point of its line or
+segment. The card extends right through exactly 90% of the visible time
+axis and left beyond that point. All series use the same range, so short
+and long values at a boundary face the same way. Direction is set when the
+figure is built. A long value near 90% may clip in a narrow column.
+
+Event annotations support four label positions. `"top"` is the default. Use
 `"bottom"` with `vertical=True` for a longer label outside the plot, or choose
 `"inside top"` or `"inside bottom"` to place the label over the data. All four
 positions support vertical text. Long labels wrap or shorten to fit their
@@ -129,6 +135,31 @@ dnd.DateAnnotation("2026-04-02", "Follow-up and rollout notes", position="bottom
 dnd.DateAnnotation("2026-04-03", "Model live", position="inside top")
 dnd.DateAnnotation("2026-04-04", "Monitoring starts", position="inside bottom")
 ```
+
+Use annotation objects to set an individual label’s `max_width` in pixels.
+The dictionary shorthand uses the defaults.
+
+```python
+annotations = (
+    dnd.DateAnnotation("2026-04-01", "New pricing model introduced",
+                       position="inside bottom", max_width=220),
+    dnd.DatetimeAnnotation("2026-04-15T12:00:00", "Partner rollout",
+                           position="top", max_width=160),
+)
+plot = dnd.TimeSeriesPlot("Daily sales", x="date", y="sales", annotations=annotations)
+```
+
+Omit `max_width` or pass `None` for 72 px inside the grid or the original
+right margin plus 64 px outside (normally 100 px). A positive integer
+replaces that limit, including padding. Short labels use only the space they
+need. For vertical text the limit controls the horizontal width of the
+rotated block. Height limits still apply. Inside labels take no extra margin.
+Large outside labels can squeeze a narrow chart.
+
+Events with the same timestamp, position and orientation share a label in
+authored order. The smallest explicit width wins, and unspecified widths
+defer to it. One marker is drawn per timestamp. Width has no effect when
+the event is used only in `reference_periods`.
 
 The rule follows the declaration. The starter declares `planned_nipq`
 as a `DerivedMetric` over planned income and quotes, so `"period"` gives

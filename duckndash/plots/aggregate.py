@@ -221,12 +221,18 @@ def _add_event_labels(figure, events, midpoint, height):
     bottom_budget = min(96, int(.28 * data_height))
     outside = {}
 
-    for key, labels in events.items():
+    cards = {}
+    for key, annotations in events.items():
         _, position, vertical = key
-        if position.startswith('inside'):
+        inside = position.startswith('inside')
+        labels = [event.text for event in annotations]
+        limit = min((event.max_width for event in annotations if event.max_width is not None),
+                    default=72 if inside else base_right + 64)
+        cards[key] = labels, limit
+        if inside:
             continue
         budget = top_budget if position == 'top' else bottom_budget
-        fitted = _fit_event_label(labels, base_right + 64, budget - _EVENT_OFFSET, vertical=vertical)
+        fitted = _fit_event_label(labels, limit, budget - _EVENT_OFFSET, vertical=vertical)
         if fitted is None:
             continue
         outside[key] = fitted
@@ -238,11 +244,11 @@ def _add_event_labels(figure, events, midpoint, height):
 
     remaining = data_height - (margin.t - base_top) - (margin.b - base_bottom)
     inside_height = min(120, int(.4 * remaining))
-    for key, labels in events.items():
+    for key, (labels, limit) in cards.items():
         coordinate, position, vertical = key
         inside = position.startswith('inside')
         top = position.endswith('top')
-        fitted = (_fit_event_label(labels, 72, inside_height - _EVENT_OFFSET, vertical=vertical)
+        fitted = (_fit_event_label(labels, limit, inside_height - _EVENT_OFFSET, vertical=vertical)
                   if inside else outside.get(key))
         if fitted is None:
             # Keep the event identifiable without spending any more margin.
@@ -506,7 +512,7 @@ class TimeSeriesPlot(BasePlot):
                         and (viewport[0] is None or viewport[0] <= coordinate)
                         and (viewport[1] is None or coordinate <= viewport[1])):
                     key = (coordinate, annotation.position, annotation.vertical)
-                    combined.setdefault(key, []).append(annotation.text)
+                    combined.setdefault(key, []).append(annotation)
             for coordinate in dict.fromkeys(key[0] for key in combined):
                 at = ns_iso(coordinate)
                 figure.add_shape(type='line', x0=at, x1=at, y0=0, y1=1,

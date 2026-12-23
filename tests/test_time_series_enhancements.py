@@ -39,6 +39,24 @@ class TimeEnhancementTests(unittest.TestCase):
     def engine(self, *metrics):
         return DuckDBEngine(Dataset(str(self.path)),self.metrics+metrics)
 
+    def test_annotation_width_contract_and_defaults(self):
+        with self.engine() as engine:
+            for model, at in ((DateAnnotation, '2026-11-14'), (DatetimeAnnotation, '2026-11-14T00:00:00')):
+                with self.subTest(model=model):
+                    for invalid in (True, False, 1.5, '50'):
+                        with self.assertRaisesRegex(TypeError, 'max_width'):
+                            model(at, 'Launch', max_width=invalid)
+                    for invalid in (0, -1):
+                        with self.assertRaisesRegex(ValueError, 'max_width'):
+                            model(at, 'Launch', max_width=invalid)
+                    with self.assertRaises(TypeError):
+                        model(at, 'Launch', 120)
+                    self.assertEqual(model(at, 'Launch', max_width=1).max_width, 1)
+                    def figure(**options):
+                        event = model(at, 'New pricing model introduced', **options)
+                        return TimeSeriesPlot('Events', 'ts', 'quotes', annotations=event).figure(engine)
+                    self.assertEqual(figure(), figure(max_width=None))
+
     def test_annotation_contracts_and_merging_clipping(self):
         for value in (datetime(2026,1,1), '2026-01-01T00:00:00', '2026-1-1'):
             with self.assertRaises(ValueError):

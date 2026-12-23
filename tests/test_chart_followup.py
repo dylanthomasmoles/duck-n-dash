@@ -343,6 +343,78 @@ d.Dashboard('Reference edges', d.Dataset({str(self.path)!r}),
                 self.assertEqual(chart['layout']['xaxis'], exported['layout']['xaxis'])
             self.assertIn('1,234,567', to_html(reports[-1]))
 
+    def test_event_widths_without_and_with_rotation(self):
+        text = '<b>New pricing model introduced</b>'
+        with d.DuckDBEngine(self.dataset, METRICS) as engine:
+            plot = d.TimeSeriesPlot('Events', 'day', 'quotes', height=600)
+            baseline = plot.figure(engine)
+            for position in ('top', 'bottom', 'inside top', 'inside bottom'):
+                with self.subTest(position=position):
+                    event = d.DateAnnotation('2026-01-03', text, position=position)
+                    default = replace(plot, annotations=event).figure(engine)
+                    wide = replace(plot, annotations=replace(event, max_width=220)).figure(engine)
+                    self.assertIn('<br>', default.layout.annotations[0].text)
+                    self.assertEqual(wide.layout.annotations[0].text, text)
+                    self.assertIsNone(wide.layout.annotations[0].hovertext)
+                    if position.startswith('inside'):
+                        self.assertEqual(wide.layout.margin, baseline.layout.margin)
+                    else:
+                        self.assertLess(wide.layout.margin.r, 220)
+                        self.assertGreater(wide.layout.margin.r, 100)
+                    for vertical in (True, False):
+                        tiny = replace(event, vertical=vertical, max_width=1)
+                        chart = replace(plot, annotations=tiny).figure(engine)
+                        label = chart.layout.annotations[0]
+                        self.assertEqual((label.text, label.hovertext), ('…', text))
+                        self.assertEqual(chart.layout.margin, baseline.layout.margin)
+                    rotated = replace(event, text='A<br>B<br>C', vertical=True, max_width=38)
+                    label = replace(plot, annotations=rotated).figure(engine).layout.annotations[0]
+                    self.assertEqual((label.textangle, label.text, label.hovertext), (-90, 'A<br>B…', rotated.text))
+                    wider = replace(rotated, max_width=53)
+                    label = replace(plot, annotations=wider).figure(engine).layout.annotations[0]
+                    self.assertEqual((label.textangle, label.text, label.hovertext), (-90, rotated.text, None))
+
+    def test_merged_event_width_and_independent_default(self):
+        text = 'Pricing &amp; rollout'
+        events = (
+            d.DateAnnotation('2026-01-02', 'First', position='bottom'),
+            d.DatetimeAnnotation('2026-01-02T00:00:00', text, position='bottom', max_width=200),
+            d.DateAnnotation('2026-01-02', 'Third', position='bottom', max_width=150),
+            d.DateAnnotation('2026-01-03', text, position='bottom'),
+            d.DateAnnotation('2026-01-02', 'Separate', position='inside top', max_width=25),
+        )
+        with d.DuckDBEngine(self.dataset, METRICS) as engine:
+            plot = d.TimeSeriesPlot('Events', 'day', 'quotes', annotations=events, height=600)
+            chart = plot.figure(engine)
+            merged, default, separate = chart.layout.annotations
+            self.assertEqual(len(chart.layout.shapes), 2)
+            self.assertEqual(merged.text, f'First<br>{text}<br>Third')
+            self.assertIn('<br>', separate.text)
+            self.assertIn('<br>', default.text)
+            self.assertEqual(default.text, replace(plot, annotations=events[3]).figure(engine).layout.annotations[0].text)
+            narrow = replace(events[2], max_width=60)
+            chart = replace(plot, annotations=(*events[:2], narrow)).figure(engine)
+            self.assertIn('<br>Pricing<br>&amp;', chart.layout.annotations[0].text)
+            self.assertLessEqual(chart.layout.margin.r, 60)
+
+    def test_event_width_does_not_change_reference_requests_or_report_geometry(self):
+        event = d.DateAnnotation('2026-01-03', 'New pricing model introduced', max_width=220)
+        plot = d.TimeSeriesPlot('Events', 'day', 'quotes', average_lines=True, reference_periods=(event,))
+        with d.DuckDBEngine(self.dataset, METRICS) as engine:
+            plain = replace(plot, reference_periods=(replace(event, max_width=None),))
+            self.assertEqual(plot.data_requests(), plain.data_requests())
+            baseline = plain.figure(engine)
+            seen = []
+            with scans(seen):
+                self.assertEqual(plot.figure(engine), baseline)
+                marked = replace(plot, annotations=event)
+                live = json.loads(marked.figure(engine).to_json())
+                report = snapshot('Events', (marked,), (marked.name,), engine)
+                offline = json.loads(report.sections[0].content)
+            self.assertEqual(sum(source for source, _ in seen), 0)
+            for key in ('annotations', 'shapes', 'margin', 'xaxis'):
+                self.assertEqual(live['layout'][key], offline['layout'][key])
+
     def test_event_gutters_keep_anchors_and_viewport(self):
         end = datetime(2026, 1, 11)
         plot = d.TimeSeriesPlot(

@@ -61,11 +61,16 @@ def ns_iso(value):
     return (datetime(1970, 1, 1) + timedelta(seconds=seconds)).isoformat() + f'.{fraction:09d}'
 
 
-def _validate_annotation_style(position, vertical):
+def _validate_annotation_style(position, vertical, max_width):
     if position not in ('top', 'bottom', 'inside top', 'inside bottom'):
         raise ValueError("Annotation position must be 'top', 'bottom', 'inside top', or 'inside bottom'")
     if not isinstance(vertical, bool):
         raise TypeError("Annotation vertical must be boolean")
+    if max_width is not None:
+        if isinstance(max_width, bool) or not isinstance(max_width, int):
+            raise TypeError("Annotation max_width must be a positive integer in pixels or None")
+        if max_width <= 0:
+            raise ValueError("Annotation max_width must be positive")
 
 
 @dataclass(frozen=True)
@@ -74,9 +79,10 @@ class DateAnnotation:
     text: str
     position: Literal["top", "bottom", "inside top", "inside bottom"] = field(default="top", kw_only=True)
     vertical: bool = field(default=False, kw_only=True)
+    max_width: int | None = field(default=None, kw_only=True)
 
     def __post_init__(self):
-        _validate_annotation_style(self.position, self.vertical)
+        _validate_annotation_style(self.position, self.vertical, self.max_width)
         import re
         value = self.at
         if isinstance(value, str):
@@ -94,9 +100,10 @@ class DatetimeAnnotation:
     text: str
     position: Literal["top", "bottom", "inside top", "inside bottom"] = field(default="top", kw_only=True)
     vertical: bool = field(default=False, kw_only=True)
+    max_width: int | None = field(default=None, kw_only=True)
 
     def __post_init__(self):
-        _validate_annotation_style(self.position, self.vertical)
+        _validate_annotation_style(self.position, self.vertical, self.max_width)
         object.__setattr__(self, 'at', naive_datetime(self.at))
 
 
