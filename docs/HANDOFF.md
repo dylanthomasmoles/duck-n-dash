@@ -1,5 +1,63 @@
 # DuckNDash — project handoff
 
+## Annotation widths and average-line placement
+
+[Implementation plan](annotation-width-and-average-placement-plan.md) against
+`adff22f`. Two local changes are available for separate review.
+
+- `a8b1964` replaces the responsive 180 px estimate and fixed-width calculation.
+  A card faces right when its clipped anchor is at or before 90% of the visible
+  time span, and left after that. Integer nanoseconds keep equality exact.
+  All groups, metrics and segments share the primary extent. An automatic axis
+  expanded for events uses its reporting range. An explicit endpoint wins,
+  and a partial viewport uses the primary extent at its open end. Single-point
+  fallback, date versus datetime ends, batched shapes and customization order
+  are unchanged. Pixel width still sizes the rounded path.
+- `cb613e3` adds keyword-only `max_width` to both event models. It limits
+  physical width including padding before rotation. Defaults remain 72 px
+  inside and original right margin plus 64 px outside. Events at the same
+  instant with matching position and rotation merge in authored order using
+  the smallest explicit width. Existing height caps, markup, hover and compact
+  fallback apply. Reference periods ignore styling. See [authoring](authoring.md).
+
+### Verification
+
+`.venv/bin/python -m unittest discover -s tests` passed **352 tests**.
+The focused chart and time-series modules passed 23 and 15 tests respectively.
+Coverage includes exact 90% and a one-microsecond viewport change, late
+singletons, clipped segments, explicit views, annotation-expanded axes,
+label-length independence, all four event positions, rotation, merged limits,
+invalid inputs, tiny widths and dashboard/report geometry.
+
+The same two-series Parquet fixture on `adff22f` and the new build produced
+one planned primary Parquet scan and one existing reporting-bounds scan for
+events. The three segment means read cached data. A second standalone figure
+and subsequent snapshot required zero additional scans. Counts include
+DuckDB relation plans for both frame materialization and bounds fetches.
+The six-chart period regression still verifies 1 / 1 / 0 source scans across
+load, Apply and cached return. No query, cache, report or legend code changed.
+
+Chrome 159 rendered a standalone HTML figure, the Streamlit dashboard and
+downloaded interactive reports. Dashboard and report checks passed in light
+and dark themes, including legend hide/restore for the series, reference
+lines and cards together. Print preparation completed. The fixture spans
+100 days from January 1 to April 11 at midnight, with splits on days 90 and
+94. Both series face right at 90% (890 and 1,250) and left at 94% (540 and
+1,020). The same event text wraps to four lines at 72 px and fits on one
+line at 220 px.
+
+**Observed limitation.** At 90%, the 1,250 label extended 10.5 px past the
+326 px PlotGroup plot area and 14.5 px past the 286 px narrow report plot
+area. Plotly clipped the trailing digits. It fit on the wide charts. The
+shorter 890 label also faced right. Direction is fixed at figure construction
+and does not adapt to resizing or interactive zoom. A large event width can
+crowd narrow plots. The axis is never padded to accommodate these labels.
+
+[Wide standalone chart](images/annotation-width-standalone.png) ·
+[Narrow PlotGroup](images/annotation-width-group.png) ·
+[Wide report](images/annotation-width-report.png) ·
+[Narrow report](images/annotation-width-narrow-report.png)
+
 ## Period average reuse
 
 [Plan](period-average-reuse-plan.md). Implementation baseline `bc51499`.
